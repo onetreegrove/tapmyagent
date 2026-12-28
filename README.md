@@ -44,4 +44,10 @@ TapMyAgent 让你从 Android 手机上查看和操作 Mac 上的 AI 编程助手
 - 本机使用 JDK 21、Android SDK 37、Gradle 9.6.1。离线工具链默认位于 `~/Library/Developer/TapMyAgent`，包括 SDK、Gradle、依赖缓存和 `android-home` 下的预览版签名。若目录不存在，脚本可沿用原有的 `~/Library/Developer/MobileAgentProxy`。可用 `TAPMYAGENT_DEV_HOME` 显式指定工具链目录，用 `TAPMYAGENT_GRADLE` 指定 Gradle 可执行文件。缺少本机 Gradle 时会使用工程内的 Wrapper。
 - 其他开发机需准备 JDK 和 SDK，先执行 `./scripts/android.sh :app:testDebugUnitTest :app:assemblePreview` 获取依赖，并在 `server/` 执行 `bun install --frozen-lockfile`。覆盖安装必须使用相同签名。
 - 新网关由 `~/.local/bin/tapmyagent` 管理。运行文件与设备授权保存在 `~/Library/Application Support/TapMyAgent`。查看状态用 `~/.local/bin/tapmyagent status`。改动源码不会自动替换已安装的服务，旧版用户请先阅读[切换说明](server/README.md#从旧网关切换)。
-- 私钥、签名库、真实数据库和登录配置保留在项目外。不要把项目目录作为公开站点发布。Android 原有许可见 [LICENSE](android/LICENSE)。
+- 私钥、签名库、真实数据库和登录配置保留在项目外。不要把项目目录作为公开站点发布。
+
+## 致谢
+
+感谢 [hebo6](https://github.com/hebo6) 和所有贡献者开源 [Codex Android](https://github.com/hebo6/codex-android)。TapMyAgent 的 Android 客户端基于该项目开发，沿用了它的 Jetpack Compose 界面和 Codex app-server 通信实现，并在此基础上增加了 Mac 网关配对和 Antigravity 会话支持。
+
+上游项目采用 [Apache License 2.0](android/LICENSE)。
