@@ -56,7 +56,7 @@ android {
         buildConfigField("String", "GATEWAY_ENDPOINT", "\"wss://$gatewayHost:$gatewayPort\"")
         minSdk = 26
         targetSdk = 37
-        versionCode = 16
+        versionCode = 17
         versionName = "0.1.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -78,7 +78,7 @@ android {
             isDebuggable = false
             signingConfig = signingConfigs.getByName("debug")
             applicationIdSuffix = ".preview"
-            versionNameSuffix = "-test.10"
+            versionNameSuffix = "-test.11"
         }
 
         release {

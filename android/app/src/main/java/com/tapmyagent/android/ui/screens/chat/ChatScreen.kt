@@ -43,6 +43,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -376,12 +377,12 @@ fun ChatScreen(
                         .onSizeChanged { pagingController.onViewportHeightChanged(it.height) }
                         .nestedScroll(pagingController.userScrollConnection),
                     contentPadding = PaddingValues(
-                        start = 20.dp,
+                        start = 16.dp,
                         top = topContentPadding,
-                        end = 20.dp,
+                        end = 16.dp,
                         bottom = bottomContentPadding,
                     ),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     if (historyPaging != null) {
                         item(CHAT_HISTORY_PAGING_KEY) {
@@ -925,6 +926,7 @@ private fun ForkFromTurnAction(
         TextButton(
             onClick = { onFork(turn.turnId) },
             enabled = forkRequest == null,
+            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
         ) {
             if (isCreating) {
                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -932,11 +934,11 @@ private fun ForkFromTurnAction(
                 Icon(
                     Icons.AutoMirrored.Rounded.CallSplit,
                     contentDescription = null,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(16.dp),
                 )
             }
-            Spacer(Modifier.width(6.dp))
-            Text(if (isCreating) "正在创建…" else "从这里继续")
+            Spacer(Modifier.width(4.dp))
+            Text(if (isCreating) "正在创建…" else "从这里继续", style = MaterialTheme.typography.labelMedium)
         }
     }
 }

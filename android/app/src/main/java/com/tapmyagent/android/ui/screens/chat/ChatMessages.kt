@@ -3,7 +3,7 @@
 package com.tapmyagent.android.ui.screens.chat
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Terminal
@@ -39,28 +41,29 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.tapmyagent.android.domain.ActivityStatus
-import com.tapmyagent.android.domain.AgentMessagePhase
-import com.tapmyagent.android.domain.isAsyncQuestion
-import com.tapmyagent.android.domain.ConversationItem
-import com.mikepenz.markdown.compose.components.MarkdownComponentModel
 import com.mikepenz.markdown.compose.LocalImageWidth
+import com.mikepenz.markdown.compose.LocalMarkdownColors
+import com.mikepenz.markdown.compose.LocalMarkdownDimens
+import com.mikepenz.markdown.compose.LocalMarkdownPadding
+import com.mikepenz.markdown.compose.components.MarkdownComponentModel
 import com.mikepenz.markdown.compose.components.MarkdownComponents
 import com.mikepenz.markdown.compose.components.markdownComponents
+import com.mikepenz.markdown.compose.elements.MarkdownCodeBlock
 import com.mikepenz.markdown.compose.elements.MarkdownCodeFence
 import com.mikepenz.markdown.compose.elements.MarkdownHighlightedCode
-import com.mikepenz.markdown.compose.elements.MarkdownTable
-import com.mikepenz.markdown.compose.elements.MarkdownTableHeader
-import com.mikepenz.markdown.compose.elements.MarkdownTableRow
-import com.mikepenz.markdown.compose.elements.highlightedCodeBlock
-import com.mikepenz.markdown.compose.elements.highlightedCodeFence
 import com.mikepenz.markdown.m3.Markdown
-import com.mikepenz.markdown.model.rememberMarkdownState
 import com.mikepenz.markdown.model.ImageWidth
-import kotlinx.coroutines.launch
+import com.mikepenz.markdown.model.rememberMarkdownState
+import com.tapmyagent.android.domain.ActivityStatus
+import com.tapmyagent.android.domain.AgentMessagePhase
+import com.tapmyagent.android.domain.ConversationItem
+import com.tapmyagent.android.domain.isAsyncQuestion
+import dev.snipme.highlights.model.SyntaxLanguage
 import kotlin.math.max
+import kotlinx.coroutines.launch
 
 private fun chatMarkdownComponents(
     onRunShellCommand: (suspend (String) -> Boolean)?,
@@ -70,45 +73,15 @@ private fun chatMarkdownComponents(
 ): MarkdownComponents = markdownComponents(
     image = { ChatMarkdownBlockImage(it, imageTransformer, onPreviewImage) },
     inlineImage = { ChatMarkdownInlineImage(it, imageTransformer, onPreviewImage) },
-    codeBlock = highlightedCodeBlock,
-    codeFence = if (onRunShellCommand == null) {
-        highlightedCodeFence
-    } else {
-        { model ->
-            ExecutableMarkdownCodeFence(
-                model = model,
-                shellCommandDisabled = shellCommandDisabled,
-                onRunShellCommand = onRunShellCommand,
-            )
+    codeBlock = { model ->
+        MarkdownCodeBlock(model.content, model.node, model.typography.code) { source, _, style ->
+            PlainMarkdownCode(source, style)
         }
     },
-    table = { model ->
-        MarkdownTable(
-            content = model.content,
-            node = model.node,
-            style = model.typography.table,
-            headerBlock = { content, header, tableWidth, style ->
-                MarkdownTableHeader(
-                    content = content,
-                    header = header,
-                    tableWidth = tableWidth,
-                    style = style,
-                    maxLines = Int.MAX_VALUE,
-                    overflow = TextOverflow.Clip,
-                )
-            },
-            rowBlock = { content, row, tableWidth, style ->
-                MarkdownTableRow(
-                    content = content,
-                    header = row,
-                    tableWidth = tableWidth,
-                    style = style,
-                    maxLines = Int.MAX_VALUE,
-                    overflow = TextOverflow.Clip,
-                )
-            },
-        )
+    codeFence = { model ->
+        ChatMarkdownCodeFence(model, shellCommandDisabled, onRunShellCommand)
     },
+    table = { model -> ChatMarkdownTable(model) },
 )
 
 @Composable
@@ -250,7 +223,7 @@ private fun AgentMessage(
     asyncReplyEnabled: Boolean,
     onAsyncReply: suspend (String) -> Boolean,
 ) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
+    Column(Modifier.fillMaxWidth()) {
         if (item.isAsyncQuestion) {
             AsyncQuestionMessage(item, asyncReplyEnabled, onAsyncReply)
         } else SelectionContainer {
@@ -306,6 +279,10 @@ internal fun ChatMarkdown(
     ) {
         Markdown(
             markdownState = markdownState,
+            typography = chatMarkdownTypography(),
+            colors = chatMarkdownColors(),
+            padding = chatMarkdownPadding(),
+            dimens = chatMarkdownDimens(),
             imageTransformer = imageTransformer,
             components = components,
             modifier = Modifier.fillMaxWidth(),
@@ -332,17 +309,37 @@ internal fun ChatMarkdown(
 }
 
 @Composable
-private fun ExecutableMarkdownCodeFence(
+private fun PlainMarkdownCode(source: String, style: TextStyle) {
+    Text(
+        text = source,
+        style = style,
+        color = LocalMarkdownColors.current.text,
+        modifier = Modifier.fillMaxWidth()
+            .background(
+                LocalMarkdownColors.current.codeBackground,
+                RoundedCornerShape(LocalMarkdownDimens.current.codeBackgroundCornerSize),
+            )
+            .padding(LocalMarkdownPadding.current.codeBlock),
+    )
+}
+
+internal fun chatCodeLanguage(language: String?): SyntaxLanguage? {
+    val name = language?.trim()?.substringBefore(' ')?.takeIf { it.isNotEmpty() } ?: return null
+    return SyntaxLanguage.getByName(name) ?: syntaxLanguageForFileName("code.$name")
+}
+
+@Composable
+private fun ChatMarkdownCodeFence(
     model: MarkdownComponentModel,
     shellCommandDisabled: Boolean,
-    onRunShellCommand: suspend (String) -> Boolean,
+    onRunShellCommand: (suspend (String) -> Boolean)?,
 ) {
     MarkdownCodeFence(model.content, model.node, model.typography.code) { source, language, style ->
         var confirmationOpen by remember(source, language) { mutableStateOf(false) }
         var submitting by remember(source, language) { mutableStateOf(false) }
         val scope = rememberCoroutineScope()
         Column {
-            if (isExecutableShellCode(language, source)) {
+            if (onRunShellCommand != null && isExecutableShellCode(language, source)) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                     horizontalArrangement = Arrangement.End,
@@ -361,9 +358,14 @@ private fun ExecutableMarkdownCodeFence(
                     }
                 }
             }
-            MarkdownHighlightedCode(source, language, style)
+            val syntax = chatCodeLanguage(language)
+            if (syntax == null) {
+                PlainMarkdownCode(source, style)
+            } else {
+                MarkdownHighlightedCode(source, syntax.name, style)
+            }
         }
-        if (confirmationOpen) {
+        if (confirmationOpen && onRunShellCommand != null) {
             AlertDialog(
                 onDismissRequest = { confirmationOpen = false },
                 title = { Text("确认执行这段 Shell 命令？") },

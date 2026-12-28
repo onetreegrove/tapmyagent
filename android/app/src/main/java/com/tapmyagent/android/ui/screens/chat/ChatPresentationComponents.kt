@@ -54,15 +54,15 @@ internal fun UserMessage(
 ) {
     val text = item.content.filterIsInstance<UserMessagePart.Text>().joinToString("\n") { it.text }
     val attachments = item.content.filterNot { it is UserMessagePart.Text }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+    Row(Modifier.fillMaxWidth().padding(start = 28.dp), horizontalArrangement = Arrangement.End) {
         Surface(
             modifier = Modifier.widthIn(max = 320.dp),
-            shape = MaterialTheme.shapes.extraLarge,
+            shape = RoundedCornerShape(18.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 17.dp, vertical = 11.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (text.isNotBlank()) {
                     SelectableUserMessageText(text)
@@ -114,7 +114,7 @@ private fun SelectableUserMessageText(text: String) {
         }
     }
     SelectionContainer(state = selectionState) {
-        Text(text, color = MaterialTheme.colorScheme.onSurface)
+        Text(text, style = ChatBodyStyle, color = MaterialTheme.colorScheme.onSurface)
     }
 }
 
