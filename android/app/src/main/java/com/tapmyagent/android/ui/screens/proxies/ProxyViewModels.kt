@@ -15,7 +15,7 @@ import com.tapmyagent.android.domain.ProxyDraft
 import com.tapmyagent.android.domain.ProxyProfile
 import com.tapmyagent.android.domain.ProxyTestResult
 import com.tapmyagent.android.domain.ProxyTlsPolicy
-import com.tapmyagent.android.domain.ServerProfile
+import com.tapmyagent.android.domain.GatewayProfile
 import com.tapmyagent.android.domain.Socks5Authentication
 import com.tapmyagent.android.domain.Socks5DnsResolution
 import com.tapmyagent.android.domain.SshAuthentication
@@ -105,7 +105,7 @@ data class ProxyEditorUiState(
     val keepAliveSeconds: String = (DEFAULT_SSH_KEEP_ALIVE_INTERVAL_MILLIS / 1_000).toString(),
     val keepAliveMaxFailures: String = DEFAULT_SSH_KEEP_ALIVE_MAX_FAILURES.toString(),
     val sshHostKey: SshHostKeyRecord? = null,
-    val servers: List<ServerProfile> = emptyList(),
+    val servers: List<GatewayProfile> = emptyList(),
     val testServerId: String? = null,
     val pendingHostKey: ProxyTestResult.HostKeyConfirmationRequired? = null,
     val isSaving: Boolean = false,
@@ -136,7 +136,8 @@ class ProxyEditorViewModel(
 
     init {
         viewModelScope.launch {
-            repository.servers.collect { servers ->
+            repository.serverSettings.collect { settings ->
+                val servers = settings.gateways
                 mutableState.update { current ->
                     current.copy(
                         servers = servers,

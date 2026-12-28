@@ -1,12 +1,12 @@
 # TapMyAgent · Mac 网关
 
-[服务端命令与配置手册](../docs/server-guide.md) · [双引擎架构方案与验收清单](../docs/architecture.md) · [飞书评审稿](https://paoyoudocs.feishu.cn/docx/SqO0dCHbFoG61hxhXxecnx90nYf)
+[服务端命令与配置手册](../docs/server-guide.md) · [引擎接入协议](../docs/engine-protocol.md) · [架构方案与验收清单](../docs/architecture.md) · [飞书评审稿](https://paoyoudocs.feishu.cn/docx/SqO0dCHbFoG61hxhXxecnx90nYf)
 
 此版本适配本机 macOS、Antigravity 桌面 2.43.1 和已运行的 Codex 共享实例。服务端在本机运行，手机通过 VPN 连接。首次安装只放置文件，启动和登录自启由本人控制。
 
 ## 从源码首次安装
 
-在有现成 Codex 共享实例的 Mac 上准备 Python 3.13、Bun 和 Node。用运行桌面应用的普通用户在项目根目录执行。安装程序会校对 Android 预览版公钥证书与共享服务的 `tls.pem`，安装锁定的依赖并创建管理命令。私钥仍留在共享服务目录。安装过程不会启动服务、注册扩展或覆盖已有安装。
+准备 Python 3.13 和 Bun。启用 Codex 时还需要 Node 和已有的共享实例。网关默认复用共享目录的 TLS 文件，也可以用 `tlsDirectory` 单独指定。用运行桌面应用的普通用户在项目根目录执行。安装程序会校对 Android 预览版公钥证书与共享服务的 `tls.pem`，安装锁定的依赖并创建管理命令。私钥仍留在共享服务目录。安装过程不会启动服务、注册扩展或覆盖已有安装。
 
 ```sh
 python3.13 -I scripts/setup-server.py
@@ -42,7 +42,7 @@ python3.13 -I scripts/setup-server.py
 - `~/.local/bin/tapmyagent pair` 授予现有 Codex 实例的完整控制权，启用扩展后还可续聊 AGY。
 - `~/.local/bin/tapmyagent pair --read-only` 仅允许查看 AGY，不能访问 Codex。
 
-打开侧边栏 → 添加服务器 → Mac 双引擎，检查预填地址 `wss://10.130.0.141:8393`，粘贴配对码，点「配对并保存」。默认配对会原子写入两个独立入口「我的 Mac · Codex」和「我的 Mac · AGY 桌面」。使用选择器切换。旧 8391 入口保留，避免同时从新旧入口向同一会话发送内容。旧 8392 不再使用。
+打开侧边栏 → 添加服务器，填写名称、WSS 根地址和一次性配对码，点「配对并连接」。服务器下按权限显示当前引擎。用 `tapmyagent engines` 对照本机探测结果。test.10 与旧协议不兼容，两端需同时更新并重新配对。
 
 选择 AGY 后可浏览桌面项目、目录、会话。点击项目展开，按名称或会话标题搜索。打开未归档的普通项目原会话，等待桌面空闲、历史同步且最后一步为已完成的可见回复，输入纯文本并点「发送」。每条最多 8192 个 UTF-8 字节，沿用桌面模型和工具权限。发送可能产生模型用量，并可能在 Mac 上执行工具。显示「核对」时只查上次回执，保留草稿，切勿改用其他入口重复发送。桌面端退出时本地历史可能仍然可用。依赖私有存储结构，升级到未验证版本会停止读取，不能保证所有内容都已索引。
 
@@ -55,7 +55,7 @@ python3.13 -I scripts/setup-server.py
 - `tapmyagent status` 核对进程、TLS 和匿名访问拒绝。用 `tapmyagent doctor` 检查环境与引擎。找不到命令时用完整路径 `~/.local/bin/tapmyagent`。
 - `tapmyagent install` 启动并启用登录自启。 `tapmyagent stop` 停止并作废未兑换的配对码，保留已有配对与自启配置。 `tapmyagent restart` 重启网关。
 - `tapmyagent devices` 列出设备编号、权限和配对时间。 `tapmyagent revoke 设备编号` 撤销指定凭证，强制关闭其所有引擎连接。仅删除手机内的入口不会撤销设备凭证。重新配对前删除该设备对应的旧入口。
-- `tapmyagent logs` 查看网关最近的错误。 `tapmyagent uninstall` 停服、取消登录自启、清除全部设备授权，保留程序和 APK。回退时在手机切回原 8391 入口。不会关闭或替换 Codex、AGY 应用。
+- `tapmyagent logs` 查看网关最近的错误。 `tapmyagent uninstall` 停服、取消登录自启、清除全部设备授权，保留程序和 APK。回退需要配套的旧客户端和网关。不会关闭或替换 Codex、AGY 应用。
 
 ## 技术边界
 

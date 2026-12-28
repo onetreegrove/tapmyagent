@@ -32,13 +32,21 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+internal suspend fun AppServerConnection.connectTestRuntime() {
+    connect()
+    verifyEngine(com.tapmyagent.android.domain.Engine(
+        "test", "Test", "agent-v1", "online",
+        setOf("thread.list", "thread.create", "runtime.full", "model.select", "account.read"),
+    ))
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class AppServerConnectionTest {
     @Test
     fun healthyConnectionAndClientClosureAreSilentEvenWithManyEvents() = runTest {
         val fixture = ConnectionFixture(coroutineContext)
         try {
-            fixture.connection.connect()
+            fixture.connection.connectTestRuntime()
             val collector = launch { fixture.connection.events.collect() }
             runCurrent()
             repeat(300) {
@@ -57,7 +65,7 @@ class AppServerConnectionTest {
     fun failureCallbacksProduceOneWarningWithoutNetworkExceptionContents() = runTest {
         val fixture = ConnectionFixture(coroutineContext)
         try {
-            fixture.connection.connect()
+            fixture.connection.connectTestRuntime()
             val pendingRequest = async {
                 runSuspendCatching { fixture.connection.request("thread/read") }
             }
@@ -81,7 +89,7 @@ class AppServerConnectionTest {
     fun brokenLogWriterDoesNotPreventFailingPendingRequestsOrClosingSocket() = runTest {
         val fixture = ConnectionFixture(coroutineContext, logWarning = { error("logger unavailable") })
         try {
-            fixture.connection.connect()
+            fixture.connection.connectTestRuntime()
             val pendingRequest = async {
                 runSuspendCatching { fixture.connection.request("thread/read") }
             }
@@ -102,7 +110,7 @@ class AppServerConnectionTest {
     fun activeConsumerDeliversBurstInOrderWhileResumeIsPending() = runTest {
         val fixture = ConnectionFixture(coroutineContext)
         try {
-            fixture.connection.connect()
+            fixture.connection.connectTestRuntime()
             fixture.connection.diagnostics.setPhase("restore")
             val events = async(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
                 fixture.connection.events.take(1025).toList()
@@ -139,7 +147,7 @@ class AppServerConnectionTest {
     fun restoreQueueOverflowReportsProgressAndInactiveConsumerOnce() = runTest {
         val fixture = ConnectionFixture(coroutineContext)
         try {
-            fixture.connection.connect()
+            fixture.connection.connectTestRuntime()
             fixture.connection.diagnostics.setPhase("restore")
             fixture.connection.diagnostics.restoreTotal = 2
             fixture.connection.diagnostics.restoreCompleted = 1
@@ -162,7 +170,7 @@ class AppServerConnectionTest {
     fun invalidJsonLogsOnlyItsFailureCategoryAndExceptionTypes() = runTest {
         val fixture = ConnectionFixture(coroutineContext)
         try {
-            fixture.connection.connect()
+            fixture.connection.connectTestRuntime()
             fixture.socket.receive("{sensitive-conversation-text}")
 
             val warning = fixture.warnings.single()
@@ -179,7 +187,7 @@ class AppServerConnectionTest {
         for (autoOpen in listOf(false, true)) {
             val fixture = ConnectionFixture(coroutineContext, autoOpen = autoOpen, autoInitialize = false)
             try {
-                assertTrue(runSuspendCatching { fixture.connection.connect() }.isFailure)
+                assertTrue(runSuspendCatching { fixture.connection.connectTestRuntime() }.isFailure)
 
                 val warning = fixture.warnings.single()
                 assertTrue(warning.contains("reason=connect_timeout"))
@@ -195,7 +203,7 @@ class AppServerConnectionTest {
     fun rejectedHandshakeLogsStatusCodeWithoutHttpResponseContents() = runTest {
         val fixture = ConnectionFixture(coroutineContext, autoOpen = false)
         try {
-            val connecting = async { runSuspendCatching { fixture.connection.connect() } }
+            val connecting = async { runSuspendCatching { fixture.connection.connectTestRuntime() } }
             runCurrent()
             fixture.socket.fail(IOException("sensitive HTTP response"), statusCode = 401)
             assertTrue(connecting.await().isFailure)
@@ -213,7 +221,7 @@ class AppServerConnectionTest {
     fun rejectedInitializationLogsRpcCodeOnceWithoutRpcErrorMessage() = runTest {
         val fixture = ConnectionFixture(coroutineContext, autoInitialize = false)
         try {
-            val connecting = async { runSuspendCatching { fixture.connection.connect() } }
+            val connecting = async { runSuspendCatching { fixture.connection.connectTestRuntime() } }
             runCurrent()
             fixture.socket.receive("""{"id":1,"error":{"code":-32602,"message":"sensitive RPC error"}}""")
             assertTrue(connecting.await().isFailure)
@@ -231,7 +239,7 @@ class AppServerConnectionTest {
     fun requestTimeoutIsReportedAsFailureAndNextRequestCanSucceed() = runTest {
         val fixture = ConnectionFixture(coroutineContext)
         try {
-            fixture.connection.connect()
+            fixture.connection.connectTestRuntime()
             var reportedFailure: Throwable? = null
 
             val result = runSuspendCatching {
@@ -265,7 +273,7 @@ class AppServerConnectionTest {
     fun extendedRequestCanFinishAfterTheDefaultTimeoutAndRestoresHeartbeat() = runTest {
         val fixture = ConnectionFixture(coroutineContext)
         try {
-            fixture.connection.connect()
+            fixture.connection.connectTestRuntime()
             val request = async {
                 fixture.connection.request("turn/start", timeoutMillis = 600_000)
             }
@@ -289,7 +297,7 @@ class AppServerConnectionTest {
     fun heartbeatTracksLongestPendingRequestWithoutResettingForOrdinaryRequests() = runTest {
         val fixture = ConnectionFixture(coroutineContext)
         try {
-            fixture.connection.connect()
+            fixture.connection.connectTestRuntime()
             val longestRequest = async {
                 fixture.connection.request("turn/start", timeoutMillis = 600_000)
             }
@@ -318,7 +326,7 @@ class AppServerConnectionTest {
     fun extendedRequestStillTimesOutAndRestoresHeartbeat() = runTest {
         val fixture = ConnectionFixture(coroutineContext)
         try {
-            fixture.connection.connect()
+            fixture.connection.connectTestRuntime()
 
             val result = runSuspendCatching {
                 fixture.connection.request("turn/start", timeoutMillis = 600_000)
@@ -336,7 +344,7 @@ class AppServerConnectionTest {
     fun outerTimeoutRemainsCancellationInsteadOfRequestFailure() = runTest {
         val fixture = ConnectionFixture(coroutineContext)
         try {
-            fixture.connection.connect()
+            fixture.connection.connectTestRuntime()
             var reportedFailure: Throwable? = null
 
             val result = withTimeoutOrNull(100) {
@@ -361,7 +369,7 @@ class AppServerConnectionTest {
     fun callerCancellationDoesNotReportRequestFailure() = runTest {
         val fixture = ConnectionFixture(coroutineContext)
         try {
-            fixture.connection.connect()
+            fixture.connection.connectTestRuntime()
             var reportedFailure: Throwable? = null
             val caller = launch {
                 runSuspendCatching {
@@ -386,7 +394,7 @@ class AppServerConnectionTest {
     fun serverDisconnectionFailsPendingRequestWithoutWaitingForTimeout() = runTest {
         val fixture = ConnectionFixture(coroutineContext)
         try {
-            fixture.connection.connect()
+            fixture.connection.connectTestRuntime()
             val pendingRequest = async {
                 runSuspendCatching { fixture.connection.request("turn/start", timeoutMillis = 600_000) }
             }
@@ -457,10 +465,8 @@ private class TestAppServerWebSocket(
         val request = Json.parseToJsonElement(text).jsonObject
         when (request.requiredString("method")) {
             "initialize" -> if (autoInitialize) respond(request, buildJsonObject {
-                put("userAgent", "test")
-                put("codexHome", "/tmp/codex")
-                put("platformFamily", "unix")
-                put("platformOs", "linux")
+                put("protocol", "agent-v1")
+                put("engineId", "test")
             })
             "initialized" -> Unit
             else -> requests += request

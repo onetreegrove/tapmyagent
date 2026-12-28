@@ -1,4 +1,4 @@
-package com.tapmyagent.android.ui.agy
+package com.tapmyagent.android.ui.projects
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -31,9 +31,9 @@ internal fun DesktopProjects(
                     Text("桌面项目", style = MaterialTheme.typography.titleLarge)
                     Text(when {
                         !connected -> "连接已断开 · 数据可能过期"
-                        failed -> "无法读取项目，请检查 Mac 上的 AGY 版本"
+                        failed -> "暂时无法读取项目，请刷新重试"
                         catalog == null -> "正在同步…"
-                        else -> (if (catalog.online) "在线" else "桌面离线 · 本机历史") +
+                        else -> (if (catalog.online) "在线" else "离线 · 可读历史") +
                             " · " + groups.size + " 个项目 · " + groups.sumOf { it.threads.size } + " 条会话"
                     }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -81,7 +81,7 @@ internal fun DesktopComposer(
         AlertDialog(
             onDismissRequest = { confirm = false },
             title = { Text("会话已更新") },
-            text = { Text("这份草稿基于较早的会话。请核对 Mac 最新回复，再决定是否继续发送。") },
+            text = { Text("这份草稿基于较早的会话。请核对最新回复，再决定是否继续发送。") },
             confirmButton = {
                 TextButton(enabled = online && !sending, onClick = { confirm = false; onSubmit(revision) }) {
                     Text("已核对，继续发送")
@@ -94,11 +94,11 @@ internal fun DesktopComposer(
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Text(
             when {
-                sending -> "正在核对 Mac 原会话…"
+                sending -> "正在核对原会话…"
                 pending -> "结果待核对 · 只查询上次发送，不会重发"
                 !online -> "重新同步后可发送，草稿已保留"
                 tooLong -> "消息超过 8192 字节，请缩短内容"
-                else -> "在 Mac 原会话续聊 · 审批请在桌面处理"
+                else -> "在原会话中续聊"
             },
             style = MaterialTheme.typography.bodySmall,
             color = if (tooLong && !pending) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -106,7 +106,7 @@ internal fun DesktopComposer(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = message, onValueChange = onChange, modifier = Modifier.weight(1f),
-                placeholder = { Text("向 Antigravity 发送消息") },
+                placeholder = { Text("发送消息") },
                 maxLines = 5, readOnly = sending || pending, shape = MaterialTheme.shapes.large,
             )
             Button(

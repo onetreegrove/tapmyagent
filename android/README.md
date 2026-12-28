@@ -1,15 +1,15 @@
 # TapMyAgent · Android 客户端
 
-TapMyAgent 是连接 Mac 上 Codex 和 Antigravity 的原生 Android 客户端，基于上游 [Codex Android](https://github.com/hebo6/codex-android) 开发。也可单独连接自己的 Codex app-server。
+TapMyAgent 是连接 Mac 上 Codex 和 Antigravity 的原生 Android 客户端，基于上游 [Codex Android](https://github.com/hebo6/codex-android) 开发。通过网关自动发现已授权引擎。
 
 > [!WARNING]
 > 本项目不是 OpenAI 官方产品，与 OpenAI 没有关联或背书
 >
 > 项目目前处于早期开发阶段，功能和兼容性可能随 Codex app-server 演进而调整
 
-## Mac 双引擎预览版
+## 网关预览版
 
-本工作区的 test.9 支持一次配对后切换 Codex 和 Antigravity 桌面。Codex 复用 Mac 上的共享实例，Antigravity 支持查看桌面项目、原会话和普通项目文本续聊。启用 Mac 端扩展后，操作设备可在空闲会话发送消息。待核对时只查询原回执。下文的审批、中断、新建和附件操作适用于 Codex。
+本工作区的 test.10 支持一次配对后切换 Codex 和 Antigravity 桌面。Codex 复用 Mac 上的共享实例，Antigravity 支持查看桌面项目、原会话和普通项目文本续聊。启用 Mac 端扩展后，操作设备可在空闲会话发送消息。待核对时只查询原回执。下文的审批、中断、新建和附件操作适用于 Codex。
 
 [架构与验收](../docs/architecture.md) · [手机配对和回退](../server/README.md) · [项目构建入口](../README.md)
 
@@ -31,8 +31,8 @@ TapMyAgent 是连接 Mac 上 Codex 和 Antigravity 的原生 Android 客户端�
 
 ## 功能
 
-- 添加、编辑、删除并切换多个 Codex 服务端
-- 使用 Android Keystore 加密保存 capability token
+- 添加、编辑、删除并切换多台网关及其引擎
+- 使用 Android Keystore 加密保存设备凭证
 - 按项目组织、搜索、恢复、重命名、分叉、归档和删除会话
 - 保存新任务和会话草稿，并选择服务端项目目录提交任务
 - 流式展示回复、推理、计划、命令执行、文件修改和工具活动
@@ -51,41 +51,14 @@ TapMyAgent 是连接 Mac 上 Codex 和 Antigravity 的原生 Android 客户端�
 ## 使用要求
 
 - 运行应用需要 Android 8.0 或更高版本
-- 服务端需要提供与当前客户端兼容的 Codex app-server
-- Android 设备需要能够访问服务端 WebSocket 地址
-- 非本机连接需要使用 TLS、SSH 端口转发或其他可信网络通道
+- 服务端使用支持 [gateway-v1 和 agent-v1](../docs/engine-protocol.md) 的 TapMyAgent 网关
+- Android 设备需要能够通过 WSS 访问网关，预览版的私有证书信任规则仅应用于配置的主机
 
-## 直接连接 Codex 服务端
+## 配对
 
-使用 TapMyAgent 双引擎时，请按 [Mac 网关说明](../server/README.md#手机连接) 用 `tapmyagent pair` 配对。以下步骤仅用于单独连接 Codex。
+按 [Mac 网关说明](../server/README.md#手机连接) 在服务器端运行 `tapmyagent pair`，在侧边栏添加服务器。填写名称、WSS 根地址、一次性配对码，可按需选择代理。测试连接不会消耗配对码。已配对的主机可在侧边栏刷新目录、切换引擎或编辑代理。
 
-准备一个仅当前用户可读的高强度随机 capability token 文件，例如使用 OpenSSL 生成
-
-```bash
-umask 077
-openssl rand -hex 32 > "$HOME/.codex/app-server-token"
-```
-
-将下面的示例 IP 替换为服务端实际局域网 IP，然后启动 app-server
-
-```bash
-CODEX_LISTEN_IP=192.168.1.100
-
-codex app-server \
-  --listen "ws://${CODEX_LISTEN_IP}:8390" \
-  --ws-auth capability-token \
-  --ws-token-file "$HOME/.codex/app-server-token"
-```
-
-在应用中填写 `ws://192.168.1.100:8390`，并粘贴 token 文件中的原始内容
-
-## 安全说明
-
-- `ws://` 不提供传输加密，令牌和消息内容可能被同一网络中的其他设备截获
-- 远程连接应通过 TLS 终止代理提供 `wss://`，或使用 SSH 端口转发
-- 不要将 app-server 直接暴露在公共网络或不可信的共享网络中
-- capability token 仅用于客户端到 app-server 的连接认证，不要复用 Codex 账号凭据或 OpenAI API Key
-- capability token 在 Android 设备上使用 Android Keystore 和 AES-GCM 加密保存
+test.10 移除了 Codex 直连和旧配对协议。升级前先核对待处理消息，保留需要的草稿。升级后需重新配对，旧授权需在服务端单独撤销。
 
 ## 构建
 

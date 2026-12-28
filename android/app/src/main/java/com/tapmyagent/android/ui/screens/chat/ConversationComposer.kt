@@ -103,7 +103,7 @@ private const val PLAN_STEP_PROGRESS_FADE_DURATION_MILLIS = 150
 
 @Composable
 internal fun ConversationComposer(
-    agy: Boolean = false,
+    limitedRuntime: Boolean = false,
     imageLoader: ChatImageLoader,
     onPreviewImage: (ChatImageSource) -> Unit,
     serverId: String?,
@@ -184,7 +184,7 @@ internal fun ConversationComposer(
     }
     val activeToken = composerValue.selection.takeIf { it.collapsed }?.let {
         activeComposerToken(composerValue.text, it.start)?.takeUnless { token ->
-            agy && (token.trigger == '$' || token.trigger == '@')
+            limitedRuntime && (token.trigger == '$' || token.trigger == '@')
         }
     }
     val paletteEntries = remember(activeToken, resources, commands) {
@@ -300,7 +300,7 @@ internal fun ConversationComposer(
                     )
                 } else {
                     ComposerAddMenu(
-                        agy = agy,
+                        limitedRuntime = limitedRuntime,
                         expanded = addMenuExpanded,
                         onExpandedChange = {
                             addMenuExpanded = it
@@ -650,7 +650,7 @@ internal fun activePlanStepNumber(steps: List<TurnPlanStep>): Int {
 
 @Composable
 private fun ComposerAddMenu(
-    agy: Boolean,
+    limitedRuntime: Boolean,
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
     showQuickPhrases: Boolean,
@@ -715,7 +715,7 @@ private fun ComposerAddMenu(
                         onPickImage()
                     },
                 )
-                if (!agy) {
+                if (!limitedRuntime) {
                     DropdownMenuItem(
                         text = { Text("图片地址") },
                         leadingIcon = { Icon(Icons.Rounded.Link, contentDescription = null) },

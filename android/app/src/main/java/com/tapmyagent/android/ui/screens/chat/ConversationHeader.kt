@@ -75,7 +75,7 @@ internal data class ConversationHeaderActions(
 
 @Composable
 internal fun ConversationFloatingHeader(
-    agy: Boolean = false,
+    limitedRuntime: Boolean = false,
     conversation: ConversationState?,
     newConversationTitle: String?,
     permission: PermissionLabel?,
@@ -185,18 +185,18 @@ internal fun ConversationFloatingHeader(
                         )
                     }
                     ConnectionStatusButton(connectionStatus, onReconnect)
-                    if (!agy) RateLimitIndicator(
+                    if (!limitedRuntime) RateLimitIndicator(
                         state = rateLimitsState,
                         onRefresh = onRefreshRateLimits,
                         onConsumeResetCredit = onConsumeRateLimitReset,
                     )
-                    if (actions != null && (agy || showNewTaskShortcut)) {
+                    if (actions != null && (limitedRuntime || showNewTaskShortcut)) {
                         IconButton(onClick = actions.onNewTask) {
-                            if (agy) Icon(Icons.Rounded.Folder, contentDescription = "桌面项目")
+                            if (limitedRuntime) Icon(Icons.Rounded.Folder, contentDescription = "桌面项目")
                             else Icon(Icons.Rounded.Add, contentDescription = "新建任务")
                         }
                     }
-                    if (actions != null && !agy) {
+                    if (actions != null && !limitedRuntime) {
                         Box {
                             IconButton(onClick = { actionsExpanded = true }) {
                                 Icon(Icons.Rounded.MoreVert, contentDescription = "会话操作")
@@ -215,7 +215,7 @@ internal fun ConversationFloatingHeader(
                                         },
                                     )
                                 }
-                                if (!agy && conversation?.lockedSnapshotAt == null) ChatActionMenuItem(
+                                if (!limitedRuntime && conversation?.lockedSnapshotAt == null) ChatActionMenuItem(
                                     text = "重命名",
                                     icon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
                                     onClick = {
@@ -223,7 +223,7 @@ internal fun ConversationFloatingHeader(
                                         actions.onRename()
                                     },
                                 )
-                                if (!agy) ChatActionMenuItem(
+                                if (!limitedRuntime) ChatActionMenuItem(
                                     text = "分叉会话",
                                     icon = { Icon(Icons.AutoMirrored.Rounded.CallSplit, contentDescription = null) },
                                     onClick = {
@@ -231,7 +231,7 @@ internal fun ConversationFloatingHeader(
                                         actions.onFork()
                                     },
                                 )
-                                if (!agy && conversation?.isViewOnly != true) {
+                                if (!limitedRuntime && conversation?.isViewOnly != true) {
                                     ChatActionMenuItem(
                                         text = "目标管理",
                                         icon = { Icon(Icons.Rounded.Flag, contentDescription = null) },
@@ -241,7 +241,7 @@ internal fun ConversationFloatingHeader(
                                         },
                                     )
                                 }
-                                if (!agy) ChatActionMenuItem(
+                                if (!limitedRuntime) ChatActionMenuItem(
                                     text = "对话统计",
                                     icon = { Icon(Icons.Rounded.BarChart, contentDescription = null) },
                                     onClick = {

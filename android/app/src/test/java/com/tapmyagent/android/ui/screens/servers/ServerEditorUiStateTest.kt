@@ -6,29 +6,30 @@ import org.junit.Test
 
 class ServerEditorUiStateTest {
     @Test
-    fun addingServerRequiresToken() {
+    fun addingServerRequiresPairingCode() {
         val state = ServerEditorUiState(
             isEditing = false,
             name = "Office Server",
-            endpoint = "wss://codex.example.com",
+            endpoint = "wss://gateway.example.com",
         )
 
         assertFalse(state.canSave)
-        assertTrue(state.copy(token = "secret").canSave)
+        assertTrue(state.copy(pairingCode = "a".repeat(32)).canSave)
     }
 
     @Test
-    fun editingServerUsesLoadedToken() {
+    fun editingServerNeverNeedsDeviceCredentialInTheForm() {
         val state = ServerEditorUiState(
             isEditing = true,
             name = "Office Server",
-            endpoint = "wss://codex.example.com",
+            endpoint = "wss://gateway.example.com",
             isReady = true,
             isLoading = false,
         )
 
-        assertFalse(state.canSave)
-        assertTrue(state.copy(token = "stored-secret").canSave)
+        assertTrue(state.pairingCode.isEmpty())
+        assertTrue(state.canSave)
+        assertTrue(state.canTest)
     }
 
     @Test
@@ -36,7 +37,7 @@ class ServerEditorUiStateTest {
         val state = ServerEditorUiState(
             isEditing = true,
             name = "Office Server",
-            endpoint = "wss://codex.example.com",
+            endpoint = "wss://gateway.example.com",
         )
 
         assertFalse(state.canSave)
@@ -46,8 +47,8 @@ class ServerEditorUiStateTest {
     fun testingConnectionDoesNotRequireServerName() {
         val state = ServerEditorUiState(
             isEditing = false,
-            endpoint = "wss://codex.example.com",
-            token = "secret",
+            endpoint = "wss://gateway.example.com",
+            pairingCode = "a".repeat(32),
         )
 
         assertTrue(state.canTest)
@@ -59,8 +60,8 @@ class ServerEditorUiStateTest {
         val ready = ServerEditorUiState(
             isEditing = false,
             name = "Office Server",
-            endpoint = "wss://codex.example.com",
-            token = "secret",
+            endpoint = "wss://gateway.example.com",
+            pairingCode = "a".repeat(32),
         )
 
         assertFalse(ready.copy(isTesting = true).canSave)

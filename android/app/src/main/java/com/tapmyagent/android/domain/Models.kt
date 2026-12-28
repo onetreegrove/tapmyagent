@@ -1,21 +1,25 @@
 package com.tapmyagent.android.domain
 
-data class ServerProfile(
+@kotlinx.serialization.Serializable
+data class GatewayProfile(
     val id: String,
     val name: String,
-    val webSocketUrl: String,
-    val authentication: ServerAuthentication,
-    val proxyId: String? = null,
-    val engine: Engine = Engine.CODEX,
-)
+    val root: String,
+    val deviceId: String,
+    val proxyId: String?,
+    val engines: List<Engine> = emptyList(),
+) {
+    val targets get() = engines.map { ServerProfile(this, it) }
+    fun scope(engineId: String) = "$id.$engineId"
+}
 
-data class ServerConnectionDetails(
-    val profile: ServerProfile,
-    val token: String,
-)
-
-enum class ServerAuthentication {
-    CAPABILITY_TOKEN,
+// A connection and all its conversation data are scoped to one gateway + engine.
+// The local gateway UUID never contains a dot and engine IDs are validated at discovery.
+data class ServerProfile(val gateway: GatewayProfile, val engine: Engine) {
+    val id get() = gateway.scope(engine.id)
+    val name get() = "${gateway.name} · ${engine.name}"
+    val webSocketUrl get() = "${gateway.root}/engines/${engine.id}"
+    val proxyId get() = gateway.proxyId
 }
 
 data class ProxyProfile(
@@ -253,7 +257,7 @@ data class ConversationState(
     val agentNickname: String? = null,
     val agentRole: String? = null,
     val canAcceptDirectInput: Boolean? = null,
-    val agyRevision: String? = null,
+    val inputRevision: String? = null,
     val lockedSnapshotAt: Long? = null,
     val needsSync: Boolean = false,
 ) {

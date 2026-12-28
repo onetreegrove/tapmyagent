@@ -23,7 +23,7 @@ class InputSubmissionTimeoutTest {
     fun embeddedMediaKeepsOriginalPayloadAndCanWaitBeyondThirtySecondsInEverySubmissionRoute() = runTest {
         val fixture = SlowSubmissionFixture(backgroundScope)
         try {
-            fixture.connection.connect()
+            fixture.connection.connectTestRuntime()
             val inputs = listOf(
                 UserInputPart.Image("data:image/jpeg;base64,${"AQID".repeat(1024)}", "original"),
                 UserInputPart.Audio("data:audio/wav;base64,${"BAUG".repeat(1024)}"),
@@ -52,7 +52,7 @@ class InputSubmissionTimeoutTest {
     fun inputsWithoutEmbeddedBytesKeepTheNormalTimeout() = runTest {
         val fixture = SlowSubmissionFixture(backgroundScope)
         try {
-            fixture.connection.connect()
+            fixture.connection.connectTestRuntime()
             val inputs = listOf(
                 UserInputPart.Text("普通问题"),
                 UserInputPart.Image("https://example.com/photo.jpg"),
@@ -85,10 +85,8 @@ private class SlowSubmissionFixture(scope: CoroutineScope) {
                     when (request.requiredString("method")) {
                         "initialized" -> Unit
                         "initialize" -> respond(request, buildJsonObject {
-                            put("userAgent", "test")
-                            put("codexHome", "/tmp/codex")
-                            put("platformFamily", "unix")
-                            put("platformOs", "linux")
+                            put("protocol", "agent-v1")
+                            put("engineId", "test")
                         })
                         else -> {
                             requests += request

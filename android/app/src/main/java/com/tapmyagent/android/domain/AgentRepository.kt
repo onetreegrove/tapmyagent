@@ -64,7 +64,7 @@ class AgentRepository internal constructor(
 ) {
     internal val permissionStore = serverStore.permissions
     private val delivery = MessageDelivery(receipts)
-    private val agyDelivery = AgyDelivery(receipts)
+    private val receiptDelivery = ReceiptDelivery(receipts)
     internal val resendPrompt = delivery.prompt
     private val conversationLocks = ConversationLocks<ConversationKey>()
     private val conversations = ConcurrentHashMap<ConversationKey, MutableStateFlow<ConversationState>>()
@@ -115,7 +115,7 @@ class AgentRepository internal constructor(
     val serverSettings: StateFlow<ServerSettings> = serverStore.settings.stateIn(
         scope = applicationScope,
         started = SharingStarted.Eagerly,
-        initialValue = ServerSettings(servers = emptyList(), proxies = emptyList(), activeServerId = null),
+        initialValue = ServerSettings(gateways = emptyList(), proxies = emptyList(), activeServerId = null),
     )
     val servers: StateFlow<List<ServerProfile>> = serverSettings
         .map { it.servers }
@@ -133,61 +133,76 @@ class AgentRepository internal constructor(
     val serverNotices: StateFlow<Map<String, List<ConversationNotice>>> = mutableServerNotices
     val threadAttention: StateFlow<Map<String, Map<String, ThreadAttentionState>>> = mutableThreadAttention
 
-    private val profiles = ServerProfiles(serverStore, serverSettings, clientFactory, applicationScope, ::connect, ::reconnectProxyServers)
+    private val profiles = ServerProfiles(serverStore, serverSettings, clientFactory, applicationScope, ::reconnectProxyServers)
 
-    suspend fun pairMac(name: String, endpoint: String, code: String) = profiles.pairMac(name, endpoint, code)
+    suspend fun pairGateway(name: String, endpoint: String, code: String, proxyId: String?) =
+        profiles.pair(name, endpoint, code, proxyId)
 
-    suspend fun addServer(
-        name: String, endpoint: String, token: String, proxyId: String? = null, engine: Engine = Engine.CODEX,
-    ) = profiles.addServer(name, endpoint, token, proxyId, engine)
+    suspend fun gateway(id: String): GatewayProfile =
+        serverStore.settings.first().gateways.singleOrNull { it.id == id } ?: error("服务器不存在")
 
-    suspend fun serverConnectionDetails(serverId: String): ServerConnectionDetails = ServerConnectionDetails(
-        profile = awaitServer(serverId),
-        token = serverStore.readToken(serverId),
-    )
+    suspend fun testPairing(endpoint: String, code: String, proxyId: String?) = profiles.testPairing(endpoint, code, proxyId)
 
-    suspend fun updateServer(
-        serverId: String,
-        name: String,
-        endpoint: String,
-        token: String,
-        proxyId: String? = null,
-    ): ServerProfile {
-        val settings = serverStore.settings.first()
-        val current = settings.servers.singleOrNull { it.id == serverId } ?: error("服务器不存在")
-        profiles.validateEngine(current.engine, endpoint)
-        val normalizedName = name.trim()
-        require(normalizedName.isNotEmpty()) { "请输入服务器名称" }
-        require(settings.servers.none { it.id != serverId && it.name == normalizedName }) { "服务器名称已存在" }
-        val normalizedEndpoint = validateWebSocketEndpoint(endpoint)
-        val normalizedToken = validateCapabilityToken(token)
-        require(proxyId == null || settings.proxies.any { it.id == proxyId }) { "代理不存在" }
+    suspend fun testGateway(id: String, proxyId: String?) = profiles.testGateway(id, proxyId)
 
-        val profile = current.copy(name = normalizedName, webSocketUrl = normalizedEndpoint, proxyId = proxyId)
-        serverStore.updateServer(profile, normalizedToken)
-        serverSettings.first { stored -> stored.servers.singleOrNull { it.id == serverId } == profile }
+    suspend fun refreshGateway(id: String) = profiles.discover(gateway(id))
 
-        connections.close(serverId)
-        clearConnectionState(serverId)
-        if (current.webSocketUrl != normalizedEndpoint) {
-            serverStore.tasks.clear(serverId)
-            mutableThreadAttention.update { it - serverId }
-        }
-        conversations.entries
-            .filter { it.key.serverId == serverId }
-            .forEach { (_, conversation) ->
-                conversation.updateState { state -> state.copy(serverName = profile.name) }
+    private val catalogErrors = MutableStateFlow<Set<String>>(emptySet())
+    val unavailableGateways: StateFlow<Set<String>> = catalogErrors
+
+    internal suspend fun watchGateway(id: String) {
+        var wait = 1000L
+        while (true) {
+            runSuspendCatching {
+                profiles.discover(gateway(id), subscribe = true, onReady = {
+                    wait = 1000L
+                    catalogErrors.update { it - id }
+                })
             }
-        applicationScope.launch {
-            runSuspendCatching { connect(serverId) }
-                .onSuccess { bumpThreadRevision(serverId) }
+            catalogErrors.update { it + id }
+            kotlinx.coroutines.delay(wait)
+            wait = (wait * 2).coerceAtMost(30000L)
         }
-        return profile
     }
 
-    suspend fun testServerConnection(
-        endpoint: String, token: String, proxyId: String? = null, engine: Engine = Engine.CODEX,
-    ) = profiles.testServerConnection(endpoint, token, proxyId, engine)
+    init {
+        // Keep live sockets aligned with discovery without deleting drafts on temporary outages.
+        applicationScope.launch {
+            var previous = emptyList<ServerProfile>()
+            servers.collect { current ->
+                previous.forEach { old ->
+                    val target = current.find { it.id == old.id }
+                    if (target == null || !target.engine.available) {
+                        connections.close(old.id)
+                        clearConnectionState(old.id)
+                    } else if (target.engine != old.engine) {
+                        connections.current(old.id)?.connection?.verifyEngine(target.engine)
+                        bumpThreadRevision(old.id)
+                    }
+                }
+                previous = current
+            }
+        }
+    }
+
+    suspend fun updateGateway(id: String, name: String, proxyId: String?) {
+        val normalized = name.trim()
+        require(normalized.isNotEmpty()) { "请输入服务器名称" }
+        val old = gateway(id)
+        serverStore.updateGateway(id, normalized, proxyId)
+        val updated = gateway(id)
+        updated.targets.forEach { profile ->
+            conversations.entries.filter { it.key.serverId == profile.id }.forEach { (_, conversation) ->
+                conversation.updateState { it.copy(serverName = profile.name) }
+            }
+            if (old.proxyId != proxyId) {
+                val reconnect = serverStore.settings.first().activeServerId == profile.id || connections.current(profile.id) != null
+                connections.close(profile.id)
+                clearConnectionState(profile.id)
+                if (reconnect && profile.engine.available) applicationScope.launch { runSuspendCatching { connect(profile.id) } }
+            }
+        }
+    }
 
     suspend fun selectServer(serverId: String) {
         val previousServerId = serverStore.settings.first().activeServerId
@@ -198,7 +213,14 @@ class AgentRepository internal constructor(
         connect(serverId)
     }
 
-    suspend fun removeServer(serverId: String) {
+    suspend fun removeGateway(id: String): Set<String> {
+        val scopes = serverStore.removeGateway(id)
+        catalogErrors.update { it - id }
+        scopes.forEach { removeTarget(it) }
+        return scopes
+    }
+
+    private suspend fun removeTarget(serverId: String) {
         connections.close(serverId)
         clearConnectionState(serverId)
         conversations.keys.filter { it.serverId == serverId }.forEach { conversations.remove(it) }
@@ -208,7 +230,6 @@ class AgentRepository internal constructor(
         historyPagingMutexes.keys.removeIf { it.serverId == serverId }
         mutableThreadAttention.update { it - serverId }
         serverStore.tasks.clear(serverId)
-        serverStore.removeServer(serverId)
     }
 
     internal suspend fun saveProxy(proxyId: String?, name: String, draft: ProxyDraft) =
@@ -234,7 +255,7 @@ class AgentRepository internal constructor(
         api(serverId, retryFailed = true)
     }
 
-    internal suspend fun agyProjects(serverId: String): DesktopCatalog =
+    internal suspend fun projectCatalog(serverId: String): DesktopCatalog =
         connections.connection(serverId, false).connection.desktopCatalog()
 
     suspend fun threadPage(
@@ -509,24 +530,26 @@ class AgentRepository internal constructor(
         }
     }
 
-    internal fun agyPending(serverId: String, threadId: String) = agyDelivery.pending(serverId, threadId)
+    internal fun receiptPending(serverId: String, threadId: String) = receiptDelivery.pending(serverId, threadId)
 
-    internal suspend fun continueAgy(
+    internal suspend fun submitWithReceipt(
         serverId: String, threadId: String, revision: String?, text: String, checkOnly: Boolean,
         onDelivered: suspend () -> Unit,
     ) {
         val key = ConversationKey(serverId, threadId)
         val state = requireConversation(serverId, threadId)
         val connection = connections.connection(serverId, false).connection
-        require(connection.isAgy) { "需要连接 AGY 桌面" }
+        require(connection.capabilities?.receipts == true && (checkOnly || connection.capabilities?.submit == true)) {
+            "当前引擎不可续聊"
+        }
         if (!checkOnly) {
             val current = state.value
             require(!current.needsSync && !current.isViewOnly && !current.isRunning &&
-                current.activeTurnId == null && current.agyRevision == revision) { "会话已变化，请核对后再发送" }
+                current.activeTurnId == null && current.inputRevision == revision) { "会话已变化，请核对后再发送" }
         }
         try {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                agyDelivery.submit(serverId, threadId, revision, text, checkOnly, onDelivered, connection::agyRequest)
+                receiptDelivery.submit(serverId, threadId, revision, text, checkOnly, onDelivered, connection::receiptRequest)
             }
         } finally {
             conversationLocks.withLock(key) {
@@ -545,7 +568,7 @@ class AgentRepository internal constructor(
         options: TurnOptions = TurnOptions(),
         onDelivered: suspend () -> Unit = {},
     ): Boolean {
-        require(awaitServer(serverId).engine.capabilities.runtimeTools) { "请从原会话的 AGY 输入框续聊" }
+        require(awaitServer(serverId).engine.capabilities.runtimeTools) { "此引擎不支持运行时消息" }
         conversations[ConversationKey(serverId, threadId)]?.value?.checkWriterAvailable()
         require(input.isNotEmpty()) { "消息内容不能为空" }
         val text = input.filterIsInstance<UserInputPart.Text>().joinToString("\n") { it.text }.trim()
@@ -1076,7 +1099,10 @@ class AgentRepository internal constructor(
     ): AppServerApi = AppServerApi(connections.connection(serverId, retryFailed).connection)
 
     private suspend fun establishConnection(serverId: String): ManagedConnection {
-        val server = awaitServer(serverId)
+        val cached = awaitServer(serverId)
+        profiles.discover(cached.gateway)
+        val server = serverStore.settings.first().servers.singleOrNull { it.id == serverId && it.engine.available }
+            ?: error("服务器未提供该引擎或引擎离线")
         val restored = serverStore.tasks.unread(serverId).mapValues { (_, attention) ->
             ThreadAttentionState(attention, threadAttentionRevision.incrementAndGet())
         }
@@ -1152,7 +1178,7 @@ class AgentRepository internal constructor(
             connection.events.collect { event ->
                 if (!connections.isCurrent(serverId, managed)) return@collect
                 try {
-                    if (connection.isAgy && event is ServerEvent.Notification && event.method == "agy/changed") {
+                    if (connection.capabilities?.watch == true && event is ServerEvent.Notification && event.method == "thread/changed") {
                         val key = ConversationKey(serverId, event.params.requiredString("threadId"))
                         conversationLocks.withLock(key) {
                             if (connections.isCurrent(serverId, managed)) {
@@ -1160,7 +1186,7 @@ class AgentRepository internal constructor(
                                     when (val status = event.params.optionalString("state")) {
                                         "missing", "unavailable" -> state.updateState {
                                             it.copy(
-                                                needsSync = true, canAcceptDirectInput = false, agyRevision = null,
+                                                needsSync = true, canAcceptDirectInput = false, inputRevision = null,
                                                 isRunning = status != "missing" && it.isRunning,
                                                 activeTurnId = it.activeTurnId.takeUnless { status == "missing" },
                                                 errorMessage = UserFacingError(
@@ -1563,9 +1589,9 @@ class AgentRepository internal constructor(
             synchronized(buffer) { buffer.reconcileSnapshot(snapshot.turns) }
             completeConversationRefresh(key, state, buffer) { current ->
                 val next = current.withRefreshedConversation(snapshot.toConversationState(server)).copy(errorMessage = null)
-                if (server.engine.capabilities.desktopProjects) {
-                    val revision = metadata.optionalString("agyRevision")
-                    next.copy(agyRevision = revision, canAcceptDirectInput = revision != null && next.canAcceptDirectInput == true)
+                if (!server.engine.capabilities.runtimeTools) {
+                    val revision = metadata.optionalString("inputRevision").takeIf { server.engine.capabilities.receipts }
+                    next.copy(inputRevision = revision, canAcceptDirectInput = revision != null && next.canAcceptDirectInput == true)
                 } else next
             }
             removeRestoredItemUpdates(key, state.value)
@@ -1601,7 +1627,7 @@ class AgentRepository internal constructor(
     }
 
     private fun requestRuntimeQueueRefresh(key: ConversationKey) {
-        if (connections.current(key.serverId)?.connection?.isAgy == true) return
+        if (connections.current(key.serverId)?.connection?.capabilities?.runtimeTools != true) return
         val state = conversations[key] ?: return
         if (state.value.needsSync || state.value.lockedSnapshotAt != null || conversationEventBuffers.containsKey(key)) return
         val refresh = runtimeQueueRefreshes.computeIfAbsent(key) { RuntimeQueueRefresh() }

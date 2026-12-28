@@ -146,11 +146,11 @@ fun ChatScreen(
     var dialog by remember { mutableStateOf<ChatDialog?>(null) }
     var showTurnOptions by remember { mutableStateOf(false) }
     val capabilities = com.tapmyagent.android.ui.LocalEngine.current
-    val agy = capabilities.desktopProjects
-    val currentPermission = if (agy) PermissionLabel(when {
+    val limitedRuntime = !capabilities.runtimeTools
+    val currentPermission = if (limitedRuntime) PermissionLabel(when {
         conversation?.isRunning == true -> "桌面运行中"
-        conversation?.agyRevision != null -> "桌面续聊"
-        else -> "桌面只读"
+        capabilities.submit && conversation?.inputRevision != null -> "可续聊"
+        else -> "只读"
     }) else remember(conversation?.threadId, conversation?.sandbox, conversation?.approvalPolicy,
         conversation?.approvalsReviewer, conversation?.lockedSnapshotAt) { conversation?.permissionLabel() }
     var activeRequestKey by rememberSaveable(conversation?.threadId) { mutableStateOf<String?>(null) }
@@ -323,7 +323,7 @@ fun ChatScreen(
             ConversationFloatingHeader(
                 conversation = conversation,
                 newConversationTitle = null,
-                agy = agy,
+                limitedRuntime = limitedRuntime,
                 permission = currentPermission,
                 newConversationSubtitle = null,
                 rateLimitsState = rateLimitsState,
@@ -511,25 +511,25 @@ fun ChatScreen(
                                 onRetry = viewModel::retryWriter,
                                 onFork = { dialog = ChatDialog.Fork },
                             )
-                        } else if (agy && (conversation.agyRevision != null || state.agyPending || state.isSendingDraft)) {
-                            com.tapmyagent.android.ui.agy.DesktopComposer(
+                        } else if (capabilities.receipts && (capabilities.submit && conversation.inputRevision != null || state.receiptPending || state.isSendingDraft)) {
+                            com.tapmyagent.android.ui.projects.DesktopComposer(
                                 message = state.draft.message,
-                                revision = conversation.agyRevision,
-                                draftRevision = state.draft.agyRevision,
+                                revision = conversation.inputRevision,
+                                draftRevision = state.draft.inputRevision,
                                 online = state.connectionStatus is ConnectionStatus.Connected &&
-                                    (state.agyPending || !conversation.needsSync),
-                                pending = state.agyPending,
+                                    (state.receiptPending || !conversation.needsSync),
+                                pending = state.receiptPending,
                                 sending = state.isSendingDraft,
                                 onChange = viewModel::updateDraftMessage,
                                 onSubmit = { confirmedRevision ->
                                     pagingController.onSubmission()
-                                    viewModel.continueAgy(confirmedRevision)
+                                    viewModel.submitWithReceipt(confirmedRevision)
                                 },
                             )
-                        } else if (conversation.isViewOnly && conversation.parentThreadId == null) {
+                        } else if ((conversation.isViewOnly || limitedRuntime) && conversation.parentThreadId == null) {
                             Text(
-                                if (agy && conversation.isRunning) "桌面正在运行，请在 Mac 处理审批或停止任务"
-                                else if (agy) "当前仅可查看 · 请检查操作权限、桌面扩展和会话状态" else "此会话当前仅可查看",
+                                if (limitedRuntime && conversation.isRunning) "桌面正在运行，请在服务端处理审批或停止任务"
+                                else if (limitedRuntime) "当前仅可查看 · 请检查操作权限和会话状态" else "此会话当前仅可查看",
                                 modifier = Modifier.padding(16.dp),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -555,12 +555,12 @@ fun ChatScreen(
                         )
                         if (!conversation.isViewOnly && capabilities.runtimeTools) {
                             ConversationComposer(
-                                agy = agy,
+                                limitedRuntime = limitedRuntime,
                                 imageLoader = imageLoader,
                                 onPreviewImage = previewImage,
                                 serverId = conversation.serverId,
                                 conversationId = conversation.threadId,
-                                shellTarget = if (agy) null else ShellCommandTarget(conversation.serverName, conversation.cwd),
+                                shellTarget = if (limitedRuntime) null else ShellCommandTarget(conversation.serverName, conversation.cwd),
                                 permissionControl = {
                                     PermissionControl(
                                         serverName = conversation.serverName,
@@ -585,17 +585,17 @@ fun ChatScreen(
                                 quickPhrases = quickPhraseState.phrases,
                                 isLoadingResources = state.isLoadingResources,
                                 isSending = state.isSendingDraft,
-                                onQueue = if (agy) null else viewModel::queueDraft,
+                                onQueue = if (limitedRuntime) null else viewModel::queueDraft,
                                 onPreparingAttachmentChange = viewModel::setPreparingAttachment,
                                 sendEnabled = state.connectionStatus is ConnectionStatus.Connected && !conversation.needsSync,
                                 placeholder = when {
                                     state.connectionStatus !is ConnectionStatus.Connected -> "服务器已断开，可继续编辑"
                                     conversation.needsSync -> "同步后可发送"
                                     conversation.isRunning -> "继续对话"
-                                    agy -> "向 Antigravity 发送消息"
+                                    limitedRuntime -> "发送消息"
                                     else -> "向 Codex 发送消息"
                                 },
-                                commands = if (agy) listOf(ComposerCommand.PHRASE, ComposerCommand.SETTINGS, ComposerCommand.ATTACH) else ComposerCommand.entries,
+                                commands = if (limitedRuntime) listOf(ComposerCommand.PHRASE, ComposerCommand.SETTINGS, ComposerCommand.ATTACH) else ComposerCommand.entries,
                                 onLoadResources = viewModel::loadInputResources,
                                 onAddQuickPhrase = quickPhraseViewModel::add,
                                 onUpdateQuickPhrase = quickPhraseViewModel::update,

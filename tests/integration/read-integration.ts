@@ -1,12 +1,15 @@
-import {serve,shared,secret} from "../../server/src/gateway";
+import {Engines} from "../../server/src/engines";
+import {codexEngine,desktopEngine} from "../../server/src/builtins";
+import {DesktopService} from "../../server/src/desktop-service";
+import {serve,tlsDirectory,secret} from "../../server/src/gateway";
 import {Registry} from "../../server/src/registry";
 import {DesktopAdapter} from "../../server/src/adapter";
 import {Desktop} from "../../server/src/desktop";
 import {join} from "node:path";
 import {strict as assert} from "node:assert";
 const reg=new Registry(":memory:");
-const service=serve(reg,new DesktopAdapter(new Desktop()),{
- host:"127.0.0.1",port:0,cert:secret(join(shared,"tls.pem")),key:secret(join(shared,"tls.key")),
+const service=serve(reg,new Engines([codexEngine(),desktopEngine(new DesktopService(reg,new DesktopAdapter(new Desktop())))]),{
+ host:"127.0.0.1",port:0,cert:secret(join(tlsDirectory,"tls.pem")),key:secret(join(tlsDirectory,"tls.key")),
 });
 try {
  const grant=reg.issue("viewer");
@@ -27,4 +30,4 @@ try {
  }
  const rc=await proc.exited;
  assert.equal(rc,0);
-} finally {service.stop()}
+} finally {await service.stop();reg.db.close()}

@@ -30,7 +30,7 @@ class AppServerHistoryApiTest {
                         val result = when (request.requiredString("method")) {
                             "initialized" -> return true
                             "initialize" -> json(
-                                """{"userAgent":"test","codexHome":"/tmp/codex","platformFamily":"unix","platformOs":"linux"}""",
+                                """{"protocol":"agent-v1","engineId":"test"}""",
                             )
                             else -> {
                                 requests += request
@@ -55,7 +55,7 @@ class AppServerHistoryApiTest {
         )
 
         try {
-            connection.connect()
+            connection.connectTestRuntime()
             val api = AppServerApi(connection)
 
             api.resumeThread("thread-1")

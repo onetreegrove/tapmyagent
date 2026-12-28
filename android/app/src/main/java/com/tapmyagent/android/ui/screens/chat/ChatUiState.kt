@@ -34,7 +34,7 @@ data class ChatUiState(
     val retryingWriter: Boolean = false,
     val isLoadingResources: Boolean = false,
     val isSendingDraft: Boolean = false,
-    val agyPending: Boolean = false,
+    val receiptPending: Boolean = false,
     val isPreparingAttachment: Boolean = false,
     val queueOperationId: String? = null,
     val queueFeedback: String? = null,

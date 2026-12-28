@@ -13,7 +13,7 @@ data class ChatDraft(
     val message: String = "",
     val attachments: List<DraftAttachment> = emptyList(),
     val options: TurnOptions = TurnOptions(),
-    val agyRevision: String? = null,
+    val inputRevision: String? = null,
 )
 
 internal fun ConversationState?.defaultTurnOptions(mode: PermissionMode): TurnOptions = this?.let {
@@ -29,7 +29,7 @@ internal fun ConversationDraft.Thread.toChatDraft(
     mode: PermissionMode = PermissionMode.INHERIT,
 ): ChatDraft = ChatDraft(
     message = message,
-    agyRevision = agyRevision,
+    inputRevision = inputRevision,
     attachments = attachments,
     options = if (useConversationDefaults && conversation != null) conversation.defaultTurnOptions(mode) else options,
 )
@@ -43,7 +43,7 @@ internal fun ChatDraft.toStoredDraft(conversation: ConversationState, explicitOp
             cwd = conversation.cwd,
             options = options,
             useConversationDefaults = !explicitOptions,
-            agyRevision = agyRevision,
+            inputRevision = inputRevision,
             attachments = attachments,
             updatedAtMillis = System.currentTimeMillis(),
             revision = newDraftRevision(),

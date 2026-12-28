@@ -1,6 +1,6 @@
 package com.tapmyagent.android.ui
 
 import androidx.compose.runtime.staticCompositionLocalOf
-import com.tapmyagent.android.domain.Engine
+import com.tapmyagent.android.domain.EngineCapabilities
 
-internal val LocalEngine = staticCompositionLocalOf { Engine.CODEX.capabilities }
+internal val LocalEngine = staticCompositionLocalOf { EngineCapabilities() }

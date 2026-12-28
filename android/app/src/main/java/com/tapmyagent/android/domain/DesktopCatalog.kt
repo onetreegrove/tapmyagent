@@ -1,12 +1,12 @@
 package com.tapmyagent.android.domain
 
-import com.tapmyagent.android.BuildConfig
 
-internal fun validateMacEndpoint(value: String): String {
+
+internal fun validateGatewayRoot(value: String): String {
     val endpoint = validateWebSocketEndpoint(value).trimEnd('/')
     val uri = java.net.URI(endpoint)
-    require(uri.scheme == "wss" && uri.rawPath.isNullOrEmpty() && uri.rawQuery == null && uri.port == BuildConfig.MAC_PORT) {
-        "请填写 Mac 配对地址，例如 ${BuildConfig.MAC_ENDPOINT}"
+    require(uri.scheme == "wss" && uri.rawPath.isNullOrEmpty() && uri.rawQuery == null) {
+        "请填写 wss:// 开头的服务器根地址"
     }
     return endpoint
 }

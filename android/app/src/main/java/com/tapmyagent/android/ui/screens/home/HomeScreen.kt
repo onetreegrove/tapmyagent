@@ -134,14 +134,16 @@ fun HomeScreen(
     val newTaskState by newTaskViewModel.state.collectAsStateWithLifecycle()
     val quickPhraseState by quickPhraseViewModel.state.collectAsStateWithLifecycle()
     val activeServer = state.activeServer
-    val agy = activeServer?.engine?.capabilities?.desktopProjects == true
+    val features = activeServer?.engine?.capabilities
+    val projectCatalog = features?.desktopProjects == true
+    val limitedRuntime = features?.runtimeTools != true
     var showProjectMenu by remember { mutableStateOf(false) }
     var desktop by remember(activeServer?.id) { mutableStateOf<com.tapmyagent.android.domain.DesktopCatalog?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
     var loadError by remember(activeServer?.id) { mutableStateOf(false) }
     val connected = activeServer != null && state.connectionStatuses[activeServer.id] is ConnectionStatus.Connected
-    LaunchedEffect(activeServer?.id, connected, refresh) {
-        if (activeServer != null && agy && connected) {
+    LaunchedEffect(activeServer?.id, connected, refresh, features) {
+        if (activeServer != null && projectCatalog && connected) {
             while (true) {
                 com.tapmyagent.android.util.runSuspendCatching { newTaskViewModel.directories(activeServer.id) }
                     .onSuccess { desktop = it; loadError = false }
@@ -175,7 +177,7 @@ fun HomeScreen(
         onPauseOrDispose {}
     }
     LifecycleResumeEffect(state.activeServerId) {
-        if (!agy) onRefreshRateLimits()
+        if (features?.account == true) onRefreshRateLimits()
         onPauseOrDispose {}
     }
 
@@ -231,10 +233,10 @@ fun HomeScreen(
             } else {
                 ConversationFloatingHeader(
                     conversation = null,
-                    newConversationTitle = if (agy) "Antigravity" else "新建任务",
-                    agy = agy,
-                    permission = if (agy) com.tapmyagent.android.domain.PermissionLabel(if (desktop?.continuation == true) "可续聊" else "只读") else newTaskState.options.permissionLabel(),
-                    newConversationSubtitle = if (agy) "桌面项目" else if (newTaskState.cwd.isBlank()) "选择项目" else projectName(newTaskState.cwd),
+                    newConversationTitle = if (limitedRuntime) activeServer.engine.name else "新建任务",
+                    limitedRuntime = limitedRuntime,
+                    permission = if (limitedRuntime) com.tapmyagent.android.domain.PermissionLabel(if (desktop?.continuation == true) "可续聊" else "只读") else newTaskState.options.permissionLabel(),
+                    newConversationSubtitle = if (projectCatalog) "项目" else if (limitedRuntime) "会话" else if (newTaskState.cwd.isBlank()) "选择项目" else projectName(newTaskState.cwd),
                     rateLimitsState = rateLimitsState,
                     connectionStatus = state.connectionStatuses[activeServer.id] ?: ConnectionStatus.Disconnected,
                     onReconnect = { viewModel.reconnectServer(activeServer.id) },
@@ -250,7 +252,7 @@ fun HomeScreen(
         },
     ) { padding ->
         when {
-            state.servers.isEmpty() -> NoServers(
+            state.gateways.isEmpty() -> NoServers(
                 modifier = Modifier.fillMaxSize().padding(padding),
                 onAddServer = onAddServer,
             )
@@ -259,17 +261,30 @@ fun HomeScreen(
                 modifier = Modifier.fillMaxSize().padding(padding),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("请从侧边栏选择服务器")
+                Text("暂无可用引擎，请在侧边栏刷新服务器")
             }
 
-            agy -> com.tapmyagent.android.ui.agy.DesktopProjects(
+            projectCatalog -> com.tapmyagent.android.ui.projects.DesktopProjects(
                 modifier = Modifier.fillMaxSize().padding(padding),
                 catalog = desktop, connected = connected, failed = loadError,
                 refresh = { if (connected) refresh++ else viewModel.reconnectServer(activeServer.id) },
                 open = onOpenConversation,
             )
+            features?.newThreads != true || !features.runtimeTools -> {
+                androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize().padding(padding)) {
+                    if (state.recentThreads.isEmpty()) item {
+                        Text(if (state.isLoading) "正在同步…" else "暂无会话", Modifier.padding(20.dp))
+                    }
+                    items(state.recentThreads.size) { index ->
+                        val thread = state.recentThreads[index]
+                        androidx.compose.material3.TextButton(
+                            onClick = { onOpenConversation(thread.id) }, modifier = Modifier.fillMaxWidth()
+                        ) { Text(thread.title) }
+                    }
+                }
+            }
             else -> NewTaskContent(
-                agy = agy,
+                limitedRuntime = limitedRuntime,
                 imageLoader = imageLoader,
                 onPreviewImage = { source ->
                     keyboardController?.hide()
@@ -290,7 +305,7 @@ fun HomeScreen(
                 },
                 message = newTaskState.message,
                 attachments = newTaskState.attachments,
-                modelLabel = if (agy) "AGY 默认" else composerModelLabel(newTaskState.options.model, null, state.models),
+                modelLabel = if (limitedRuntime) "默认模型" else composerModelLabel(newTaskState.options.model, null, state.models),
                 cwd = newTaskState.cwd,
                 projects = state.recentProjects,
                 projectSelectionKey = activeServer.id,
@@ -350,7 +365,7 @@ fun HomeScreen(
             },
         )
     }
-    if (showOptions && !agy) {
+    if (showOptions && !limitedRuntime) {
         ThreadOptionsSheet(
             value = newTaskState.options,
             models = state.models,
@@ -365,7 +380,7 @@ fun HomeScreen(
 
 @Composable
 private fun NewTaskContent(
-    agy: Boolean,
+    limitedRuntime: Boolean,
     imageLoader: ChatImageLoader,
     onPreviewImage: (ChatImageSource) -> Unit,
     serverName: String,
@@ -425,7 +440,7 @@ private fun NewTaskContent(
                 Text("今天想处理什么？", style = MaterialTheme.typography.headlineSmall)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    if (agy) "选择项目并描述任务，Antigravity 会开始处理" else "选择项目并描述任务，Codex 会立即开始处理",
+                    "选择项目并描述任务",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
@@ -457,12 +472,12 @@ private fun NewTaskContent(
                 .imePadding(),
         ) {
             ConversationComposer(
-                agy = agy,
+                limitedRuntime = limitedRuntime,
                 imageLoader = imageLoader,
                 onPreviewImage = onPreviewImage,
                 serverId = null,
                 conversationId = null,
-                shellTarget = if (agy) null else ShellCommandTarget(serverName, cwd),
+                shellTarget = if (limitedRuntime) null else ShellCommandTarget(serverName, cwd),
                 permissionControl = permissionControl,
                 isRunning = false,
                 message = message,
@@ -478,7 +493,7 @@ private fun NewTaskContent(
                 } else {
                     "服务器已断开"
                 },
-                commands = if (agy) NewTaskComposerCommands.filterNot { it == ComposerCommand.SHELL } else NewTaskComposerCommands,
+                commands = if (limitedRuntime) NewTaskComposerCommands.filterNot { it == ComposerCommand.SHELL } else NewTaskComposerCommands,
                 onLoadResources = onLoadResources,
                 onAddQuickPhrase = onAddQuickPhrase,
                 onUpdateQuickPhrase = onUpdateQuickPhrase,
@@ -839,7 +854,7 @@ private fun NoServers(modifier: Modifier, onAddServer: () -> Unit) {
         Text("连接到你的 Agent", style = MaterialTheme.typography.titleLarge)
         Spacer(Modifier.height(8.dp))
         Text(
-            "配对 Mac 双引擎，或添加 Codex 服务端地址和能力令牌",
+            "配对服务器后，自动获取可用的引擎",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )

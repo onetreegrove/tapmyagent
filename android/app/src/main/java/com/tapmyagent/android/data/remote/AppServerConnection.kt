@@ -2,6 +2,8 @@ package com.tapmyagent.android.data.remote
 
 import com.tapmyagent.android.BuildConfig
 import com.tapmyagent.android.domain.ConnectionStatus
+import com.tapmyagent.android.domain.Engine
+import com.tapmyagent.android.domain.EngineCapabilities
 import com.tapmyagent.android.util.toUserFacingError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -115,15 +117,19 @@ class AppServerConnection internal constructor(
         timeoutMillis: Long = DEFAULT_REQUEST_TIMEOUT_MILLIS,
     ): JsonElement {
         ready.await()
-        val engine = if (isAgy) com.tapmyagent.android.domain.Engine.AGY else com.tapmyagent.android.domain.Engine.CODEX
-        require(engine.supportsRequest(method)) { "当前引擎不支持此操作" }
+        val supported = when (channel) {
+            "pair" -> method == "device/pair"
+            "gateway" -> method == "engines/list"
+            else -> capabilities?.supportsRequest(method) == true
+        }
+        require(supported) { "当前连接不支持此操作" }
         var attempt = 0
         while (true) {
             try {
                 return requestOnce(method, params, timeoutMillis)
             } catch (error: RpcException) {
                 attempt += 1
-                if (method == "agy/continue" || error.code != SERVER_OVERLOADED || attempt >= MAX_OVERLOAD_ATTEMPTS) throw error
+                if (method == "message/submit" || method == "device/pair" || error.code != SERVER_OVERLOADED || attempt >= MAX_OVERLOAD_ATTEMPTS) throw error
                 delay((OVERLOAD_BASE_DELAY_MILLIS shl (attempt - 1)) + Random.nextLong(100))
             }
         }
@@ -178,14 +184,18 @@ class AppServerConnection internal constructor(
         scope.cancel()
     }
 
-    internal var isPairing = false
+    private var channel: String? = null
+    private var engineId: String? = null
+    @Volatile internal var capabilities: EngineCapabilities? = null
         private set
 
-    internal var isAgy = false
-        private set
+    internal fun verifyGateway(expected: String) {
+        check(channel == expected && engineId == null) { "网关协议或地址不匹配" }
+    }
 
-    internal fun verifyEngine(engine: com.tapmyagent.android.domain.Engine) {
-        check(!isPairing && isAgy == (engine == com.tapmyagent.android.domain.Engine.AGY)) { "服务类型不匹配，请检查地址与桥接版本" }
+    internal fun verifyEngine(engine: Engine) {
+        check(engine.available && engine.id == engineId && channel == null) { "引擎标识或协议不匹配" }
+        capabilities = engine.capabilities
     }
 
     private suspend fun initialize() {
@@ -209,17 +219,14 @@ class AppServerConnection internal constructor(
             },
         )
         if (result !is JsonObject) throw ProtocolException("initialize 响应不是对象")
-        isPairing = result["macPair"]?.toString() == "1"
-        isAgy = when (result["agyBridge"]?.toString()) {
-            "3" -> result["desktopReadOnly"]?.toString() == "true"
-            "4" -> result["desktopContinuation"]?.toString() == "true"
-            else -> false
+        when (result.requiredString("protocol")) {
+            "gateway-v1" -> {
+                channel = result.requiredString("channel")
+                check(channel == "pair" || channel == "gateway") { "未知网关通道" }
+            }
+            "agent-v1" -> engineId = result.requiredString("engineId")
+            else -> throw ProtocolException("不支持的服务协议")
         }
-        check(result["agyBridge"] == null || isAgy) { "请移除旧版 CLI 连接，改用 Mac 双引擎配对" }
-        result.requiredString("userAgent")
-        result.requiredString("codexHome")
-        result.requiredString("platformFamily")
-        result.requiredString("platformOs")
         send(
             buildJsonObject {
                 put("method", "initialized")

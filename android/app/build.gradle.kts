@@ -53,11 +53,10 @@ android {
 
     defaultConfig {
         applicationId = "com.tapmyagent.android"
-        buildConfigField("String", "MAC_ENDPOINT", "\"wss://$gatewayHost:$gatewayPort\"")
-        buildConfigField("int", "MAC_PORT", gatewayPort.toString())
+        buildConfigField("String", "GATEWAY_ENDPOINT", "\"wss://$gatewayHost:$gatewayPort\"")
         minSdk = 26
         targetSdk = 37
-        versionCode = 15
+        versionCode = 16
         versionName = "0.1.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -79,7 +78,7 @@ android {
             isDebuggable = false
             signingConfig = signingConfigs.getByName("debug")
             applicationIdSuffix = ".preview"
-            versionNameSuffix = "-test.9"
+            versionNameSuffix = "-test.10"
         }
 
         release {

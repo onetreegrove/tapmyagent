@@ -1,6 +1,6 @@
 # TapMyAgent 服务端命令与配置手册
 
-适用版本为 Android `0.1.6-test.9` 与 macOS 网关。**只换了手机上的 APK，可以沿用已安装的网关。** 请用已登录 Mac 桌面的同一普通用户打开终端或 SSH，所有命令都在 Mac 上执行，无需 `sudo`。
+适用版本为 Android `0.1.6-test.10` 与支持 [gateway-v1](engine-protocol.md) 的 macOS 网关。**从 test.9 升级需同步更新网关并重新配对，旧版入口和草稿不迁移。** 请用已登录 Mac 桌面的同一普通用户打开终端或 SSH，所有命令都在 Mac 上执行，无需 `sudo`。
 
 [手机配对](#用现有网关配对) · [常用命令](#命令速查) · [配置](#配置文件和参数) · [首次安装](#首次安装新版网关) · [切换与回退](#切换与回退) · [回执](#核对续聊回执) · [排障](#常见问题)
 
@@ -32,9 +32,9 @@
 ### 3. 在手机上连接
 
 1. 手机接入能访问 Mac 的 VPN 或内网，打开「TapMyAgent 测试」。
-2. 进入 **侧边栏 → 添加服务器 → Mac 双引擎**。主机名称可以保留「我的 Mac」。
-3. 核对地址。当前预览版默认是 `wss://10.130.0.141:8393`。只填根地址，保留端口，不加 `/pair`、`/codex`、`/agy` 或查询参数。
-4. 粘贴终端最后一行的配对码，点 **配对并保存**。默认授权会出现「我的 Mac · Codex」和「我的 Mac · AGY 桌面」。只读授权只显示后者。
+2. 进入 **侧边栏 → 添加服务器**，填写主机名称。
+3. 核对地址。当前预览版默认是 `wss://10.130.0.141:8393`。只填根地址，保留端口，不加路径或查询参数。
+4. 粘贴终端最后一行的配对码，点 **配对并连接**。侧边栏在这台主机下显示已授权的引擎，可手动刷新目录。测试连接不消耗配对码。
 
 新应用与原「Codex 测试」可共存，首次使用需独立配对。同一台手机已有可用入口时，日常启动网关无需重新配对。
 
@@ -63,7 +63,8 @@ export PATH="$HOME/.local/bin:$PATH"
 | --- | --- |
 | `tapmyagent status` | 查看登录自启、服务状态。运行中还会显示 AGY 状态，检查 TLS 与匿名访问拒绝。 |
 | `tapmyagent doctor` | 检查桌面登录环境、依赖、证书、地址、Codex 共享实例和 AGY 索引。逐项查看输出。 |
-| `tapmyagent check`、`tapmyagent engines` | 当前版本与 `doctor` 等效。 |
+| `tapmyagent check` | 与 `doctor` 等效。 |
+| `tapmyagent engines` | 使用本机配置检查两种角色可见的引擎、状态和能力。实际连接以网关返回的目录为准。 |
 | `tapmyagent start` | 启动网关，不新增登录自启设置。 |
 | `tapmyagent install` | 启动网关并设置用户登录自启。首次部署程序文件另用安装脚本。 |
 | `tapmyagent restart` | 先检查环境，再重启网关。已有设备授权保留，连接会短暂中断。 |
@@ -115,6 +116,8 @@ export PATH="$HOME/.local/bin:$PATH"
 | `bun` | `~/.bun/bin/bun` | 运行网关和桌面扩展的 Bun 可执行文件。 |
 | `node` | `~/.volta/bin/node` | 连接 Codex 共享实例的 Node 可执行文件。 |
 | `shared` | `~/Library/CodexSharePilot` | 现有 Codex 共享目录，提供 `server.sock`、`tls.pem` 和 `tls.key`。 |
+| `engines` | 自动检测 | 可选的引擎 ID 白名单，例如 `["codex"]`、`["agy"]` 或 `["codex","agy"]`。显式配置后暂时不可用的引擎保留为离线。空数组关闭所有引擎。 |
+| `tlsDirectory` | 与 `shared` 相同 | 独立指定网关证书和密钥目录，文件名为 `tls.pem`、`tls.key`。 |
 | `desktopHome` | `~/.gemini` | AGY 数据、配置和 `antigravity/bin/agentapi` 所在目录。 |
 | `desktopPlist` | `/Applications/Antigravity.app/Contents/Info.plist` | 读取 AGY 桌面版本的文件。 |
 | `desktopVersion` | `2.43.1` | 已适配的桌面版本，仅读取默认配置，无法通过本地覆盖跳过检查。 |
@@ -129,15 +132,21 @@ export PATH="$HOME/.local/bin:$PATH"
 nano "$HOME/Library/Application Support/TapMyAgent/server/config.local.json"
 ```
 
-- **修改地址或端口后**，同步修改仓库和已安装新版网关的本地配置，执行 `~/.local/bin/tapmyagent restart`，再重新构建并安装预览版。Android 会校验编译时端口，预览版的证书信任规则也与主机绑定。旧入口仍记录原地址，按需重新配对。
+- **修改地址或端口后**，重启网关并按新地址配对。Android 接受有效的 WSS 端口，端口变化无需重新构建。预览版使用私有证书时，主机变更仍需同步信任规则。变更 engines 后重启网关，已配对设备自动更新目录。
 - **更换证书时**，确认证书覆盖实际主机名或 IP。共享目录的 `tls.pem`、新版安装目录的 `mac-public.pem` 和 Android 的 `android/app/src/preview/res/raw/codex_share.pem` 应一致。同步公开证书后重启网关并重建 APK。私钥 `tls.key` 只保留在 Mac 共享目录。
 - **修改运行时路径时**，Bun、Node 路径会写入登录项，扩展也记录 Bun 路径。若出现「已有其他登录项」或「已有其他同名扩展」，先核实原安装与配置，避免直接覆盖。
+
+## 从 test.9 更新
+
+先在旧客户端核对所有待处理回执并保存需要的草稿。停止旧网关后备份安装目录。test.10 依赖未变化，可以将同版源码中的 `server/src/` 和 `server/tapmyagent` 更新到已安装的 server 目录，保留安装脚本写入的 Python 解释器首行、执行权限、本机配置、证书和设备数据库。安装脚本用于首次部署，不覆盖已安装的网关。
+
+重启后先执行 `tapmyagent engines`，再安装新版 APK 并配对。确认新设备可用后，按设备编号撤销不再使用的旧授权。仅重启旧网关不会加载工作区中的新代码。
 
 ## 首次安装新版网关
 
 ### 准备环境和安装文件
 
-准备 macOS 桌面用户、Python 3.13 或更高版本、Bun 和 Node。确认已有 Codex 共享实例、套接字和对应的 TLS 文件。安装脚本不会创建 Codex 共享实例或签发证书。
+准备 macOS 桌面用户、Python 3.13 或更高版本、Bun 和网关 TLS 文件。使用 Codex 时还需要 Node 和现有共享实例的套接字。安装脚本不会创建 Codex 共享实例或签发证书。
 
 根据上一节配置地址并核对 Android 预览版公开证书。进入本机仓库根目录，运行安装脚本和诊断。若使用更高版本的 Python，替换解释器名称。
 

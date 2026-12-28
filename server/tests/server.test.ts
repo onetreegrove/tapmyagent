@@ -58,9 +58,9 @@ test("desktop project IDs, CLI exclusion, history isolation, offline and schema 
         const adapter=new DesktopAdapter(new Desktop(d,()=>version),()=>false);
         const watch=new Map<string,string>();
         function rpc(method:string,p:object={}):any{return adapter.rpc(watch,method,p)}
-        expect(rpc("agy/projects").projects.length).toEqual(3);
-        expect(rpc("agy/projects").projects[0].folders).toEqual(["/a","/b"]);
-        expect(rpc("agy/projects").desktopOnline).toBe(false);
+        expect(rpc("project/list").projects.length).toEqual(3);
+        expect(rpc("project/list").projects[0].folders).toEqual(["/a","/b"]);
+        expect(rpc("project/list").desktopOnline).toBe(false);
         const page=rpc("thread/list",{limit:1});
         expect(page.nextCursor).toEqual("1");
         expect(rpc("thread/list",{cwd:page.data[0].cwd}).data.length).toBe(1);

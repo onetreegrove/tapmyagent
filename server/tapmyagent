@@ -16,6 +16,7 @@ def path(key):
     if not p.is_absolute():raise SystemExit("配置需要绝对路径 "+key)
     return p
 shared=path("shared")
+tls=path("tlsDirectory") if settings.get("tlsDirectory") else shared
 bun=path("bun")
 node=path("node")
 pin=app/"mac-public.pem"
@@ -52,10 +53,12 @@ def owned(p):
     return True
 def check():
     require(ctl("print",domain).returncode==0,"请使用 Mac 已登录桌面的用户运行")
-    for p in [bun,node]:require(os.access(p,os.X_OK),"缺少 "+p.name)
+    require(os.access(bun,os.X_OK),"缺少 Bun")
+    if "codex" in settings.get("engines",[]) or ("engines" not in settings and (shared/"server.sock").exists()):
+        require(os.access(node,os.X_OK),"缺少 Node")
     require((app/"node_modules/ws/wrapper.mjs").is_file(),"缺少 ws 依赖")
-    require(private(shared/"tls.pem").read_bytes()==pin.read_bytes(),"证书不匹配")
-    ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(shared/"tls.pem",private(shared/"tls.key"))
+    require(private(tls/"tls.pem").read_bytes()==pin.read_bytes(),"证书不匹配")
+    ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(tls/"tls.pem",private(tls/"tls.key"))
     with socket.socket() as s:s.bind((host,0))
 def ready():
     try:
@@ -63,7 +66,7 @@ def ready():
         ctx.verify_flags|=ssl.VERIFY_X509_PARTIAL_CHAIN
         with socket.create_connection((host,port),timeout=2) as sock:
             with ctx.wrap_socket(sock,server_hostname=host) as ws:
-                ws.sendall(f"GET /agy HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n".encode())
+                ws.sendall(f"GET /gateway HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n".encode())
                 return ws.recv(128).startswith(b"HTTP/1.1 401 ")
     except OSError:return False
 def status():
@@ -107,7 +110,7 @@ def admin(args):
             con.execute("DELETE FROM pairing")
             con.execute("INSERT INTO pairing VALUES(?,?,?)",(hashlib.sha256(code.encode()).hexdigest(),role,int(time.time()*1000)+300000))
             con.commit()
-            print("仅 AGY 只读" if role=="viewer" else "Codex 完整访问 + AGY 桌面续聊（需启用扩展）")
+            print("只读设备，仅可访问允许查看的引擎" if role=="viewer" else "操作设备，可在已授权的引擎执行任务，仅限可信设备")
             print("配对码仅供本人使用，5 分钟内有效一次。请勿转发或录屏。")
             print(code)
         if op=="devices":
@@ -192,7 +195,9 @@ def main():
     private(state)
     args=sys.argv[1:]
     op=args[0] if args else ""
-    if op in ("check","doctor","engines"):
+    if op=="engines":
+        subprocess.run([str(bun),"--no-env-file",str(app/"src/list-engines.ts")],check=True)
+    elif op in ("check","doctor"):
         check()
         print("本机网络、依赖及证书正常")
         subprocess.run([str(bun),"--no-env-file",str(app/"src/doctor.ts")],check=True)
@@ -216,7 +221,7 @@ def main():
     elif op=="logs":
         p=state/"gateway.log"
         if p.exists():subprocess.run(["/usr/bin/tail","-n","30",str(private(p))])
-    else:print("tapmyagent doctor | start | install | status | pair [--read-only] | devices | revoke ID | restart | stop | uninstall | logs | agy-enable | agy-disable | agy-pending | agy-resolve ID confirmed|cancelled")
+    else:print("tapmyagent doctor | engines | start | install | status | pair [--read-only] | devices | revoke ID | restart | stop | uninstall | logs | agy-enable | agy-disable | agy-pending | agy-resolve ID confirmed|cancelled")
 if __name__=="__main__":
     try:main()
     except (OSError,ValueError,sqlite3.Error,subprocess.CalledProcessError) as e:sys.exit("操作失败 "+str(e))

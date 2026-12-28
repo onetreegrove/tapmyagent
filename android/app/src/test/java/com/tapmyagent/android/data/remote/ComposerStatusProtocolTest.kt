@@ -33,7 +33,7 @@ class ComposerStatusProtocolTest {
                         val method = request.requiredString("method")
                         if (method == "initialized") return true
                         val result = if (method == "initialize") {
-                            json("""{"userAgent":"test","codexHome":"/tmp/codex","platformFamily":"unix","platformOs":"linux"}""")
+                            json("""{"protocol":"agent-v1","engineId":"test"}""")
                         } else {
                             requests += request
                             json("""{"data":[],"nextCursor":null}""")
@@ -53,7 +53,7 @@ class ComposerStatusProtocolTest {
             parentContext = coroutineContext,
         )
         try {
-            connection.connect()
+            connection.connectTestRuntime()
             val api = AppServerApi(connection)
             api.listThreads(
                 ancestorThreadId = "parent", cursor = "next",

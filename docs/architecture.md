@@ -1,10 +1,10 @@
-# TapMyAgent · Android 与 Mac 双引擎架构方案
+# TapMyAgent · Android 与网关的引擎发现架构
 
-本文将 [2026 年 12 月 27 日飞书评审稿](https://paoyoudocs.feishu.cn/docx/SqO0dCHbFoG61hxhXxecnx90nYf) 整理为项目内的设计基线，并补充 Android `0.1.6-test.9` 的实际行为。部署、配对和停服命令见 [服务端使用说明](../server/README.md)。
+本文将 [2026 年 12 月 27 日飞书评审稿](https://paoyoudocs.feishu.cn/docx/SqO0dCHbFoG61hxhXxecnx90nYf) 整理为项目内的设计基线，并补充 Android `0.1.6-test.10` 的实际行为。协议和适配器见[接入说明](engine-protocol.md)。部署、配对和停服命令见 [服务端使用说明](../server/README.md)。
 
 **目标体验**是手机与 Mac 使用相同的桌面项目和原会话。每台手机只配对一次，随后在安卓侧边栏切换引擎。Mac 负责执行任务，手机断线不会主动取消桌面任务。
 
-**当前边界**是 Codex 复用已有共享实例，Antigravity（AGY）支持桌面历史与可选的普通项目文本续聊。[P0 实测](p0-continuation.md)验证了真实桌面两条原会话。[test.9](continuation.md)已完成安卓客户端、网关和扩展通道的隔离联调，仍需真机验收。
+**当前边界**是 Codex 复用已有共享实例，Antigravity（AGY）支持桌面历史与可选的普通项目文本续聊。[P0 实测](p0-continuation.md)验证了真实桌面两条原会话。[test.10](continuation.md)已完成安卓客户端、网关和扩展通道的隔离联调，仍需真机验收。
 
 ## 1. 验证证据与待解决问题
 
@@ -28,21 +28,22 @@ Codex 沿用现有 app-server。AGY 的 [ACP 接口](https://antigravity.google/
 flowchart TD
     A["Android 客户端"] -->|"VPN · WSS 8393"| G["Mac 网关 · Bun"]
     G -->|"/pair"| R["设备注册表 · SQLite"]
-    G -->|"/codex"| C["Node 适配进程"]
+    G -->|"/gateway"| E["按设备授权过滤的目录"]
+    G -->|"/engines/codex"| C["Node 适配进程"]
     C -->|"本机私有 Unix 套接字"| S["现有 Codex 共享实例"]
     L["旧入口 8391"] --> S
-    G -->|"/agy"| D["AGY 桌面适配器"]
+    G -->|"/engines/agy"| D["AGY 桌面适配器"]
     D -->|"按需查询"| I["桌面项目配置、会话索引与步骤"]
     T["AGY 桌面应用"] -->|"保存"| I
     D -->|"受控续聊"| X["Sidecar · agentapi"]
-    X -.-> T
+    X --> T
 ```
 
-实线表示本版连接，虚线表示尚未上线的设计。网关和 AGY 读取逻辑在同一个 Bun 进程内，每条 Codex 连接单独启动 Node 适配进程。两种引擎不会因为切换入口而新建桌面实例。网关进程故障仍会影响两条手机连接。
+图中展示目前已实现的两个适配器。网关和 AGY 读取逻辑在同一个 Bun 进程内，每条 Codex 连接单独启动 Node 适配进程。切换引擎不会新建桌面实例。网关进程故障仍会影响两条手机连接。
 
 | 组件 | 当前职责 | 源码 |
 | --- | --- | --- |
-| Android | 配对、切换入口、按项目搜索与打开原会话 | [配对与事件处理](../android/app/src/main/java/com/tapmyagent/android/domain/AgentRepository.kt)、[项目界面](../android/app/src/main/java/com/tapmyagent/android/ui/agy/DesktopProjects.kt) |
+| Android | 配对、切换入口、按项目搜索与打开原会话 | [配对与事件处理](../android/app/src/main/java/com/tapmyagent/android/domain/AgentRepository.kt)、[项目界面](../android/app/src/main/java/com/tapmyagent/android/ui/projects/DesktopProjects.kt) |
 | 网关 | TLS、设备认证、路径路由、连接回收、变更通知 | [gateway.ts](../server/src/gateway.ts)、[registry.ts](../server/src/registry.ts) |
 | Codex | 校验套接字所有者和权限，转发原协议，复用已有进程 | [codex.mjs](../server/src/codex.mjs) |
 | AGY | 版本检查、项目归属、只读提取、分页、会话订阅 | [desktop.ts](../server/src/desktop.ts)、[adapter.ts](../server/src/adapter.ts) |
@@ -54,9 +55,9 @@ Android 与 Mac 服务端共用一个项目根目录。跨端验证使用 [联�
 
 ### 一次配对
 
-1. 在 Mac 本机或本人 SSH 会话生成配对码。新码替换尚未兑换的旧码，5 分钟内可用一次。安卓输入服务根地址，客户端通过 `/pair` 完成初始化和 `mac/pair` 兑换。
-2. Mac 返回设备 ID、角色和随机设备凭证。安卓加密保存凭证。默认角色在一次本地写入中保存 Codex 和 AGY 两个入口，初始选中 AGY。只读配对只保存 AGY。
-3. 后续连接使用设备凭证。网关在握手、请求和定期连接检查时验证授权。撤销后关闭该设备已有连接，其他设备继续使用。
+1. 在 Mac 本机或本人 SSH 会话生成配对码。新码替换尚未兑换的旧码，5 分钟内可用一次。安卓输入服务根地址，客户端通过 `/pair` 完成初始化和 `device/pair` 兑换。
+2. Mac 返回设备 ID、角色和随机设备凭证。安卓加密保存一份设备凭证，随后通过 `/gateway` 的 `engines/list` 获取该设备可见的引擎、实时状态和能力。空目录也保留主机，优先连接可用的在线引擎。
+3. 前台订阅 `engines/changed`，手动刷新或重连时重新获取目录。后续连接使用设备凭证访问 `/engines/<id>`。网关在握手、请求和定期连接检查时验证授权。撤销后关闭该设备已有连接，其他设备继续使用。
 
 ### 桌面项目归属
 
@@ -78,7 +79,7 @@ sequenceDiagram
     alt test.8 或写入条件不满足
         D->>D: 执行任务并更新本地记录
         S-->>G: 检测到订阅会话变化
-        G-->>A: agy/changed
+        G-->>A: thread/changed
         A->>G: 重新获取该会话快照
     else 操作设备且桌面扩展在线，会话满足写入条件
         A->>G: 提交原会话 ID 与唯一消息 ID
@@ -89,11 +90,11 @@ sequenceDiagram
     end
 ```
 
-**读取路径。** `agy/projects` 返回项目和会话摘要。项目页连接期间约每 15 秒刷新一次。打开会话时 `thread/resume` 返回最近回合并注册观察，较早内容由 `thread/turns/list` 和 `thread/items/list` 分页加载。网关约每 1.6 秒比较已订阅会话的摘要及活跃回合，每连接最多观察 32 条。收到 `agy/changed` 后，安卓按会话加锁并刷新快照。
+**读取路径。** `project/list` 返回项目和会话摘要。项目页连接期间约每 15 秒刷新一次。打开会话时 `thread/resume` 返回最近回合并注册观察，较早内容由 `thread/turns/list` 和 `thread/items/list` 分页加载。网关约每 1.6 秒比较已订阅会话的摘要及活跃回合，每连接最多观察 32 条。收到 `thread/changed` 后，安卓按会话加锁并刷新快照。
 
 **数据兼容性。** 读取器只接受已验证的 2.43.1 版本，区分带 WAL 的实时数据库和无 WAL 的静态快照。正文按 UTF-8 字节偏移还原。生成中的消息只采用已验证的可见字段，无法识别时等待最终索引。桌面退出后可能仍能查看缓存历史，不能将此视作引擎在线。
 
-**[test.9 续聊契约](continuation.md)。** 普通项目续聊和指定项目新建由两个独立能力开关控制。按会话串行提交，发送前核对项目归属和最新回合。若 Mac 已开启新一轮，先同步并保留草稿。扩展接受请求只能标记为已提交。确认原会话出现对应回合后才标记成功。回执丢失时显示“结果待核对”，禁止自动重发。已实现持久回执。事件序号、游标补齐与过期后恢复快照属于后续工作。
+**[test.10 续聊契约](continuation.md)。** 普通项目续聊和指定项目新建由两个独立能力开关控制。按会话串行提交，发送前核对项目归属和最新回合。若 Mac 已开启新一轮，先同步并保留草稿。扩展接受请求只能标记为已提交。确认原会话出现对应回合后才标记成功。回执丢失时显示“结果待核对”，禁止自动重发。已实现持久回执。事件序号、游标补齐与过期后恢复快照属于后续工作。
 
 ## 4. 安卓能力和任务中心
 
@@ -109,7 +110,7 @@ sequenceDiagram
 
 ## 5. 设备、数据和账号边界
 
-| 身份 | test.9 权限 | 边界 |
+| 身份 | test.10 权限 | 边界 |
 | --- | --- | --- |
 | 只读设备 `viewer` | 读取 AGY 桌面项目和会话 | 禁止连接 Codex，禁止 AGY 写入 |
 | 操作设备 `operator` | 原 Codex 实例完整访问、AGY 按扩展状态提供续聊 | 具备通过 Codex 执行操作的能力，仅配对本人可信设备 |
@@ -121,7 +122,7 @@ sequenceDiagram
 
 ## 6. 迁移、验收与回退
 
-保留原 Codex 入口 8391。旧 AGY CLI 入口 8392 保持停用。统一网关使用 8393，需由本人选择启动。迁移期间避免同时从新旧入口向同一会话发送内容。
+原 Codex 共享服务可保留，test.10 只通过网关连接。旧 AGY CLI 入口 8392 保持停用。统一网关使用 8393，需由本人选择启动。迁移期间避免同时从新旧入口向同一会话发送内容。
 
 | 阶段 | 当前进展 | 通过条件 |
 | --- | --- | --- |
@@ -133,11 +134,11 @@ sequenceDiagram
 | P5 运维 | 已在隔离环境验证启停和撤销 | 继续验证休眠、升级、日志脱敏、丢失回执及回退 |
 | P6 菜单栏 | 可选，未实现 | 与 SSH 管理共享授权和状态，不重复保存凭证 |
 
-**回退条件与步骤。** 出现串会话、越权、重复操作或结构不兼容时，先暂停受影响的入口，在 Mac 确认进行中的任务。管理员按 [管理与回退说明](../server/README.md#管理与回退) 停止新网关，手机切回 8391。仅在需要清除全部设备授权时卸载。核对原会话可见、待处理状态一致、没有重复消息，并确认 8392 仍关闭。
+**回退条件与步骤。** 出现串会话、越权、重复操作或结构不兼容时，先暂停受影响的入口，在 Mac 确认进行中的任务。管理员按 [管理与回退说明](../server/README.md#管理与回退) 停止新网关，回退时使用配套的旧网关和客户端。仅在需要清除全部设备授权时卸载。核对原会话可见、待处理状态一致、没有重复消息，并确认 8392 仍关闭。
 
 ## 7. 测试入口与下一步
 
-test.9 通过 557 项安卓单元测试、8 项 Bun 服务端测试和 10 项 Python 测试。复现环境与命令见 [验证说明](../server/README.md#验证)。
+test.10 通过 563 项安卓单元测试、13 项 Bun 服务端测试和 10 项 Python 测试。复现环境与命令见 [验证说明](../server/README.md#验证)。
 
 | 测试入口 | 验证范围 |
 | --- | --- |

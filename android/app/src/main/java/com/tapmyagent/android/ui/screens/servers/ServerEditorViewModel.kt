@@ -21,10 +21,9 @@ import kotlinx.coroutines.launch
 
 data class ServerEditorUiState(
     val isEditing: Boolean,
-    val engine: com.tapmyagent.android.domain.Engine = com.tapmyagent.android.domain.Engine.CODEX,
     val name: String = "",
-    val endpoint: String = "",
-    val token: String = "",
+    val endpoint: String = BuildConfig.GATEWAY_ENDPOINT,
+    val pairingCode: String = "",
     val proxies: List<ProxyProfile> = emptyList(),
     val proxyId: String? = null,
     val isReady: Boolean = !isEditing,
@@ -34,17 +33,14 @@ data class ServerEditorUiState(
     val pendingHostKey: ProxyTestResult.HostKeyConfirmationRequired? = null,
     val errorMessage: UserFacingError? = null,
 ) {
-    val isPairing: Boolean get() = !isEditing && engine == com.tapmyagent.android.domain.Engine.AGY
-    val isPaired: Boolean get() = isEditing && (endpoint.endsWith("/agy") || endpoint.endsWith("/codex")) && endpoint.contains(":${BuildConfig.MAC_PORT}/")
-
     val isBusy: Boolean
         get() = isSaving || isTesting
 
     val canSave: Boolean
-        get() = isReady && !isBusy && name.isNotBlank() && endpoint.isNotBlank() && token.isNotBlank()
+        get() = canTest && name.isNotBlank()
 
     val canTest: Boolean
-        get() = isReady && !isBusy && endpoint.isNotBlank() && token.isNotBlank()
+        get() = isReady && !isBusy && endpoint.isNotBlank() && (isEditing || pairingCode.trim().matches(Regex("[a-f0-9]{32}")))
 }
 
 class ServerEditorViewModel(
@@ -73,16 +69,6 @@ class ServerEditorViewModel(
         serverId?.let(::loadServer)
     }
 
-    fun selectEngine(engine: com.tapmyagent.android.domain.Engine) {
-        mutableState.update {
-            if (it.isEditing || it.engine == engine || it.isBusy) it else it.copy(
-                engine = engine, token = "", proxyId = null, name = if (engine == com.tapmyagent.android.domain.Engine.AGY) "我的 Mac" else "",
-                endpoint = if (engine == com.tapmyagent.android.domain.Engine.AGY) BuildConfig.MAC_ENDPOINT else "",
-                errorMessage = null, pendingHostKey = null,
-            )
-        }
-    }
-
     fun updateName(name: String) {
         mutableState.update { it.copy(name = name) }
     }
@@ -91,8 +77,8 @@ class ServerEditorViewModel(
         mutableState.update { it.copy(endpoint = endpoint) }
     }
 
-    fun updateToken(token: String) {
-        mutableState.update { it.copy(token = token) }
+    fun updateCode(code: String) {
+        mutableState.update { it.copy(pairingCode = code) }
     }
 
     fun updateProxy(proxyId: String?) {
@@ -105,12 +91,10 @@ class ServerEditorViewModel(
         viewModelScope.launch {
             mutableState.update { it.copy(isSaving = true, errorMessage = null) }
             val result = runSuspendCatching {
-                if (snapshot.isPairing) {
-                    repository.pairMac(snapshot.name, snapshot.endpoint, snapshot.token)
-                } else if (serverId == null) {
-                    repository.addServer(snapshot.name, snapshot.endpoint, snapshot.token, snapshot.proxyId, snapshot.engine)
+                if (serverId == null) {
+                    repository.pairGateway(snapshot.name, snapshot.endpoint, snapshot.pairingCode, snapshot.proxyId)
                 } else {
-                    repository.updateServer(serverId, snapshot.name, snapshot.endpoint, snapshot.token, snapshot.proxyId)
+                    repository.updateGateway(serverId, snapshot.name, snapshot.proxyId)
                 }
             }
             val error = result.exceptionOrNull()
@@ -140,7 +124,8 @@ class ServerEditorViewModel(
                 if (pending != null) {
                     repository.confirmSshHostKey(requireNotNull(snapshot.proxyId) { "代理已移除" }, pending.observed)
                 }
-                repository.testServerConnection(snapshot.endpoint, snapshot.token, snapshot.proxyId, snapshot.engine)
+                if (serverId != null) repository.testGateway(serverId, snapshot.proxyId)
+                else repository.testPairing(snapshot.endpoint, snapshot.pairingCode, snapshot.proxyId)
             }.onSuccess { result ->
                 when (result) {
                     ProxyTestResult.Succeeded -> mutableTestSucceededEvents.send(Unit)
@@ -163,15 +148,13 @@ class ServerEditorViewModel(
 
     private fun loadServer(id: String) {
         viewModelScope.launch {
-            runSuspendCatching { repository.serverConnectionDetails(id) }
+            runSuspendCatching { repository.gateway(id) }
                 .onSuccess { details ->
                     mutableState.update {
                         it.copy(
-                            name = details.profile.name,
-                            engine = details.profile.engine,
-                            endpoint = details.profile.webSocketUrl,
-                            token = details.token,
-                            proxyId = details.profile.proxyId,
+                            name = details.name,
+                            endpoint = details.root,
+                            proxyId = details.proxyId,
                             isReady = true,
                             isLoading = false,
                         )

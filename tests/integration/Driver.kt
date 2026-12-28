@@ -1,7 +1,8 @@
-package com.tapmyagent.android.ui.agy
+package com.tapmyagent.android.integration
 import com.tapmyagent.android.data.remote.*
 import com.tapmyagent.android.domain.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.*
 
 fun main(args: Array<String>)=runBlocking {
@@ -12,17 +13,55 @@ fun main(args: Array<String>)=runBlocking {
         val c=client(path,key)
         try { check(runCatching{c.connect()}.isFailure) } finally { c.abort() }
     }
-    reject("/agy",code)
+    reject("/engines/agy",code)
     val pair=client("/pair",code)
     val token=try {
         pair.connect()
-        check(pair.isPairing)
-        pair.request("mac/pair").jsonObject.requiredString("token")
+        pair.verifyGateway("pair")
+        pair.request("device/pair").jsonObject.requiredString("token")
     } finally {pair.abort()}
     reject("/pair",code)
     println("One-time pairing OK")
     val viewer=readln()
+    suspend fun directory(key:String, watch:Boolean=false):Pair<AppServerConnection,List<Engine>> {
+        val control=client("/gateway",key)
+        try {
+            control.connect()
+            control.verifyGateway("gateway")
+            val result=control.request("engines/list",buildJsonObject { put("subscribe",watch) }).jsonObject
+            return control to result.engineList()
+        } finally { if(!watch)control.abort() }
+    }
+    val viewerEngine=directory(viewer).second.single()
+    check(viewerEngine.id=="agy" && viewerEngine.available && !viewerEngine.capabilities.submit)
+    val catalog=directory(token).second
+    val desktop=catalog.single { it.id=="agy" }
+    check(desktop.available && desktop.capabilities.desktopProjects)
+    reject("/engines/unknown",token)
+    reject("/agy",token)
     if (args.getOrNull(1)=="synthetic") {
+        check(desktop.capabilities.submit)
+        val (control, initial)=directory(token,true)
+        try {
+            val third=initial.single { it.id!=desktop.id }
+            check(third.available && !third.capabilities.runtimeTools && !third.capabilities.desktopProjects)
+            reject("/engines/"+third.id,viewer)
+            val other=client("/engines/"+third.id,token)
+            try {
+                other.connect()
+                check(runCatching { other.verifyEngine(desktop) }.isFailure)
+                other.verifyEngine(third)
+                val api=AppServerApi(other)
+                check(api.listThreads().requiredArray("data").size==3)
+                check(ProtocolMapper.resumedThreadSnapshot(api.resumeThread("one")).turns.isNotEmpty())
+                check(runCatching { other.request("turn/start") }.isFailure)
+            } finally {other.abort()}
+            val changed=withTimeout(15000){control.events.first { it is ServerEvent.Notification && it.method=="engines/changed" }}
+            val next=(changed as ServerEvent.Notification).params.engineList()
+            check(!next.single { it.id==third.id }.available && next.single { it.id==desktop.id }.available)
+            println("Third engine discovery, history, isolation and live catalog change OK")
+        } finally {control.abort()}
+
         val store=object: ReceiptStore {
             val tickets=mutableMapOf<String,PendingDelivery>()
             override fun read(key:String)=tickets[key]
@@ -31,42 +70,42 @@ fun main(args: Array<String>)=runBlocking {
             }
         }
         suspend fun session(key:String, block:suspend (AppServerConnection)->Unit){
-            val conn=client("/agy",key)
+            val conn=client("/engines/agy",key)
             try{
                 conn.connect()
-                conn.verifyEngine(Engine.AGY)
+                conn.verifyEngine(if(key==viewer)viewerEngine else desktop)
                 block(conn)
             }finally{ conn.abort() }
         }
         session(viewer){ reader ->
-            check(AppServerApi(reader).resumeThread("one").optionalString("agyRevision")==null)
-            check(runCatching{reader.request("agy/continue",buildJsonObject {})}.isFailure)
+            check(AppServerApi(reader).resumeThread("one").optionalString("inputRevision")==null)
+            check(runCatching{reader.request("message/submit",buildJsonObject {})}.isFailure)
         }
         var original=""
         session(token){ writer ->
             val api=AppServerApi(writer)
-            check(api.resumeThread("special").optionalString("agyRevision")==null)
+            check(api.resumeThread("special").optionalString("inputRevision")==null)
             val snapshot=api.resumeThread("one")
             check(ProtocolMapper.resumedThreadSnapshot(snapshot).summary.canAcceptDirectInput==true)
-            original=snapshot.requiredString("agyRevision")
+            original=snapshot.requiredString("inputRevision")
             val lost=runCatching{
-                AgyDelivery(store).submit("s","one",original,"测试文本\n第二行",false){ method,params ->
-                    check(writer.agyRequest(method,params)=="sending")
+                ReceiptDelivery(store).submit("s","one",original,"测试文本\n第二行",false){ method,params ->
+                    check(writer.receiptRequest(method,params)=="sending")
                     throw java.io.IOException("simulate lost gateway receipt")
                 }
             }
             check(lost.isFailure && store.tickets.size==1)
         }
         session(token){ writer ->
-            val delivery=AgyDelivery(store)
+            val delivery=ReceiptDelivery(store)
             delivery.submit("s","one",null,"测试文本\n第二行",true){ method,params ->
-                check(method=="agy/receipt")
-                writer.agyRequest(method,params)
+                check(method=="message/receipt")
+                writer.receiptRequest(method,params)
             }
             check(store.tickets.isEmpty())
-            check(runCatching{delivery.submit("s","one",original,"stale",false,request = writer::agyRequest)}.isFailure)
+            check(runCatching{delivery.submit("s","one",original,"stale",false,request = writer::receiptRequest)}.isFailure)
             val api=AppServerApi(writer)
-            delivery.submit("s","two",api.resumeThread("two").requiredString("agyRevision"),"同名项目",false,request = writer::agyRequest)
+            delivery.submit("s","two",api.resumeThread("two").requiredString("inputRevision"),"同名项目",false,request = writer::receiptRequest)
             delay(1600)
             for(id in listOf("one","two")){
                 val snap=ProtocolMapper.resumedThreadSnapshot(api.resumeThread(id))
@@ -78,23 +117,23 @@ fun main(args: Array<String>)=runBlocking {
         println("AGY JVM write integration OK: viewer denied, lost receipt, reconnect, stale draft, two projects")
         return@runBlocking
     }
-    reject("/codex",viewer)
-    val view=client("/agy",viewer)
+    reject("/engines/codex",viewer)
+    val view=client("/engines/agy",viewer)
     try {
         view.connect()
-        view.verifyEngine(Engine.AGY)
+        view.verifyEngine(viewerEngine)
         println("REVOKE-VIEWER")
         check(readln()=="revoked")
         delay(2200)
         check(view.status.value !is ConnectionStatus.Connected)
     } finally {view.abort()}
-    reject("/agy",viewer)
+    reject("/engines/agy",viewer)
     println("Viewer isolation and forced logout OK")
-    val c=client("/agy",token)
+    val c=client("/engines/agy",token)
     try {
         c.connect()
-        c.verifyEngine(Engine.AGY)
-        val projects=c.request("agy/projects").jsonObject
+        c.verifyEngine(desktop)
+        val projects=c.request("project/list").jsonObject
         val threads=projects.requiredArray("threads").map{ProtocolMapper.threadSummary(it.jsonObject)}
         val api=AppServerApi(c)
         val page=api.listThreads().requiredArray("data").map{ProtocolMapper.threadSummary(it.jsonObject)}
@@ -114,12 +153,12 @@ fun main(args: Array<String>)=runBlocking {
         val ids=value.split(",")
         check(ids.size==2 && ids.distinct().size==2 && ids.all { it.isNotBlank() })
         suspend fun readProbes(): List<List<String>> {
-            val reader=client("/agy",token)
+            val reader=client("/engines/agy",token)
             try {
                 reader.connect()
-                reader.verifyEngine(Engine.AGY)
+                reader.verifyEngine(desktop)
                 val api=AppServerApi(reader)
-                val threads=reader.request("agy/projects").jsonObject.requiredArray("threads")
+                val threads=reader.request("project/list").jsonObject.requiredArray("threads")
                     .map { ProtocolMapper.threadSummary(it.jsonObject) }
                 val selected=ids.map { id -> threads.single { it.id==id } }
                 check(selected.map { it.cwd }.distinct().size==2)
@@ -148,10 +187,10 @@ fun main(args: Array<String>)=runBlocking {
         check(first==readProbes())
         println("P0 two projects OK: original threads, context and unique turns after reconnect")
     }
-    val codex=client("/codex",token)
+    val codex=client("/engines/codex",token)
     try {
         codex.connect()
-        codex.verifyEngine(Engine.CODEX)
+        codex.verifyEngine(catalog.single { it.id=="codex" })
         val data=AppServerApi(codex).listThreads(limit=2).requiredArray("data")
         data.forEach {ProtocolMapper.threadSummary(it.jsonObject)}
         println("Codex 8391 existing shared connection OK, page size "+data.size)

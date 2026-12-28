@@ -16,4 +16,4 @@ keytool -importcert -noprompt -alias mac -file "$ROOT/android/app/src/preview/re
 java -cp "$gradle/lib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect \
   -classpath "$cp" -Xfriend-paths="$jar" -jvm-target 17 -d "$temp/classes" "$src/Driver.kt" </dev/null >&2
 java -Djavax.net.ssl.trustStore="$temp/trust.p12" -Djavax.net.ssl.trustStorePassword=changeit \
-  -cp "$temp/classes:$cp" com.tapmyagent.android.ui.agy.DriverKt "$@"
+  -cp "$temp/classes:$cp" com.tapmyagent.android.integration.DriverKt "$@"

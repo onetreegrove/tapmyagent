@@ -59,7 +59,7 @@ sealed interface ConversationDraft {
         override val updatedAtMillis: Long,
         override val revision: String,
         val useConversationDefaults: Boolean = false,
-        val agyRevision: String? = null,
+        val inputRevision: String? = null,
     ) : ConversationDraft {
         override val key: DraftKey = DraftKey(serverId, DraftTarget.Thread(threadId))
     }

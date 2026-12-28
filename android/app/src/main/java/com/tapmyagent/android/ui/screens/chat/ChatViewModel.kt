@@ -134,7 +134,7 @@ class ChatViewModel(
                 mutableState.update { it.copy(permissions = prefs) }
                 if (reconnect) repository.connect(serverId)
                 val conversation = repository.openConversation(serverId, threadId)
-                if (capabilities?.desktopProjects == true) mutableState.update { it.copy(agyPending = repository.agyPending(serverId, threadId)) }
+                if (capabilities?.receipts == true) mutableState.update { it.copy(receiptPending = repository.receiptPending(serverId, threadId)) }
                 conversationOpened = true
                 ready.complete(Unit)
                 conversation.collectLatest { value ->
@@ -277,11 +277,11 @@ class ChatViewModel(
 
     fun updateDraftMessage(message: String) {
         if (queueBusy) return
-        if (capabilities?.desktopProjects == true) {
+        if (capabilities?.receipts == true) {
             val state = mutableState.value
-            if (state.isSendingDraft || state.agyPending) return
+            if (state.isSendingDraft || state.receiptPending) return
             if (message.isBlank() || state.draft.message.isBlank()) {
-                updateDraft { it.copy(message = message, agyRevision = state.conversation?.agyRevision) }
+                updateDraft { it.copy(message = message, inputRevision = state.conversation?.inputRevision) }
                 return
             }
         }
@@ -329,24 +329,24 @@ class ChatViewModel(
         scheduleDraft()
     }
 
-    fun continueAgy(confirmedRevision: String?) {
+    fun submitWithReceipt(confirmedRevision: String?) {
         val current = mutableState.value
         val conversation = current.conversation ?: return
-        if (capabilities?.desktopProjects != true || current.isSendingDraft || current.connectionStatus !is ConnectionStatus.Connected) return
-        if (!current.agyPending && current.draft.agyRevision != conversation.agyRevision) {
-            if (confirmedRevision == null || confirmedRevision != conversation.agyRevision) {
-                showError(IllegalArgumentException("Mac 会话再次更新，请核对最新回复"))
+        if (capabilities?.receipts != true || current.isSendingDraft || current.connectionStatus !is ConnectionStatus.Connected) return
+        if (!current.receiptPending && current.draft.inputRevision != conversation.inputRevision) {
+            if (confirmedRevision == null || confirmedRevision != conversation.inputRevision) {
+                showError(IllegalArgumentException("会话再次更新，请核对最新回复"))
                 return
             }
-            updateDraft { it.copy(agyRevision = confirmedRevision) }
+            updateDraft { it.copy(inputRevision = confirmedRevision) }
         }
         val draft = mutableState.value.draft
         submitDraft(draft) { delivered ->
             try {
-                repository.continueAgy(serverId, threadId, conversation.agyRevision, draft.message, current.agyPending, delivered)
+                repository.submitWithReceipt(serverId, threadId, conversation.inputRevision, draft.message, current.receiptPending, delivered)
                 true
             } finally {
-                mutableState.update { it.copy(agyPending = repository.agyPending(serverId, threadId)) }
+                mutableState.update { it.copy(receiptPending = repository.receiptPending(serverId, threadId)) }
             }
         }
     }
@@ -621,7 +621,7 @@ class ChatViewModel(
     }
 
     fun loadInputResources(forceRefresh: Boolean = false) {
-        if (capabilities?.desktopProjects == true) return
+        if (capabilities?.runtimeTools != true) return
         val conversation = mutableState.value.conversation ?: return
         if (mutableState.value.isLoadingResources) return
         viewModelScope.launch {

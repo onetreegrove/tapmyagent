@@ -45,7 +45,7 @@ data class NewTaskUiState(
     val serverId: String? = null,
     val message: String = "",
     val restoring: Boolean = true,
-    val agy: Boolean = false,
+    val limitedRuntime: Boolean = false,
     val draftNotice: String? = null,
     val cwd: String = "",
     val options: ThreadOptions = ThreadOptions(),
@@ -109,7 +109,7 @@ class NewTaskViewModel(
                 val server = repository.servers.first { list -> list.any { it.id == serverId } }
                     .first { it.id == serverId }
                 endpoint = server.webSocketUrl
-                mutableState.update { it.copy(agy = server.engine.capabilities.desktopProjects) }
+                mutableState.update { it.copy(limitedRuntime = !server.engine.capabilities.runtimeTools) }
                 viewModelScope.launch {
                     draftRepository.failures.collect { if (it.key == draftKey) showError(it.error) }
                 }
@@ -146,7 +146,7 @@ class NewTaskViewModel(
         val result = runSuspendCatching {
             val saved = draftRepository.load(key) as? ConversationDraft.NewTask
             val fresh = NewTaskUiState(
-                serverId = old.serverId, cwd = cwd, permissions = old.permissions, agy = old.agy,
+                serverId = old.serverId, cwd = cwd, permissions = old.permissions, limitedRuntime = old.limitedRuntime,
                 options = ThreadOptions(model = old.options.model, serviceTier = old.options.serviceTier)
                     .withMode(old.permissions.newTasks), restoring = false,
             )
@@ -229,7 +229,7 @@ class NewTaskViewModel(
     }
 
     fun loadInputResources(forceRefresh: Boolean = false) {
-        if (state.value.agy) return
+        if (state.value.limitedRuntime) return
         val current = mutableState.value
         val serverId = current.serverId ?: return
         if (current.isLoadingResources) return
@@ -265,12 +265,12 @@ class NewTaskViewModel(
     }
 
     suspend fun directories(server: String): com.tapmyagent.android.domain.DesktopCatalog =
-        repository.agyProjects(server)
+        repository.projectCatalog(server)
 
     fun startConversation() {
         val current = mutableState.value
         if (current.isCreatingConversation) return
-        if (!current.agy && isShellCommandInput(current.message)) {
+        if (!current.limitedRuntime && isShellCommandInput(current.message)) {
             val command = shellCommandFromInput(current.message)
             val validationError = shellCommandBlockReason(
                 message = current.message,

@@ -57,14 +57,14 @@ export class Continuation {
         if(typeof clientId!=="string" || !/^[a-f0-9-]{36}$/.test(clientId) || !validId(threadId))throw Error("消息标识无效");
         const prior=this.find(device.id,clientId);
         if(prior && prior.thread!==threadId)throw Error("消息标识冲突");
-        if(method==="agy/receipt"){
+        if(method==="message/receipt"){
             if(prior)return this.reconcile(prior);
             // A status lookup racing a delayed first request fences it off permanently.
             this.db.run("INSERT INTO agy_delivery(device,client,thread,status) VALUES(?,?,?,'cancelled')",
                 [device.id,clientId,threadId]);
             return {status:"cancelled"};
         }
-        if(method!=="agy/continue" || !validMessage(text) || typeof revision!=="string" ||
+        if(method!=="message/submit" || !validMessage(text) || typeof revision!=="string" ||
             !/^[a-f0-9]{64}$/.test(revision))throw Error("仅支持 8192 字节以内的文本");
         const digest=hash(clientId+"\0"+text);
         if(prior){

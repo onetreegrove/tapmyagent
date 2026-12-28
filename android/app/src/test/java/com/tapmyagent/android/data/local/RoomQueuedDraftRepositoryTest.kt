@@ -30,7 +30,7 @@ class RoomQueuedDraftRepositoryTest {
             UserInputPart.Mention("README.md", "/workspace/README.md"),
             UserInputPart.Text("保留结尾说明"),
         )
-        val draft = queuedDraft(input).copy(agyRevision = "desktop-revision")
+        val draft = queuedDraft(input).copy(inputRevision = "desktop-revision")
 
         try {
             RoomDraftRepository(dao, directory, Json, backgroundScope).save(draft)

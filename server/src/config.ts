@@ -21,3 +21,9 @@ if(typeof host!=="string" || !/^[a-zA-Z0-9.-]+$/.test(host) ||
 export const desktopVersion:string=defaults.desktopVersion;
 export const desktopPlist=path("desktopPlist"), desktopHome=path("desktopHome");
 export const node=path("node"), shared=path("shared");
+
+export const tlsDirectory = settings.tlsDirectory ? path("tlsDirectory") : shared;
+export const enabledEngines:string[] | undefined=settings.engines;
+if(enabledEngines!==undefined && (!Array.isArray(enabledEngines) ||
+    enabledEngines.some(id=>typeof id!=="string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id))))
+    throw Error("engines 应为引擎 ID 数组");

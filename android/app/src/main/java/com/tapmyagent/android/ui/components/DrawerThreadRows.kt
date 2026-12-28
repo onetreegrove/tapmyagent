@@ -57,6 +57,7 @@ import com.tapmyagent.android.ui.theme.statusColors
 @Composable
 internal fun ProjectHeader(
     project: RecentProject,
+    canCreate: Boolean,
     expanded: Boolean,
     active: Boolean,
     onToggle: () -> Unit,
@@ -89,7 +90,7 @@ internal fun ProjectHeader(
                 style = MaterialTheme.typography.titleSmall,
                 color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
             )
-            if (!project.path.startsWith("agy://")) Text(
+            if (canCreate) Text(
                 project.path,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -97,7 +98,7 @@ internal fun ProjectHeader(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        if (!project.path.startsWith("agy://")) IconButton(onClick = onNewTask) {
+        if (canCreate) IconButton(onClick = onNewTask) {
             Icon(
                 Icons.Rounded.Add,
                 contentDescription = "在「${project.name}」中新建会话",
@@ -306,7 +307,7 @@ internal fun DrawerEmptyMessage(text: String) {
 
 @Composable
 internal fun ThreadActionsDialog(
-    agy: Boolean,
+    limitedRuntime: Boolean,
     threadId: String,
     title: String,
     archived: Boolean,
@@ -355,14 +356,14 @@ internal fun ThreadActionsDialog(
             title = { Text("会话操作") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (agy) Text(title) else OutlinedTextField(
+                    if (limitedRuntime) Text(title) else OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("名称") },
                         singleLine = true,
                     )
-                    if (!agy) Button(
+                    if (!limitedRuntime) Button(
                         onClick = { onRename(name) },
                         enabled = name.isNotBlank(),
                         modifier = Modifier.fillMaxWidth(),
@@ -372,7 +373,7 @@ internal fun ThreadActionsDialog(
                     OutlinedButton(onClick = onFork, modifier = Modifier.fillMaxWidth()) {
                         Text("分叉会话")
                     }
-                    if (!agy) OutlinedButton(onClick = onArchive, modifier = Modifier.fillMaxWidth()) {
+                    if (!limitedRuntime) OutlinedButton(onClick = onArchive, modifier = Modifier.fillMaxWidth()) {
                         Text(if (archived) "恢复归档" else "归档")
                     }
                     if (onDiscardDraft != null) {
@@ -383,7 +384,7 @@ internal fun ThreadActionsDialog(
                             Text("放弃草稿", color = MaterialTheme.colorScheme.error)
                         }
                     }
-                    if (!agy) TextButton(
+                    if (!limitedRuntime) TextButton(
                         onClick = { confirmDelete = true },
                         modifier = Modifier.fillMaxWidth(),
                     ) {

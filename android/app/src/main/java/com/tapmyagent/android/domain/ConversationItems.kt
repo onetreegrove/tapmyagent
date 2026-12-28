@@ -133,7 +133,7 @@ internal fun ConversationState.withRefreshedConversation(
         agentNickname = merged.agentNickname,
         agentRole = merged.agentRole,
         canAcceptDirectInput = merged.canAcceptDirectInput,
-        agyRevision = merged.agyRevision,
+        inputRevision = merged.inputRevision,
         lockedSnapshotAt = merged.lockedSnapshotAt,
         needsSync = false,
         history = merged.history,

@@ -25,7 +25,7 @@ class ThreadQueueApiTest {
         )) {
             val connection = connection(coroutineContext, mutableListOf()) { json(response) }
             try {
-                connection.connect()
+                connection.connectTestRuntime()
                 val result = runCatching {
                     AppServerApi(connection).queueInput("thread-1", "message-1", listOf(UserInputPart.Text("保留草稿")))
                 }
@@ -58,7 +58,7 @@ class ThreadQueueApiTest {
         val connection = connection(coroutineContext, requests) { expectedResponse }
 
         try {
-            connection.connect()
+            connection.connectTestRuntime()
             val input = listOf(
                 UserInputPart.Text("检查 [图片]", listOf(InputTextElement(InputByteRange(7, 15), "附件"))),
                 UserInputPart.Image("data:image/png;base64,aW1hZ2U=", "original"),
@@ -93,7 +93,7 @@ class ThreadQueueApiTest {
         val connection = connection(coroutineContext, requests) { expectedResponse }
 
         try {
-            connection.connect()
+            connection.connectTestRuntime()
             val api = AppServerApi(connection)
 
             assertEquals(expectedResponse, api.listQueuedInputs("thread-1"))
@@ -122,7 +122,7 @@ class ThreadQueueApiTest {
         }
 
         try {
-            connection.connect()
+            connection.connectTestRuntime()
             val api = AppServerApi(connection)
 
             assertTrue(api.deleteQueuedInput("thread-1", "queue-1"))
@@ -148,7 +148,7 @@ class ThreadQueueApiTest {
         val connection = connection(coroutineContext, requests) { json("{}") }
 
         try {
-            connection.connect()
+            connection.connectTestRuntime()
 
             val failure = runCatching { AppServerApi(connection).deleteQueuedInput("thread-1", "queue-1") }.exceptionOrNull()
 
@@ -169,7 +169,7 @@ class ThreadQueueApiTest {
             }
         }
         try {
-            connection.connect()
+            connection.connectTestRuntime()
             val api = AppServerApi(connection)
             assertTrue(api.hasQueuedMessage("thread", "match"))
             assertEquals(2, requests.size)
@@ -196,7 +196,7 @@ class ThreadQueueApiTest {
                     val result = when (request.requiredString("method")) {
                         "initialized" -> return true
                         "initialize" -> json(
-                            """{"userAgent":"test","codexHome":"/tmp/codex","platformFamily":"unix","platformOs":"linux"}""",
+                            """{"protocol":"agent-v1","engineId":"test"}""",
                         )
                         else -> {
                             requests += request

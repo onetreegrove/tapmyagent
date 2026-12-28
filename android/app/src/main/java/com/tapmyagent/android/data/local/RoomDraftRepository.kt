@@ -253,7 +253,7 @@ internal class RoomDraftRepository(
                     contextTitle = threadTitle,
                     cwd = cwd,
                     message = message,
-                    optionsJson = json.encodeToString(StoredTurnOptions.from(options, useConversationDefaults, agyRevision)),
+                    optionsJson = json.encodeToString(StoredTurnOptions.from(options, useConversationDefaults, inputRevision)),
                     attachmentsJson = json.encodeToString(storedAttachments),
                     attachmentCount = storedAttachments.size,
                     updatedAtMillis = updatedAtMillis,
@@ -286,7 +286,7 @@ internal class RoomDraftRepository(
                     cwd = cwd,
                     options = saved.toDomain(),
                     useConversationDefaults = saved.useConversationDefaults,
-                    agyRevision = saved.agyRevision,
+                    inputRevision = saved.inputRevision,
                     attachments = json.decodeFromString<List<StoredAttachment>>(attachmentsJson).map { it.toDomain(key) },
                     updatedAtMillis = updatedAtMillis,
                     revision = revision,
@@ -541,7 +541,7 @@ private data class StoredTurnOptions(
     val sandboxExcludeSlashTmp: Boolean,
     val outputSchema: String?,
     val useConversationDefaults: Boolean = false,
-    val agyRevision: String? = null,
+    val inputRevision: String? = null,
 ) {
     fun toDomain(): TurnOptions = TurnOptions(
         cwd = cwd,
@@ -561,8 +561,8 @@ private data class StoredTurnOptions(
     )
 
     companion object {
-        fun from(value: TurnOptions, useConversationDefaults: Boolean, agyRevision: String?): StoredTurnOptions = StoredTurnOptions(
-            agyRevision = agyRevision,
+        fun from(value: TurnOptions, useConversationDefaults: Boolean, inputRevision: String?): StoredTurnOptions = StoredTurnOptions(
+            inputRevision = inputRevision,
             useConversationDefaults = useConversationDefaults,
             cwd = value.cwd,
             model = value.model,

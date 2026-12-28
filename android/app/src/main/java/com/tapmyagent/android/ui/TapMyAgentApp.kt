@@ -14,6 +14,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -136,6 +137,18 @@ fun TapMyAgentApp(
         factory = HomeViewModel.factory(repository, draftRepository),
     )
     val homeState by homeViewModel.state.collectAsStateWithLifecycle()
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val unavailable by repository.unavailableGateways.collectAsStateWithLifecycle()
+    val proxies by repository.proxies.collectAsStateWithLifecycle()
+    homeState.gateways.forEach { gateway ->
+        androidx.compose.runtime.key(gateway.id) {
+            LaunchedEffect(lifecycle, gateway.id, gateway.proxyId, proxies.find { it.id == gateway.proxyId }?.version) {
+                lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+                    repository.watchGateway(gateway.id)
+                }
+            }
+        }
+    }
     val quickPhraseViewModel: QuickPhraseViewModel = viewModel(
         factory = QuickPhraseViewModel.factory(quickPhraseRepository),
     )
@@ -267,7 +280,9 @@ fun TapMyAgentApp(
                     if (homeState.activeServerId != host) homeViewModel.selectServer(host)
                     openConversation(host, thread, focusRequest = pending)
                 },
-                servers = homeState.servers,
+                gateways = homeState.gateways,
+                unavailable = unavailable,
+                onRefreshGateway = homeViewModel::refreshGateway,
                 activeServer = homeState.activeServer,
                 connectionStatuses = homeState.connectionStatuses,
                 projects = homeState.recentProjects,
@@ -308,7 +323,8 @@ fun TapMyAgentApp(
                 onDeleteConversation = homeViewModel::deleteConversation,
                 onSelectServer = { serverId ->
                     dismissModalDrawer()
-                    openNewTask(serverId)
+                    homeViewModel.selectServer(serverId)
+                    openNewTask()
                 },
                 onReconnectServer = homeViewModel::reconnectServer,
                 onEditServer = { serverId ->
@@ -338,7 +354,7 @@ fun TapMyAgentApp(
             ) {
                 composable<NewTaskRoute> { entry ->
                     val route = entry.toRoute<NewTaskRoute>()
-                    val editorServerId = route.serverId ?: homeState.activeServerId
+                    val editorServerId = homeState.activeServerId
                     val editorEndpoint = homeState.activeServer?.takeIf { it.id == editorServerId }?.webSocketUrl
                     val newTaskViewModel: NewTaskViewModel = viewModel(
                         key = "new-task:$editorServerId:$editorEndpoint",
@@ -346,15 +362,9 @@ fun TapMyAgentApp(
                             repository = repository,
                             draftRepository = draftRepository,
                             serverId = editorServerId,
-                            initialCwd = route.cwd,
+                            initialCwd = route.cwd.takeIf { route.serverId == editorServerId },
                         ),
                     )
-                    LaunchedEffect(route.serverId, homeState.activeServerId) {
-                        val serverId = route.serverId
-                        if (serverId != null && serverId != homeState.activeServerId) {
-                            homeViewModel.selectServer(serverId)
-                        }
-                    }
                     LaunchedEffect(newTaskViewModel) {
                         newTaskViewModel.events.collect { event ->
                             when (event) {
@@ -398,6 +408,10 @@ fun TapMyAgentApp(
                         viewModel = viewModel,
                         noticeState = noticeState,
                         onBack = navController::popBackStack,
+                        onSaved = {
+                            navController.popBackStack()
+                            if (route.serverId == null) openNewTask()
+                        },
                         onManageProxies = { navController.navigate(ProxyListRoute) },
                     )
                 }
@@ -440,10 +454,9 @@ fun TapMyAgentApp(
                     )
                     val imageLoader = remember(viewModel) { ChatImageLoader(viewModel::readRemoteFilePreview) }
                     val engine = homeState.servers.find { it.id == route.serverId }?.engine
-                        ?: com.tapmyagent.android.domain.Engine.CODEX
                     CompositionLocalProvider(
                         LocalChatImageLoader provides imageLoader,
-                        LocalEngine provides engine.capabilities,
+                        LocalEngine provides (engine?.capabilities ?: com.tapmyagent.android.domain.EngineCapabilities()),
                     ) {
                         ChatScreen(
                             viewModel = viewModel,

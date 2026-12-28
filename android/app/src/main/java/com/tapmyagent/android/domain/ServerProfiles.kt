@@ -5,127 +5,98 @@ import com.tapmyagent.android.data.local.ServerStore
 import com.tapmyagent.android.data.remote.AppServerClientFactory
 import com.tapmyagent.android.data.remote.AppServerConnection
 import com.tapmyagent.android.data.remote.ResolvedProxyConnection
+import com.tapmyagent.android.data.remote.ServerEvent
 import com.tapmyagent.android.data.remote.SshHostKeyVerificationException
 import com.tapmyagent.android.data.remote.requiredString
 import com.tapmyagent.android.util.runSuspendCatching
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
-import java.util.UUID
+import kotlinx.serialization.json.put
 
 internal class ServerProfiles(
     private val serverStore: ServerStore,
     private val serverSettings: StateFlow<ServerSettings>,
     private val clientFactory: AppServerClientFactory,
     private val applicationScope: CoroutineScope,
-    private val connect: suspend (String) -> Unit,
     private val reconnectProxyServers: suspend (String) -> Unit,
 ) {
-    fun validateEngine(engine: Engine, endpoint: String) {
-        require(engine != Engine.AGY || endpoint.trim().startsWith("wss://", ignoreCase = true)) {
-            "Antigravity 需要使用 wss:// 加密连接"
-        }
-    }
+    private val pairing = Mutex()
 
-    suspend fun pairMac(name: String, endpoint: String, code: String) {
-        val root = validateMacEndpoint(endpoint)
+    suspend fun pair(name: String, endpoint: String, code: String, proxyId: String?) = pairing.withLock {
+        val root = validateGatewayRoot(endpoint)
         val label = name.trim()
-        require(label.isNotBlank()) { "请输入主机名称" }
-        val names = listOf("$label · Codex", "$label · AGY 桌面")
-        require(serverStore.settings.first().servers.none {
-            it.name in names || it.webSocketUrl in listOf("$root/codex", "$root/agy")
-        }) { "已添加此主机，请先移除旧配对入口" }
-        val conn = clientFactory.create(
-            endpoint = "$root/pair", token = validatePairingCode(code),
-            proxy = null, parentContext = applicationScope.coroutineContext,
-        )
+        require(label.isNotBlank()) { "请输入服务器名称" }
+        require(serverStore.settings.first().gateways.none { it.name == label || it.root == root }) { "服务器名称或地址已存在" }
+        val conn = clientFactory.create("$root/pair", validatePairingCode(code), resolveProxy(proxyId), applicationScope.coroutineContext)
         try {
             conn.connect()
-            check(conn.isPairing) { "未连接到 Mac 配对服务" }
-            val response = conn.request("mac/pair").jsonObject
-            val role = response.requiredString("role")
-            require(role == "operator" || role == "viewer")
-            val profiles = buildList {
-                if (role == "operator") add(ServerProfile(UUID.randomUUID().toString(), names[0],
-                    "$root/codex", ServerAuthentication.CAPABILITY_TOKEN))
-                add(ServerProfile(UUID.randomUUID().toString(), names[1],
-                    "$root/agy", ServerAuthentication.CAPABILITY_TOKEN, engine = Engine.AGY))
-            }
+            conn.verifyGateway("pair")
+            val response = conn.request("device/pair").jsonObject
             val token = response.requiredString("token")
             require(token.matches(Regex("[a-f0-9]{64}")))
-            serverStore.addPairedServers(profiles, token)
-            serverSettings.first { it.activeServerId == profiles.last().id }
-            applicationScope.launch { runSuspendCatching { connect(profiles.last().id) } }
+            val host = GatewayProfile(UUID.randomUUID().toString(), label, root, response.requiredString("id"), proxyId)
+            // Persist before discovery. A temporary catalog outage must not burn a second pairing code.
+            serverStore.addGateway(host, token)
+            serverSettings.first { settings -> settings.gateways.any { it.id == host.id } }
+            runSuspendCatching { discover(host, activate = true) }
+            Unit
         } finally {
             conn.abort()
         }
     }
 
-    suspend fun addServer(
-        name: String,
-        endpoint: String,
-        token: String,
-        proxyId: String? = null,
-        engine: Engine = Engine.CODEX,
-    ): ServerProfile {
-        validateEngine(engine, endpoint)
-        val normalizedName = name.trim()
-        require(normalizedName.isNotEmpty()) { "请输入服务器名称" }
-        require(serverStore.settings.first().servers.none { it.name == normalizedName }) { "服务器名称已存在" }
-        val normalizedEndpoint = validateWebSocketEndpoint(endpoint)
-        val normalizedToken = validateCapabilityToken(token)
-        require(proxyId == null || serverStore.settings.first().proxies.any { it.id == proxyId }) { "代理不存在" }
-
-        val profile = ServerProfile(
-            id = UUID.randomUUID().toString(),
-            name = normalizedName,
-            webSocketUrl = normalizedEndpoint,
-            authentication = ServerAuthentication.CAPABILITY_TOKEN,
-            engine = engine,
-            proxyId = proxyId,
-        )
-        serverStore.addServer(profile, normalizedToken)
-        serverSettings.first { settings -> settings.servers.any { it.id == profile.id } }
-        applicationScope.launch {
-            runSuspendCatching { connect(profile.id) }
+    suspend fun discover(host: GatewayProfile, subscribe: Boolean = false, activate: Boolean = false, onReady: () -> Unit = {}) {
+        val connection = clientFactory.create("${host.root}/gateway", serverStore.readToken(host.id),
+            resolveProxy(host.proxyId), applicationScope.coroutineContext)
+        try {
+            connection.connect()
+            connection.verifyGateway("gateway")
+            val reply = connection.request("engines/list", buildJsonObject { put("subscribe", subscribe) }).jsonObject
+            serverStore.replaceEngines(host, reply.engineList(), activate)
+            onReady()
+            if (subscribe) connection.events.collect { event ->
+                if (event is ServerEvent.Notification && event.method == "engines/changed") {
+                    serverStore.replaceEngines(host, event.params.engineList())
+                }
+            }
+        } finally {
+            connection.abort()
         }
-        return profile
     }
 
-    suspend fun testServerConnection(
-        endpoint: String,
-        token: String,
-        proxyId: String? = null,
-        engine: Engine = Engine.CODEX,
-    ): ProxyTestResult = testConnection(endpoint, token, resolveProxy(proxyId), engine)
+    suspend fun testPairing(endpoint: String, code: String, proxyId: String?): ProxyTestResult {
+        val root = validateGatewayRoot(endpoint)
+        return probe("$root/pair", validatePairingCode(code), resolveProxy(proxyId), "pair")
+    }
 
-    private suspend fun testConnection(
-        endpoint: String,
-        token: String,
-        proxy: ResolvedProxyConnection?,
-        engine: Engine,
-    ): ProxyTestResult {
-        validateEngine(engine, endpoint)
-        val connection = clientFactory.create(
-            endpoint = validateWebSocketEndpoint(endpoint),
-            token = validateCapabilityToken(token),
-            proxy = proxy,
-            parentContext = applicationScope.coroutineContext,
-        )
+    suspend fun testGateway(id: String, proxyId: String?): ProxyTestResult {
+        val host = serverStore.settings.first().gateways.single { it.id == id }
+        return testConnection(host, resolveProxy(proxyId))
+    }
+
+    private suspend fun testConnection(host: GatewayProfile, proxy: ResolvedProxyConnection?) =
+        probe("${host.root}/gateway", serverStore.readToken(host.id), proxy, "gateway")
+
+    private suspend fun probe(url: String, key: String, proxy: ResolvedProxyConnection?, channel: String): ProxyTestResult {
+        val connection = clientFactory.create(url, key, proxy, applicationScope.coroutineContext)
         return try {
             connection.connect()
-            connection.verifyEngine(engine)
-            connection.close()
+            connection.verifyGateway(channel)
+            if (channel == "gateway") connection.request("engines/list").jsonObject.engineList()
             ProxyTestResult.Succeeded
         } catch (error: CancellationException) {
-            connection.abort()
             throw error
         } catch (error: Throwable) {
-            connection.abort()
             error.hostKeyConfirmation() ?: throw error
+        } finally {
+            connection.abort()
         }
     }
 
@@ -159,7 +130,7 @@ internal class ServerProfiles(
 
     internal suspend fun testProxy(proxyId: String?, serverId: String, draft: ProxyDraft): ProxyTestResult {
         val settings = serverStore.settings.first()
-        val server = settings.servers.singleOrNull { it.id == serverId } ?: error("服务器不存在")
+        val server = settings.gateways.singleOrNull { it.id == serverId } ?: error("服务器不存在")
         val current = proxyId?.let { id -> settings.proxies.singleOrNull { it.id == id } ?: error("代理不存在") }
         val prepared = draft.prepare(current)
         val credential = if (prepared.reuseCredential) {
@@ -170,10 +141,8 @@ internal class ServerProfiles(
             current.credentialConfigured == prepared.reuseCredential
         val result = runSuspendCatching {
             testConnection(
-                server.webSocketUrl,
-                serverStore.readToken(serverId),
+                server,
                 ResolvedProxyConnection(prepared.profile, credential),
-                server.engine,
             )
         }
         if (unchanged && result.getOrNull() !is ProxyTestResult.HostKeyConfirmationRequired) {
@@ -197,7 +166,7 @@ internal class ServerProfiles(
         val serverId = server.id
         val connection = clientFactory.create(
             endpoint = server.webSocketUrl,
-            token = serverStore.readToken(serverId),
+            token = serverStore.readToken(server.gateway.id),
             proxy = resolveProxy(server.proxyId),
             parentContext = applicationScope.coroutineContext,
         )

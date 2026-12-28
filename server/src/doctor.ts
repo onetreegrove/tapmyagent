@@ -1,5 +1,5 @@
 import { Desktop,installedVersion,running } from "./desktop";
-import { shared } from "./gateway";
+import { shared } from "./config";
 import { lstatSync,readlinkSync } from "node:fs";
 try {
     const path=readlinkSync(shared+"/server.sock"),s=lstatSync(path);

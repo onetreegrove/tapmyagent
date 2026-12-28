@@ -48,6 +48,7 @@ import com.tapmyagent.android.domain.DraftSummary
 import com.tapmyagent.android.domain.DraftTarget
 import com.tapmyagent.android.domain.RecentProject
 import com.tapmyagent.android.domain.ServerProfile
+import com.tapmyagent.android.domain.GatewayProfile
 import com.tapmyagent.android.domain.ThreadAttentionState
 import com.tapmyagent.android.domain.ThreadSummary
 import com.tapmyagent.android.domain.projectName
@@ -60,7 +61,9 @@ fun AppNavigationDrawer(
     recoveryCount: (String) -> Long,
     onOpenTask: (String, String, Boolean) -> Unit,
     serverAttention: (String) -> Map<String, ThreadAttentionState>,
-    servers: List<ServerProfile>,
+    gateways: List<GatewayProfile>,
+    unavailable: Set<String>,
+    onRefreshGateway: (String) -> Unit,
     activeServer: ServerProfile?,
     connectionStatuses: Map<String, ConnectionStatus>,
     projects: List<RecentProject>,
@@ -104,7 +107,9 @@ fun AppNavigationDrawer(
             recoveryCount = recoveryCount,
             onOpenTask = onOpenTask,
             serverAttention = serverAttention,
-            servers = servers,
+            gateways = gateways,
+            unavailable = unavailable,
+            onRefreshGateway = onRefreshGateway,
             activeServer = activeServer,
             connectionStatuses = connectionStatuses,
             projects = projects,
@@ -183,7 +188,9 @@ private fun ColumnScope.DrawerContent(
     recoveryCount: (String) -> Long,
     onOpenTask: (String, String, Boolean) -> Unit,
     serverAttention: (String) -> Map<String, ThreadAttentionState>,
-    servers: List<ServerProfile>,
+    gateways: List<GatewayProfile>,
+    unavailable: Set<String>,
+    onRefreshGateway: (String) -> Unit,
     activeServer: ServerProfile?,
     connectionStatuses: Map<String, ConnectionStatus>,
     projects: List<RecentProject>,
@@ -230,7 +237,7 @@ private fun ColumnScope.DrawerContent(
             onReconnect = { onReconnectServer(activeServer.id) },
             onDismiss = { tasksOpen = false },
             recoveryCount = { recoveryCount(activeServer.id) },
-            others = servers.filter { it.id != activeServer.id && connectionStatuses[it.id] is ConnectionStatus.Connected },
+            others = gateways.flatMap { it.targets }.filter { it.id != activeServer.id && connectionStatuses[it.id] is ConnectionStatus.Connected },
             serverAttention = serverAttention,
             onOpen = { host, id, pending ->
                 tasksOpen = false
@@ -270,9 +277,9 @@ private fun ColumnScope.DrawerContent(
         ?.threadId
 
     val drawerBody: @Composable ColumnScope.(PaddingValues) -> Unit = { listContentPadding ->
-        if (servers.isNotEmpty() && drawerPage == DrawerPage.SEARCH) {
+        if (gateways.isNotEmpty() && drawerPage == DrawerPage.SEARCH) {
             DrawerSearchHeader(
-                agy = activeServer?.engine?.capabilities?.desktopProjects == true,
+                limitedRuntime = activeServer?.engine?.capabilities?.runtimeTools != true,
                 searchTerm = searchTerm,
                 showArchived = showArchived,
                 onSearch = onSearch,
@@ -298,7 +305,7 @@ private fun ColumnScope.DrawerContent(
             if (activeServer != null && drawerPage == DrawerPage.RECENT) {
                 item("recent-title") {
                     DrawerRecentHeader(
-                        desktop = activeServer.engine.capabilities.desktopProjects,
+                        desktop = !activeServer.engine.capabilities.newThreads,
                         groupByProject = groupByProject,
                         refreshEnabled = !isLoading && !isLoadingMore,
                         onNewConversation = onNewConversation,
@@ -352,9 +359,9 @@ private fun ColumnScope.DrawerContent(
                 }
             }
             when {
-                activeServer == null && servers.isNotEmpty() -> {
+                activeServer == null && gateways.isNotEmpty() -> {
                     item("no-active-server") {
-                        DrawerEmptyMessage("请选择服务器")
+                        DrawerEmptyMessage("暂无可用引擎，请在服务器列表中刷新")
                     }
                 }
 
@@ -415,6 +422,7 @@ private fun ColumnScope.DrawerContent(
                         Column {
                             ProjectHeader(
                                 project = project,
+                                canCreate = activeServer.engine.capabilities.newThreads,
                                 expanded = expanded,
                                 active = active,
                                 onToggle = {
@@ -506,7 +514,7 @@ private fun ColumnScope.DrawerContent(
 
     Column(Modifier.fillMaxHeight().padding(horizontal = 12.dp)) {
         Spacer(Modifier.height(12.dp))
-        if (servers.isEmpty()) {
+        if (gateways.isEmpty()) {
             Text(
                 text = stringResource(R.string.app_name),
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -528,7 +536,9 @@ private fun ColumnScope.DrawerContent(
                     Column(footerModifier) {
                         Spacer(Modifier.height(8.dp))
                         ServerSelector(
-                            servers = servers,
+                            gateways = gateways,
+                            unavailable = unavailable,
+                            onRefresh = onRefreshGateway,
                             activeServer = activeServer,
                             statuses = connectionStatuses,
                             onSelect = onSelectServer,
@@ -552,7 +562,7 @@ private fun ColumnScope.DrawerContent(
 
     selectedThread?.let { thread ->
         ThreadActionsDialog(
-            agy = activeServer?.engine?.capabilities?.desktopProjects == true,
+            limitedRuntime = activeServer?.engine?.capabilities?.runtimeTools != true,
             threadId = thread.threadId,
             title = thread.title,
             archived = thread.archived,

@@ -58,17 +58,18 @@ fun ServerEditorScreen(
     viewModel: ServerEditorViewModel,
     noticeState: NoticeHostState,
     onBack: () -> Unit,
+    onSaved: () -> Unit,
     onManageProxies: () -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     state.pendingHostKey?.let { pending ->
         SshHostKeyDialog(pending, viewModel::dismissHostKey, viewModel::confirmHostKey)
     }
-    var showToken by rememberSaveable { mutableStateOf(false) }
+    var showCode by rememberSaveable { mutableStateOf(false) }
     var proxyMenuExpanded by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(viewModel) {
-        viewModel.savedEvents.collect { onBack() }
+        viewModel.savedEvents.collect { onSaved() }
     }
     LaunchedEffect(viewModel) {
         viewModel.testSucceededEvents.collect {
@@ -111,77 +112,59 @@ fun ServerEditorScreen(
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text("服务类型")
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    com.tapmyagent.android.domain.Engine.entries.forEach { engine ->
-                        androidx.compose.material3.FilterChip(
-                            selected = state.engine == engine,
-                            enabled = !state.isBusy && !state.isEditing,
-                            onClick = { viewModel.selectEngine(engine) },
-                            label = { Text(if (!state.isEditing && engine == com.tapmyagent.android.domain.Engine.AGY) "Mac 双引擎" else engine.label) },
-                        )
-                    }
-                }
-                if (state.isPairing) {
-                    Text("在 Mac 的 SSH 终端运行 tapmyagent pair，粘贴 5 分钟内有效的一次性配对码。配对后可在侧边栏切换 Codex 和 AGY 桌面。只读配对仅添加 AGY。")
-                } else if (state.isPaired) {
-                    Text("已配对。删除本地入口不会撤销 Mac 端凭证，设备丢失时请在 Mac 上撤销。")
-                }
+                Text(
+                    if (state.isEditing) "服务器地址与设备凭证绑定。更换地址请重新配对。"
+                    else "在服务器上运行 tapmyagent pair 获取一次性配对码。配对后自动获取此设备有权使用的引擎。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 OutlinedTextField(
                     value = state.name,
                     onValueChange = viewModel::updateName,
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("名称") },
-                    placeholder = { Text("Office Server") },
+                    placeholder = { Text("我的服务器") },
                     singleLine = true,
                     enabled = state.isReady && !state.isBusy,
                 )
                 OutlinedTextField(
                     value = state.endpoint,
                     onValueChange = viewModel::updateEndpoint,
-                    readOnly = state.isPaired,
+                    readOnly = state.isEditing,
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("WebSocket URL") },
-                    placeholder = { Text(BuildConfig.MAC_ENDPOINT) },
+                    label = { Text("服务器地址") },
+                    placeholder = { Text(BuildConfig.GATEWAY_ENDPOINT) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     singleLine = true,
                     enabled = state.isReady && !state.isBusy,
                 )
-                if (!state.isPairing && !state.isPaired) OutlinedTextField(
-                    value = stringResource(R.string.server_auth_capability_token),
-                    onValueChange = {},
+                if (!state.isEditing) OutlinedTextField(
+                    value = state.pairingCode,
+                    onValueChange = viewModel::updateCode,
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("认证方式") },
-                    readOnly = true,
-                    enabled = state.isReady && !state.isBusy,
-                )
-                if (!state.isPaired) OutlinedTextField(
-                    value = state.token,
-                    onValueChange = viewModel::updateToken,
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text(if (state.isPairing) "一次性配对码" else stringResource(R.string.server_auth_capability_token)) },
-                    visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+                    label = { Text("一次性配对码") },
+                    visualTransformation = if (showCode) VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     singleLine = true,
                     enabled = state.isReady && !state.isBusy,
                     trailingIcon = {
-                        IconButton(onClick = { showToken = !showToken }) {
+                        IconButton(onClick = { showCode = !showCode }) {
                             Icon(
-                                if (showToken) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                if (showCode) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
                                 contentDescription = stringResource(
-                                    if (showToken) R.string.server_auth_hide_capability_token
-                                    else R.string.server_auth_show_capability_token,
+                                    if (showCode) R.string.hide_pairing_code
+                                    else R.string.show_pairing_code,
                                 ),
                             )
                         }
                     },
                 )
                 Text(
-                    stringResource(R.string.server_auth_capability_token_storage),
+                    if (state.isEditing) "删除本机记录不会撤销服务器上的设备授权。" else "配对码 5 分钟内有效，测试连接不会消耗配对码。设备凭证将加密保存在本机。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (!state.isPairing && !state.isPaired) ExposedDropdownMenuBox(
+                ExposedDropdownMenuBox(
                     expanded = proxyMenuExpanded,
                     onExpandedChange = { if (!state.isBusy) proxyMenuExpanded = it },
                     modifier = Modifier.fillMaxWidth(),
@@ -219,28 +202,14 @@ fun ServerEditorScreen(
                         }
                     }
                 }
-                if (!state.isPairing && !state.isPaired) OutlinedButton(
+                OutlinedButton(
                     onClick = onManageProxies,
                     modifier = Modifier.fillMaxWidth(),
                     enabled = !state.isBusy,
                 ) {
                     Text("管理代理")
                 }
-                if (state.endpoint.isBlank() || state.endpoint.trim().endsWith(":8391")) {
-                    Text(
-                        "接管 Mac 上的会话时，请使用 wss:// 共享地址和对应令牌，并确保桌面端也连接了同一个服务。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (state.endpoint.startsWith("ws://")) {
-                    Text(
-                        "ws:// 不提供端到端传输加密，仅应连接可信网络；HTTP/SOCKS 代理能够读取通信内容",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-                if (!state.isPairing) OutlinedButton(
+                OutlinedButton(
                     onClick = viewModel::testConnection,
                     modifier = Modifier.fillMaxWidth(),
                     enabled = state.canTest,
@@ -274,7 +243,7 @@ fun ServerEditorScreen(
                             Text("正在保存")
                         }
                     } else {
-                        Text(if (state.isPairing) "配对并保存" else if (state.isEditing) "更新" else "保存")
+                        Text(if (state.isEditing) "保存" else "配对并连接")
                     }
                 }
             }

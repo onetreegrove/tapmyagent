@@ -9,7 +9,8 @@ import com.tapmyagent.android.domain.ProxyConfiguration
 import com.tapmyagent.android.domain.ProxyLastTest
 import com.tapmyagent.android.domain.ProxyProfile
 import com.tapmyagent.android.domain.ProxyTlsPolicy
-import com.tapmyagent.android.domain.ServerAuthentication
+import com.tapmyagent.android.domain.GatewayProfile
+import com.tapmyagent.android.domain.Engine
 import com.tapmyagent.android.domain.ServerProfile
 import com.tapmyagent.android.domain.Socks5Authentication
 import com.tapmyagent.android.domain.Socks5DnsResolution
@@ -27,10 +28,20 @@ import kotlinx.serialization.json.Json
 private val Context.serverDataStore by preferencesDataStore(name = "servers")
 
 data class ServerSettings(
-    val servers: List<ServerProfile>,
+    val gateways: List<GatewayProfile>,
     val proxies: List<ProxyProfile>,
     val activeServerId: String?,
-)
+) {
+    val servers: List<ServerProfile> = gateways.flatMap { it.targets }
+}
+
+internal fun selectTarget(gateways: List<GatewayProfile>, current: String?): String? {
+    val available = gateways.flatMap { it.targets }.filter { it.engine.available }
+    return available.firstOrNull { it.id == current }?.id
+        ?: available.firstOrNull { it.gateway.id == current?.substringBefore('.') }?.id
+        ?: available.firstOrNull { it.engine.status == "online" }?.id
+        ?: available.firstOrNull()?.id
+}
 
 class ServerStore(
     private val context: Context,
@@ -43,68 +54,65 @@ class ServerStore(
         preferences[SETTINGS_KEY]
             ?.let { json.decodeStoredSettings(it) }
             ?.toDomain()
-            ?: ServerSettings(servers = emptyList(), proxies = emptyList(), activeServerId = null)
+            ?: ServerSettings(gateways = emptyList(), proxies = emptyList(), activeServerId = null)
     }
 
-    suspend fun addPairedServers(profiles: List<ServerProfile>, token: String) {
-        require(profiles.isNotEmpty())
-        val entries = profiles.map { it.toStored(encrypt(token)) }
+    suspend fun addGateway(profile: GatewayProfile, token: String) {
+        val encrypted = encrypt(token)
         update { current ->
-            require(current.servers.none { old -> profiles.any { it.name == old.name || it.webSocketUrl == old.webSocketUrl } }) {
-                "已添加此主机，请先移除旧的配对入口"
+            require(current.gateways.none { it.profile.root == profile.root || it.profile.name == profile.name }) {
+                "服务器名称或地址已存在"
             }
-            current.copy(servers = current.servers + entries, activeServerId = profiles.last().id)
-        }
-    }
-
-    suspend fun addServer(profile: ServerProfile, token: String) {
-        val encryptedToken = encrypt(token)
-        update { current ->
-            require(current.servers.none { it.id == profile.id }) { "服务器 ID 已存在" }
             require(profile.proxyId == null || current.proxies.any { it.id == profile.proxyId }) { "代理不存在" }
-            current.copy(
-                servers = current.servers + profile.toStored(encryptedToken),
-                activeServerId = profile.id,
-            )
+            current.copy(gateways = current.gateways + StoredGateway(profile, encrypted))
         }
     }
 
-    suspend fun updateServer(profile: ServerProfile, token: String) {
-        val encryptedToken = encrypt(token)
+    suspend fun updateGateway(id: String, name: String, proxyId: String?) {
         update { current ->
-            require(current.servers.any { it.id == profile.id }) { "服务器不存在" }
-            require(profile.proxyId == null || current.proxies.any { it.id == profile.proxyId }) { "代理不存在" }
-            current.copy(
-                servers = current.servers.map { server ->
-                    if (server.id == profile.id) profile.toStored(encryptedToken) else server
-                },
-            )
+            require(current.gateways.any { it.profile.id == id }) { "服务器不存在" }
+            require(current.gateways.none { it.profile.id != id && it.profile.name == name }) { "服务器名称已存在" }
+            require(proxyId == null || current.proxies.any { it.id == proxyId }) { "代理不存在" }
+            current.copy(gateways = current.gateways.map {
+                if (it.profile.id == id) it.copy(profile = it.profile.copy(name = name, proxyId = proxyId)) else it
+            })
         }
     }
 
-    suspend fun removeServer(serverId: String) {
+    suspend fun replaceEngines(profile: GatewayProfile, engines: List<Engine>, activate: Boolean = false) {
         update { current ->
-            val remaining = current.servers.filterNot { it.id == serverId }
-            current.copy(
-                servers = remaining,
-                activeServerId = when (current.activeServerId) {
-                    serverId -> remaining.firstOrNull()?.id
-                    else -> current.activeServerId
-                },
-            )
+            val stored = current.gateways.singleOrNull { it.profile.id == profile.id } ?: return@update current
+            if (stored.profile.proxyId != profile.proxyId) return@update current
+            val next = stored.profile.copy(engines = engines)
+            val gateways = current.gateways.map {
+                if (it == stored) it.copy(profile = next, knownIds = it.knownIds + engines.map(Engine::id)) else it
+            }
+            val preferred = if (activate) selectTarget(listOf(next), null) else null
+            current.copy(gateways = gateways, activeServerId = preferred ?: selectTarget(gateways.map { it.profile }, current.activeServerId))
         }
+    }
+
+    suspend fun removeGateway(id: String): Set<String> {
+        var removed = emptySet<String>()
+        update { current ->
+            val old = current.gateways.single { it.profile.id == id }
+            removed = old.scopes()
+            val remaining = current.gateways - old
+            current.copy(gateways = remaining, activeServerId = selectTarget(remaining.map { it.profile }, current.activeServerId))
+        }
+        return removed
     }
 
     suspend fun selectServer(serverId: String) {
         update { current ->
-            require(current.servers.any { it.id == serverId }) { "服务器不存在" }
+            require(current.gateways.any { it.profile.targets.any { s -> s.id == serverId && s.engine.available } }) { "引擎不可用" }
             current.copy(activeServerId = serverId)
         }
     }
 
-    suspend fun readToken(serverId: String): String {
-        val server = readStored().servers.singleOrNull { it.id == serverId } ?: error("服务器不存在")
-        return decrypt(server.token)
+    suspend fun readToken(gatewayId: String): String {
+        val gateway = readStored().gateways.singleOrNull { it.profile.id == gatewayId } ?: error("服务器不存在")
+        return decrypt(gateway.token)
     }
 
     suspend fun addProxy(profile: ProxyProfile, credential: String?) {
@@ -145,7 +153,7 @@ class ServerStore(
     suspend fun removeProxy(proxyId: String) {
         update { current ->
             require(current.proxies.any { it.id == proxyId }) { "代理不存在" }
-            require(current.servers.none { it.proxyId == proxyId }) { "代理仍被服务器引用" }
+            require(current.gateways.none { it.profile.proxyId == proxyId }) { "代理仍被服务器引用" }
             current.copy(proxies = current.proxies.filterNot { it.id == proxyId })
         }
     }
@@ -218,9 +226,9 @@ class ServerStore(
                 ?.let { json.decodeStoredSettings(it) }
                 ?: StoredSettings()
             val next = transform(current)
-            current.servers.filter { old ->
-                next.servers.none { it.id == old.id && it.webSocketUrl == old.webSocketUrl }
-            }.forEach { permissions.clearServer(preferences, it.id) }
+            if (next == current) return@edit
+            current.gateways.filter { old -> next.gateways.none { it.profile.id == old.profile.id } }
+                .flatMap { it.scopes() }.forEach { permissions.clearServer(preferences, it) }
             preferences[SETTINGS_KEY] = json.encodeToString(StoredSettings.serializer(), next)
         }
     }
@@ -229,20 +237,20 @@ class ServerStore(
         decodeFromString(StoredSettings.serializer(), value)
 
     private companion object {
-        val SETTINGS_KEY = stringPreferencesKey("settings")
+        val SETTINGS_KEY = stringPreferencesKey("gateway_settings_v1")
     }
 }
 
 @Serializable
 private data class StoredSettings(
-    val servers: List<StoredServer> = emptyList(),
+    val gateways: List<StoredGateway> = emptyList(),
     val proxies: List<StoredProxy> = emptyList(),
     val activeServerId: String? = null,
 ) {
     fun toDomain(): ServerSettings {
-        val referenceCounts = servers.mapNotNull(StoredServer::proxyId).groupingBy { it }.eachCount()
+        val referenceCounts = gateways.mapNotNull { it.profile.proxyId }.groupingBy { it }.eachCount()
         return ServerSettings(
-            servers = servers.map(StoredServer::toDomain),
+            gateways = gateways.map { it.profile },
             proxies = proxies.map { it.toDomain(referenceCounts[it.id] ?: 0) },
             activeServerId = activeServerId,
         )
@@ -250,23 +258,12 @@ private data class StoredSettings(
 }
 
 @Serializable
-private data class StoredServer(
-    val id: String,
-    val name: String,
-    val webSocketUrl: String,
-    val authentication: String,
+private data class StoredGateway(
+    val profile: GatewayProfile,
     val token: EncryptedCredential,
-    val proxyId: String? = null,
-    val engine: String = "CODEX",
+    val knownIds: Set<String> = emptySet(),
 ) {
-    fun toDomain(): ServerProfile = ServerProfile(
-        id = id,
-        name = name,
-        webSocketUrl = webSocketUrl,
-        authentication = ServerAuthentication.valueOf(authentication),
-        engine = com.tapmyagent.android.domain.Engine.valueOf(engine),
-        proxyId = proxyId,
-    )
+    fun scopes() = knownIds.map(profile::scope).toSet()
 }
 
 @Serializable
@@ -390,16 +387,6 @@ private fun requireCredential(configuration: ProxyConfiguration, credential: Enc
     }
     require(!required || credential != null) { "当前认证方式需要凭据" }
 }
-
-private fun ServerProfile.toStored(token: EncryptedCredential): StoredServer = StoredServer(
-    id = id,
-    name = name,
-    webSocketUrl = webSocketUrl,
-    authentication = authentication.name,
-    engine = engine.name,
-    token = token,
-    proxyId = proxyId,
-)
 
 private fun ProxyProfile.toStored(
     credential: EncryptedCredential?,

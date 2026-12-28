@@ -8,8 +8,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 
 internal suspend fun AppServerConnection.desktopCatalog(): DesktopCatalog {
-    check(isAgy)
-    val reply = request("agy/projects").jsonObject
+    check(capabilities?.desktopProjects == true)
+    val reply = request("project/list").jsonObject
     val threads = reply.requiredArray("threads").map { ProtocolMapper.threadSummary(it.jsonObject) }.groupBy { it.cwd }
     return DesktopCatalog(
         continuation = reply["continuation"]?.toString() == "true",

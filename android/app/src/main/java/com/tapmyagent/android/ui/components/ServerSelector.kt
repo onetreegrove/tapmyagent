@@ -46,10 +46,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.tapmyagent.android.domain.ConnectionStatus
 import com.tapmyagent.android.domain.ServerProfile
+import com.tapmyagent.android.domain.GatewayProfile
 
 @Composable
 fun ServerSelector(
-    servers: List<ServerProfile>,
+    gateways: List<GatewayProfile>,
+    unavailable: Set<String>,
+    onRefresh: (String) -> Unit,
     activeServer: ServerProfile?,
     statuses: Map<String, ConnectionStatus>,
     onSelect: (String) -> Unit,
@@ -61,8 +64,8 @@ fun ServerSelector(
     modifier: Modifier = Modifier,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    var actionsServer by remember { mutableStateOf<ServerProfile?>(null) }
-    var deletingServer by remember { mutableStateOf<ServerProfile?>(null) }
+    var actionsServer by remember { mutableStateOf<GatewayProfile?>(null) }
+    var deletingServer by remember { mutableStateOf<GatewayProfile?>(null) }
     val activeStatus = activeServer?.id?.let(statuses::get) ?: ConnectionStatus.Disconnected
 
     ExposedDropdownMenuBox(
@@ -98,7 +101,7 @@ fun ServerSelector(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = activeServer?.webSocketUrl ?: "打开列表选择服务器",
+                        text = activeServer?.gateway?.root ?: "打开列表选择引擎",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -116,80 +119,82 @@ fun ServerSelector(
                 actionsServer = null
             },
         ) {
-            servers.forEach { server ->
-                val status = statuses[server.id] ?: ConnectionStatus.Disconnected
-                DropdownMenuItem(
-                    text = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = server.name,
-                                modifier = Modifier.widthIn(max = ServerNameMaxWidth),
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = server.engine.label + " · " + server.webSocketUrl,
-                                modifier = Modifier.weight(1f),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (server.id == activeServer?.id) {
-                                Spacer(Modifier.width(4.dp))
-                                Icon(
-                                    Icons.Rounded.Check,
-                                    contentDescription = "当前服务器",
-                                    modifier = Modifier.size(18.dp),
-                                    tint = MaterialTheme.colorScheme.primary,
-                                )
+            gateways.forEach { gateway ->
+                val selected = activeServer?.takeIf { it.gateway.id == gateway.id }
+                val status = statuses[selected?.id] ?: ConnectionStatus.Disconnected
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(gateway.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(when {
+                            gateway.id in unavailable -> "目录连接中断 · 等待重连"
+                            gateway.engines.isEmpty() -> "暂无已授权的引擎"
+                            else -> gateway.root
+                        }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    IconButton(onClick = { onRefresh(gateway.id) }) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "刷新引擎列表")
+                    }
+                    androidx.compose.foundation.layout.Box {
+                        IconButton(onClick = { actionsServer = gateway }) {
+                            Icon(Icons.Rounded.MoreVert, contentDescription = "管理 ${gateway.name}")
+                        }
+                        ServerActionsMenu(
+                            settings = selected?.engine?.capabilities?.runtimeTools == true,
+                            selected = selected != null,
+                            expanded = actionsServer?.id == gateway.id,
+                            status = status,
+                            onDismiss = { actionsServer = null },
+                            onOpenSettings = {
+                                actionsServer = null
+                                expanded = false
+                                selected?.let { onOpenSettings(it.id) }
+                            },
+                            onReconnect = {
+                                actionsServer = null
+                                expanded = false
+                                selected?.let { onReconnect(it.id) }
+                            },
+                            onEdit = {
+                                actionsServer = null
+                                expanded = false
+                                onEdit(gateway.id)
+                            },
+                            onDelete = {
+                                actionsServer = null
+                                expanded = false
+                                deletingServer = gateway
+                            },
+                        )
+                    }
+                }
+                gateway.targets.forEach { target ->
+                    val engine = target.engine
+                    DropdownMenuItem(
+                        enabled = engine.available,
+                        text = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(engine.name, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(when {
+                                    gateway.id in unavailable -> "上次记录"
+                                    statuses[target.id] is ConnectionStatus.Failed -> "连接失败"
+                                    engine.available && !engine.capabilities.runtimeTools && !engine.capabilities.submit -> "只读"
+                                    else -> engine.statusLabel
+                                }, style = MaterialTheme.typography.bodySmall)
                             }
-                        }
-                    },
-                    leadingIcon = { ConnectionIndicator(status) },
-                    trailingIcon = {
-                        IconButton(
-                            onClick = { actionsServer = server },
-                            modifier = Modifier.size(40.dp),
-                        ) {
-                            Icon(Icons.Rounded.MoreVert, contentDescription = "管理 ${server.name}")
-                            ServerActionsMenu(
-                                agy = server.engine.capabilities.desktopProjects,
-                                expanded = actionsServer?.id == server.id,
-                                status = status,
-                                onDismiss = { actionsServer = null },
-                                onOpenSettings = {
-                                    actionsServer = null
-                                    expanded = false
-                                    onOpenSettings(server.id)
-                                },
-                                onReconnect = {
-                                    actionsServer = null
-                                    expanded = false
-                                    onReconnect(server.id)
-                                },
-                                onEdit = {
-                                    actionsServer = null
-                                    expanded = false
-                                    onEdit(server.id)
-                                },
-                                onDelete = {
-                                    actionsServer = null
-                                    expanded = false
-                                    deletingServer = server
-                                },
-                            )
-                        }
-                    },
-                    onClick = {
-                        expanded = false
-                        onSelect(server.id)
-                    },
-                )
+                        },
+                        leadingIcon = {
+                            if (target.id == selected?.id) Icon(Icons.Rounded.Check, contentDescription = "当前引擎")
+                            else Spacer(Modifier.width(24.dp))
+                        },
+                        onClick = {
+                            expanded = false
+                            onSelect(target.id)
+                        },
+                    )
+                }
+                HorizontalDivider()
             }
-            HorizontalDivider()
             DropdownMenuItem(
                 text = { Text("添加服务器") },
                 leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null) },
@@ -205,7 +210,7 @@ fun ServerSelector(
         AlertDialog(
             onDismissRequest = { deletingServer = null },
             title = { Text("删除服务器") },
-            text = { Text("确定删除 ${server.name} 吗？本机保存的连接信息和能力令牌将被移除") },
+            text = { Text("确定删除 ${server.name} 吗？本机将移除该服务器的全部引擎、草稿和设备凭证。服务器端授权需单独撤销。") },
             confirmButton = {
                 Button(
                     onClick = {
@@ -223,7 +228,8 @@ fun ServerSelector(
 
 @Composable
 private fun ServerActionsMenu(
-    agy: Boolean,
+    settings: Boolean,
+    selected: Boolean,
     expanded: Boolean,
     status: ConnectionStatus,
     onDismiss: () -> Unit,
@@ -235,7 +241,7 @@ private fun ServerActionsMenu(
     val settingsEnabled = isServerSettingsEnabled(status)
 
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
-        if (!agy) DropdownMenuItem(
+        if (settings) DropdownMenuItem(
             text = {
                 Column {
                     Text("服务器设置")
@@ -251,7 +257,7 @@ private fun ServerActionsMenu(
             enabled = settingsEnabled,
             onClick = onOpenSettings,
         )
-        DropdownMenuItem(
+        if (selected) DropdownMenuItem(
             text = { Text("重新连接") },
             leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
             onClick = onReconnect,
@@ -278,5 +284,3 @@ private fun ServerActionsMenu(
 
 internal fun isServerSettingsEnabled(status: ConnectionStatus): Boolean =
     status is ConnectionStatus.Connected
-
-private val ServerNameMaxWidth = 112.dp

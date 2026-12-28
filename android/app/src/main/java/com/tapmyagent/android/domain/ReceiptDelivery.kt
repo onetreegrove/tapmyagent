@@ -10,15 +10,15 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
-internal suspend fun AppServerConnection.agyRequest(method: String, params: JsonObject): String {
-    require(isAgy) { "请连接 AGY 桌面服务" }
+internal suspend fun AppServerConnection.receiptRequest(method: String, params: JsonObject): String {
+    require(capabilities?.receipts == true) { "引擎不支持消息回执" }
     return request(method, params).jsonObject.requiredString("status")
 }
 
 // One persistent ticket per conversation. A restored ticket may only query its status.
-internal class AgyDelivery(private val store: ReceiptStore) {
+internal class ReceiptDelivery(private val store: ReceiptStore) {
     private val locks = ConversationLocks<String>()
-    private fun key(server: String, thread: String) = "agy:" + deliveryKey(server, thread, emptyList())
+    private fun key(server: String, thread: String) = "receipt:" + deliveryKey(server, thread, emptyList())
     fun pending(server: String, thread: String) = store.read(key(server, thread)) != null
 
     suspend fun submit(
@@ -32,14 +32,14 @@ internal class AgyDelivery(private val store: ReceiptStore) {
         val prior = store.read(key)
         require(!checkOnly || prior != null) { "没有待核对消息" }
         if (prior == null) {
-            require(!revision.isNullOrBlank()) { "请先同步桌面会话" }
+            require(!revision.isNullOrBlank()) { "请先同步会话" }
             require(text.isNotEmpty() && '\u0000' !in text && text.toByteArray().size <= 8192) {
                 "仅支持 8192 字节以内的纯文本"
             }
         }
         val ticket = prior ?: PendingDelivery(UUID.randomUUID().toString(), fingerprint)
         if (prior == null) store.write(key, ticket)
-        suspend fun rpc(send: Boolean) = request(if (send) "agy/continue" else "agy/receipt", buildJsonObject {
+        suspend fun rpc(send: Boolean) = request(if (send) "message/submit" else "message/receipt", buildJsonObject {
             put("threadId", thread)
             put("clientId", ticket.clientId)
             if (send) {
@@ -71,7 +71,7 @@ internal class AgyDelivery(private val store: ReceiptStore) {
                 onDelivered()
                 store.write(key, null)
             }
-            "conflict" -> throw IllegalArgumentException("Mac 会话已变化，未发送。请核对最新记录后再发送")
+            "conflict" -> throw IllegalArgumentException("会话已变化，未发送。请核对最新记录后再发送")
             "cancelled" -> throw IllegalArgumentException("网关未收到原消息，草稿已保留")
             "offline" -> throw IllegalArgumentException("桌面扩展离线，未发送")
             "busy" -> throw IllegalArgumentException("该会话有未确认的消息，请先在 Mac 核对")

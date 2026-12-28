@@ -15,7 +15,7 @@ function setup(){
     const device=reg.claim(reg.issue("operator"));
     const bridge:Bridge={online:()=>true,submit:f.append};
     const service=new Continuation(reg.db,f.desktop,bridge);
-    const send=(p:any)=>service.rpc(device,"agy/continue",p);
+    const send=(p:any)=>service.rpc(device,"message/submit",p);
     const params={threadId:"one",clientId:randomUUID(),revision:f.desktop.head("one")!.revision,text:"你好\n继续"};
     return {...f,service,params,send,device,bridge,reg};
 }
@@ -23,11 +23,11 @@ function setup(){
 test("operator can resume ordinary threads only; viewers and CLI cannot submit",()=>{
     const {desktop,params,service,device,send,calls,summary,steps}=setup();
     const adapter=new DesktopAdapter(desktop);
-    const resume=(w:boolean,id="one")=>adapter.rpc(new Map(),"thread/resume",{threadId:id},w,true) as any;
-    expect(resume(false).agyRevision).toBeUndefined();
-    expect(resume(true).agyRevision).toBe(params.revision);
+    const resume=(w:boolean,id="one")=>adapter.rpc(new Map(),"thread/resume",{threadId:id},w) as any;
+    expect(resume(false).inputRevision).toBeUndefined();
+    expect(resume(true).inputRevision).toBe(params.revision);
     expect(resume(true,"special").thread.canAcceptDirectInput).toBe(false);
-    expect(()=>service.rpc({...device,role:"viewer"},"agy/continue",params)).toThrow();
+    expect(()=>service.rpc({...device,role:"viewer"},"message/submit",params)).toThrow();
     for(const threadId of ["special","two","missing"])expect(send({...params,threadId}).status).toBe("conflict");
     for(const field of ["source='CLI'","not_fully_idle=1","nesting_depth=1","project_id='two'","last_modified_time='new'"]){
         summary.exec("UPDATE conversation_summaries SET "+field+" WHERE conversation_id='one'");
@@ -47,7 +47,7 @@ test("correlation requires exact user step and project; one dispatch per ID acro
     expect(send(params).status).toBe("sending");
     await Bun.sleep(1);
     const again=new Continuation(reg.db,desktop,{online:()=>true,submit:async()=>{throw Error()}});
-    const check=()=>again.rpc(device,"agy/receipt",params).status;
+    const check=()=>again.rpc(device,"message/receipt",params).status;
     summary.exec("UPDATE conversation_summaries SET project_id='two' WHERE conversation_id='one'");
     expect(check()).toBe("submitted");
     summary.exec("UPDATE conversation_summaries SET project_id='one' WHERE conversation_id='one'");
@@ -77,7 +77,7 @@ test("ambiguous receipt blocks one thread, independent project still works",asyn
 test("unknown receipt fences a late request; offline and invalid messages do not dispatch",()=>{
     const {send,service,device,params,bridge,calls}=setup();
     for(const text of ["","  ","\0","中".repeat(3000)])expect(()=>send({...params,text})).toThrow();
-    expect(service.rpc(device,"agy/receipt",params).status).toBe("cancelled");
+    expect(service.rpc(device,"message/receipt",params).status).toBe("cancelled");
     expect(send(params).status).toBe("cancelled");
     bridge.online=()=>false;
     expect(send({...params,clientId:randomUUID()}).status).toBe("offline");

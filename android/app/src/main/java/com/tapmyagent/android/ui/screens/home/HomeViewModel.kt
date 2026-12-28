@@ -15,6 +15,7 @@ import com.tapmyagent.android.domain.DraftTarget
 import com.tapmyagent.android.domain.ModelOption
 import com.tapmyagent.android.domain.RecentProject
 import com.tapmyagent.android.domain.ServerProfile
+import com.tapmyagent.android.domain.GatewayProfile
 import com.tapmyagent.android.domain.ThreadAttentionState
 import com.tapmyagent.android.domain.ThreadSummary
 import com.tapmyagent.android.domain.UserFacingError
@@ -62,6 +63,7 @@ data class ThreadQuery(
 
 data class HomeUiState(
     val servers: List<ServerProfile> = emptyList(),
+    val gateways: List<GatewayProfile> = emptyList(),
     val activeServerId: String? = null,
     val connectionStatuses: Map<String, ConnectionStatus> = emptyMap(),
     val filter: ThreadFilter = ThreadFilter(),
@@ -144,14 +146,15 @@ class HomeViewModel(
     init {
         viewModelScope.launch {
             combine(
-                repository.servers,
+                repository.serverSettings,
                 repository.activeServerId,
                 repository.connectionStatuses,
                 repository.serverNotices,
                 repository.threadAttention,
-            ) { servers, activeServerId, connectionStatuses, notices, attention ->
+            ) { settings, activeServerId, connectionStatuses, notices, attention ->
                 HomeDependencies(
-                    servers,
+                    settings.servers,
+                    settings.gateways,
                     activeServerId,
                     connectionStatuses,
                     notices[activeServerId].orEmpty(),
@@ -161,6 +164,7 @@ class HomeViewModel(
                 mutableState.update {
                     it.copy(
                         servers = value.servers,
+                        gateways = value.gateways,
                         activeServerId = value.activeServerId,
                         connectionStatuses = value.connectionStatuses,
                         serverNotices = value.notices,
@@ -221,6 +225,12 @@ class HomeViewModel(
         }
     }
 
+    fun refreshGateway(id: String) {
+        viewModelScope.launch {
+            runSuspendCatching { repository.refreshGateway(id) }.onFailure(::showError)
+        }
+    }
+
     fun reconnectServer(serverId: String) {
         viewModelScope.launch {
             // ConnectionCoordinator publishes failures to connectionStatuses before rethrowing them.
@@ -231,8 +241,7 @@ class HomeViewModel(
     fun removeServer(serverId: String) {
         viewModelScope.launch {
             runSuspendCatching {
-                repository.removeServer(serverId)
-                draftRepository.deleteServer(serverId)
+                repository.removeGateway(serverId).forEach { draftRepository.deleteServer(it) }
             }
                 .onFailure(::showError)
         }
@@ -503,6 +512,7 @@ class HomeViewModel(
 
     private data class HomeDependencies(
         val servers: List<ServerProfile>,
+        val gateways: List<GatewayProfile>,
         val activeServerId: String?,
         val connectionStatuses: Map<String, ConnectionStatus>,
         val notices: List<ConversationNotice>,

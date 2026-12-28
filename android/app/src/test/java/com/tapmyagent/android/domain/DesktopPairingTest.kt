@@ -5,10 +5,11 @@ import org.junit.Assert.*
 
 class DesktopPairingTest {
     @Test fun onlySecureGatewayRootsAreAllowed() {
-        val port = com.tapmyagent.android.BuildConfig.MAC_PORT
-        assertEquals("wss://mac.local:$port", validateMacEndpoint(" wss://mac.local:$port/ "))
-        listOf("ws://mac:$port", "wss://mac:0", "wss://mac:$port/agy", "wss://mac:$port?debug", "wss://user@mac:$port").forEach {
-            assertTrue(runCatching { validateMacEndpoint(it) }.isFailure)
+        assertEquals("wss://lab.test", validateGatewayRoot("wss://lab.test"))
+        val port = 17443
+        assertEquals("wss://mac.local:$port", validateGatewayRoot(" wss://mac.local:$port/ "))
+        listOf("ws://mac:$port", "wss://mac:0", "wss://mac:$port/engines/example", "wss://mac:$port?debug", "wss://user@mac:$port").forEach {
+            assertTrue(runCatching { validateGatewayRoot(it) }.isFailure)
         }
     }
     @Test fun neverUseAnExistingDeviceCredentialAsAPairingCode() {

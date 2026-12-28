@@ -22,8 +22,8 @@ def main():
         raise SystemExit("检测到现有安装或同名路径，未覆盖")
     pin = source.parent / "android/app/src/preview/res/raw/codex_share.pem"
     public = pin.read_bytes()
-    if b"PRIVATE KEY" in public or public != settings["private"](settings["shared"] / "tls.pem").read_bytes():
-        raise SystemExit("Android 公钥证书与 Mac 共享证书不一致")
+    if b"PRIVATE KEY" in public or public != settings["private"](settings["tls"] / "tls.pem").read_bytes():
+        raise SystemExit("Android 公钥证书与网关证书不一致")
     state.mkdir(mode=0o700, parents=True, exist_ok=True)
     settings["private"](state)
     with tempfile.TemporaryDirectory(dir=state) as tmp:

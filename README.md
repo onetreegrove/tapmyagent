@@ -2,9 +2,11 @@
 
 TapMyAgent 让你从 Android 手机上查看和操作 Mac 上的 AI 编程助手。Codex 复用共享实例，Antigravity（AGY）支持读取桌面项目、查看历史，并在启用桌面扩展后继续空闲的普通项目会话。
 
+**0.1.6-test.10 需要同版网关并重新配对。** 每台服务器只添加一次，侧边栏按授权展示引擎。旧版直连入口和设备配置不迁移。
+
 仓库名为 `tapmyagent`。Android 正式版使用 `com.tapmyagent.android`，预览版使用 `com.tapmyagent.android.preview`。新应用与旧版可同时安装，首次使用需重新配对，旧版的本地草稿和凭据不会自动迁移。
 
-[服务端命令与配置手册](docs/server-guide.md) · [网关部署与验证](server/README.md) · [架构与验收](docs/architecture.md) · [AGY 续聊协议](docs/continuation.md) · [P0 实测](docs/p0-continuation.md)
+[引擎接入协议](docs/engine-protocol.md) · [服务端命令与配置手册](docs/server-guide.md) · [网关部署与验证](server/README.md) · [架构与验收](docs/architecture.md) · [AGY 续聊协议](docs/continuation.md) · [P0 实测](docs/p0-continuation.md)
 
 ## 目录
 
@@ -20,7 +22,7 @@ TapMyAgent 让你从 Android 手机上查看和操作 Mac 上的 AI 编程助手
 
 ## 配置与安装
 
-网关与 Android 使用同一份 [server/config.json](server/config.json)。开发机可创建未纳入版本管理的 `server/config.local.json`，只写需要覆盖的字段。修改主机或端口后，重新构建预览版，并确保 Mac 的 TLS 证书覆盖该主机名或 IP。首次部署参见[安装说明](server/README.md#从源码首次安装)。
+网关与 Android 使用同一份 [server/config.json](server/config.json)。开发机可创建未纳入版本管理的 `server/config.local.json`，只写需要覆盖的字段。Android 可直接填写任意有效 WSS 端口。若更换使用私有证书的主机，更新证书信任配置并重新构建预览版。首次部署参见[安装说明](server/README.md#从源码首次安装)。
 
 安装后，在 Mac 上用 `~/.local/bin/tapmyagent status` 查看状态。用 `~/.local/bin/tapmyagent start` 启动网关，或用 `~/.local/bin/tapmyagent install` 启动并启用登录自启。连接手机时，按[配对说明](docs/server-guide.md#用现有网关配对)选择操作或只读权限。
 

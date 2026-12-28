@@ -276,7 +276,7 @@ internal fun DrawerRecentHeader(
 
 @Composable
 internal fun DrawerSearchHeader(
-    agy: Boolean,
+    limitedRuntime: Boolean,
     searchTerm: String,
     showArchived: Boolean,
     onSearch: (String) -> Unit,
@@ -313,7 +313,7 @@ internal fun DrawerSearchHeader(
                 shape = MaterialTheme.shapes.large,
             )
         }
-        if (!agy) Row(
+        if (!limitedRuntime) Row(
             modifier = Modifier.padding(start = 52.dp, top = 4.dp, bottom = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {

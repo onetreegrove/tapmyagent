@@ -25,12 +25,7 @@ class StableFeatureApiTest {
                         val request = Json.parseToJsonElement(text).jsonObject
                         val result = when (request.requiredString("method")) {
                             "initialize" -> """
-                                {
-                                  "userAgent":"test",
-                                  "codexHome":"/tmp/codex",
-                                  "platformFamily":"unix",
-                                  "platformOs":"linux"
-                                }
+                                {"protocol":"agent-v1","engineId":"test"}
                             """.trimIndent()
 
                             "initialized" -> return true
@@ -73,7 +68,7 @@ class StableFeatureApiTest {
         )
 
         try {
-            connection.connect()
+            connection.connectTestRuntime()
             val catalog = StableFeatureApi(AppServerApi(connection)).catalog(FeatureArea.MCP)
 
             val server = catalog.entries.single { it.kind == FeatureKind.MCP_SERVER }
