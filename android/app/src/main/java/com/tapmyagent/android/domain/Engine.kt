@@ -43,6 +43,7 @@ data class EngineCapabilities(private val features: Set<String> = emptySet()) {
         "thread/turns/list", "thread/items/list", "thread/unsubscribe" -> "thread.list" in features
         "thread/start" -> newThreads
         "project/list" -> nativeProjects
+        "activity/search" -> "activity.search" in features
         "activity/list" -> "activity.groups" in features && "activity.snapshots" in features
         "message/submit" -> submit
         "message/receipt" -> receipts

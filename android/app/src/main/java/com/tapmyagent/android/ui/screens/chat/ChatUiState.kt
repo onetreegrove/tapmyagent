@@ -31,6 +31,7 @@ data class ChatUiState(
     val draft: ChatDraft = ChatDraft(),
     val connectionStatus: ConnectionStatus = ConnectionStatus.Disconnected,
     val isLoading: Boolean = true,
+    val fromCache: Boolean = false,
     val retryingWriter: Boolean = false,
     val isLoadingResources: Boolean = false,
     val isSendingDraft: Boolean = false,
@@ -45,7 +46,7 @@ data class ChatUiState(
 
 internal fun ChatUiState.shouldReopen(visible: Boolean, next: ConnectionStatus): Boolean =
     visible && connectionStatus !is ConnectionStatus.Connected && next is ConnectionStatus.Connected &&
-        conversation == null && !isLoading
+        (conversation == null || fromCache) && !isLoading
 
 internal fun ChatUiState.refreshedDraft(value: ConversationState, explicitOptions: Boolean): ChatDraft =
     if (explicitOptions || isSendingDraft) draft else draft.copy(options = value.defaultTurnOptions(permissions.remembered))

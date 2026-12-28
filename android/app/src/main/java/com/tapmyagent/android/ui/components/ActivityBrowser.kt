@@ -4,12 +4,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Add
+import kotlinx.coroutines.launch
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Search
@@ -33,14 +34,28 @@ import com.tapmyagent.android.ui.screens.home.rows
 private data class ThreadActionSelection(val threadId: String, val title: String, val draftKey: DraftKey?)
 
 @Composable
-internal fun rememberActivityLists(state: HomeUiState): LazyListState = key(state.activeServerId) {
-    val history = rememberLazyListState()
-    val projects = rememberLazyListState()
-    if (!state.filter.isRecent) key(state.filter) {
-        val filteredHistory = rememberLazyListState()
-        val filteredProjects = rememberLazyListState()
-        if (state.byProject) filteredProjects else filteredHistory
-    } else if (state.byProject) projects else history
+internal fun rememberActivityLists(state: HomeUiState): LazyListState {
+    val lists = remember { mutableMapOf<Triple<String?, Boolean, Boolean>, LazyListState>() }
+    val id = Triple(state.activeServerId, state.byProject, state.filter.isRecent)
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember(context) { com.tapmyagent.android.data.local.TaskPreferences(context) }
+    val list = lists.getOrPut(id) {
+        val position = state.activeServerId?.takeIf { state.filter.isRecent }?.let { prefs.listPosition(it, state.byProject) }
+        LazyListState(position?.first ?: 0, position?.second ?: 0)
+    }
+    LaunchedEffect(list) {
+        val server = state.activeServerId ?: return@LaunchedEffect
+        if (!state.filter.isRecent) return@LaunchedEffect
+        snapshotFlow { list.isScrollInProgress }.collect { scrolling ->
+            if (!scrolling && list.layoutInfo.totalItemsCount > 1) {
+                prefs.saveListPosition(server, state.byProject, list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset)
+            }
+        }
+    }
+    LaunchedEffect(state.filter, list) {
+        if (!state.filter.isRecent) list.scrollToItem(0)
+    }
+    return list
 }
 
 @Composable
@@ -48,6 +63,7 @@ private fun ActivitySwitch(byProject: Boolean, change: (Boolean) -> Unit, modifi
     val colors = MaterialTheme.colorScheme
     BoxWithConstraints(modifier) {
         val label = MaterialTheme.typography.labelLarge
+        val compact = maxWidth / 2 < with(LocalDensity.current) { label.fontSize.toDp() * 4 + 16.dp }
         val showIcons = maxWidth / 2 >= with(LocalDensity.current) { label.fontSize.toDp() * 4 + 38.dp }
         Row(Modifier.fillMaxWidth().selectableGroup().background(colors.surfaceContainer, RoundedCornerShape(16.dp)).padding(3.dp)) {
             for (project in listOf(false, true)) {
@@ -65,7 +81,7 @@ private fun ActivitySwitch(byProject: Boolean, change: (Boolean) -> Unit, modifi
                         Icon(if (project) Icons.Rounded.Folder else Icons.Rounded.History, null, Modifier.size(17.dp), tint = tint)
                         Spacer(Modifier.width(5.dp))
                     }
-                    Text(if (project) "按项目" else "聊天记录", style = label, color = tint)
+                    Text(if (project) "按项目" else if (compact) "聊天" else "聊天记录", maxLines = 1, style = label, color = tint)
                 }
             }
         }
@@ -96,9 +112,23 @@ internal fun ActivityBrowser(
         viewModel.showRecent()
     }
     fun open(id: String) {
-        if (searching || !state.filter.isRecent) exitSearch()
         onOpen(id)
     }
+    val prefs = viewModel.tasks
+    var advanced by remember(server.id) { mutableStateOf(false) }
+    var overflow by remember(server.id) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    var pinIds by remember(server.id) { mutableStateOf(prefs.pinned(server.id)) }
+    var extraPins by remember(server.id) { mutableStateOf(emptyList<ThreadSummary>()) }
+    SideEffect { pinIds = prefs.pinned(server.id) }
+    LaunchedEffect(pinIds, feed.snapshotId) {
+        if (pinIds.any { feed.find(it) == null }) {
+            com.tapmyagent.android.util.runSuspendCatching { viewModel.pins(server.id) }.onSuccess { extraPins = it }
+        }
+    }
+    val pins = pinIds.mapNotNull { id -> feed.find(id) ?: extraPins.find { it.id == id } }
+    val searchSession = remember(server.id) { SearchSession() }
+    if (advanced) SearchTools(state, viewModel, searchSession) { advanced = false }
     val expanded = state.expanded
     val rows = remember(feed, state.byProject, expanded, activeId) {
         feed.rows(state.byProject, expanded, activeId)
@@ -117,9 +147,9 @@ internal fun ActivityBrowser(
     LaunchedEffect(server.id, activeId, state.byProject, recent, ready) {
         if (recent && ready && state.byProject !in located) {
             val before = (if (onTasks != null) 1 else 0) + newDrafts.size +
-                (if (newDrafts.isNotEmpty()) 1 else 0) + unlisted.size
+                (if (newDrafts.isNotEmpty()) 1 else 0) + unlisted.size + if (pins.isEmpty()) 0 else pins.size + 1
             val index = before + targetIndex
-            if (listState.layoutInfo.visibleItemsInfo.none { it.index == index }) {
+            if (!listState.canScrollBackward && listState.layoutInfo.visibleItemsInfo.none { it.index == index }) {
                 listState.scrollToItem((index - 1).coerceAtLeast(0))
             }
             located.add(state.byProject)
@@ -139,21 +169,25 @@ internal fun ActivityBrowser(
                     viewModel.enterSearch()
                 }) { Icon(Icons.Rounded.Search, "搜索项目或会话") }
                 if (canCreate && onNew != null) IconButton(onClick = onNew) { Icon(Icons.Rounded.Add, "新建任务") }
+            } else TextButton({ advanced = true }) { Text("高级搜索") }
+            Box {
+                IconButton({ overflow = true }) { Icon(Icons.Rounded.MoreVert, "列表操作") }
+                DropdownMenu(overflow, { overflow = false }) {
+                    Text("共 " + state.groups.sumOf { it.count } + " 条", Modifier.padding(16.dp), style = MaterialTheme.typography.labelMedium)
+                    DropdownMenuItem({ Text("全部展开") }, { viewModel.expandAll(true); overflow = false })
+                    DropdownMenuItem({ Text("全部收起") }, { viewModel.expandAll(false); overflow = false })
+                    DropdownMenuItem({ Text("跨引擎与正文搜索") }, { advanced = true; overflow = false })
+                    DropdownMenuItem({ Text("清除本引擎阅读缓存和搜索记录") }, {
+                        searchSession.clear()
+                        scope.launch { viewModel.cache.clear(server.id) }
+                        overflow = false
+                    })
+                }
             }
         }
+        if (feed.cached) Text("缓存记录 · 等待同步", style = MaterialTheme.typography.labelSmall)
         if (state.connectionStatuses[server.id] is ConnectionStatus.Failed) {
             TextButton(onClick = { viewModel.reconnectServer(server.id) }) { Text("连接已断开，点击重连") }
-        }
-        if (state.groups.isNotEmpty()) {
-            val all = state.groups.size
-            Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "共 " + state.groups.sumOf { it.count } + " 条", modifier = Modifier.weight(1f),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium,
-                )
-                TextButton(onClick = { viewModel.expandAll(true) }, enabled = expanded.size < all) { Text("全部展开") }
-                TextButton(onClick = { viewModel.expandAll(false) }, enabled = expanded.isNotEmpty()) { Text("全部收起") }
-            }
         }
         if (state.isLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
         RefreshableDrawerList(
@@ -162,6 +196,12 @@ internal fun ActivityBrowser(
         ) {
             if (recent) {
                 if (onTasks != null) item("tasks") { TaskCenterEntry(state.recentThreads, state.threadAttention, onTasks) }
+                if (pins.isNotEmpty()) item("pin-group") { DrawerSectionTitle("置顶 · " + pins.size) }
+                items(pins, key = { "pin:" + it.id }) { thread ->
+                    DrawerThreadItem(thread, draftMap[thread.id], state.threadAttention[thread.id]?.attention, activeId == thread.id,
+                        showProject = true, onClick = { open(thread.id) },
+                        onMenu = { actions = ThreadActionSelection(thread.id, thread.title, draftMap[thread.id]?.key) })
+                }
                 if (newDrafts.isNotEmpty()) item("drafts") { DrawerSectionTitle("项目草稿 · " + newDrafts.size) }
                 items(newDrafts, key = { "new:" + it.key.target.id }) { draft ->
                     val project = state.draftProject(draft)
@@ -187,9 +227,10 @@ internal fun ActivityBrowser(
             if (!state.isLoading && rows.isEmpty()) item("empty") {
                 DrawerEmptyMessage(if (state.filter.isRecent) "暂无会话" else "没有匹配的项目或会话")
             }
-            items(rows, key = ActivityRow::key, contentType = { it.javaClass }) { row ->
-                when (row) {
-                    is ActivityRow.Header -> {
+            rows.forEach { row ->
+                if (row is ActivityRow.Header) {
+                    stickyHeader(key = row.key) {
+                        Surface(color = MaterialTheme.colorScheme.surface) {
                         val group = row.group
                         val project = group as? ActivityProject
                         ActivityGroupHeader(
@@ -199,16 +240,23 @@ internal fun ActivityBrowser(
                             onToggle = { viewModel.toggleGroup(group.key) },
                             onNewTask = {
                                 exitSearch()
-                                if (project != null) onNewProject?.invoke(project.path, project.projectId, null)
+                                if (project != null) {
+                                    prefs.rememberProject(server.id, project.preferenceId)
+                                    onNewProject?.invoke(project.path, project.projectId, null)
+                                }
                             },
                         )
+                        }
                     }
+                } else item(key = row.key, contentType = row.javaClass) {
+                    when (row) {
+                    is ActivityRow.Header -> Unit
                     is ActivityRow.Thread -> {
                         val thread = row.thread
                         val draft = draftMap[thread.id]
                         DrawerThreadItem(
                             thread, draft, state.threadAttention[thread.id]?.attention, activeId == thread.id,
-                            showProject = !state.byProject, onClick = { open(thread.id) },
+                            query = state.searchTerm, showProject = !state.byProject, onClick = { open(thread.id) },
                             onMenu = { actions = ThreadActionSelection(thread.id, thread.title, draft?.key) },
                         )
                     }
@@ -221,6 +269,7 @@ internal fun ActivityBrowser(
                             Text(if (row.page.failed) "加载失败，点击重试" else "加载更多 · 剩余 ${row.remaining} 条")
                         }
                     }
+                    }
                 }
             }
         }
@@ -229,6 +278,23 @@ internal fun ActivityBrowser(
         ThreadActionsDialog(
             !caps.runtimeTools, item.threadId, item.title, state.showArchived,
             onDismiss = { actions = null },
+            shortcuts = {
+                val id = item.threadId
+                val pinned = id in pinIds
+                val muted = prefs.muted(server.id, id)
+                Row {
+                    TextButton({
+                        pinIds = if (pinned) pinIds - id else pinIds + id
+                        prefs.pin(server.id, pinIds)
+                        actions = null
+                    }) { Text(if (pinned) "取消置顶" else "置顶") }
+                    TextButton({ prefs.mute(server.id, id, !muted); actions = null }) { Text(if (muted) "恢复提醒" else "静音") }
+                    if (state.threadAttention[id] == null) TextButton({
+                        viewModel.unread(server.id, id)
+                        actions = null
+                    }) { Text("标为未读") }
+                }
+            },
             onRename = { viewModel.renameConversation(item.threadId, it); actions = null },
             onFork = { viewModel.forkConversation(item.threadId); actions = null },
             onArchive = { viewModel.archiveConversation(item.threadId); actions = null },

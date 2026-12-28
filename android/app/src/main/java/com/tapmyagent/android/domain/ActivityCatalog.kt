@@ -17,6 +17,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 
+@kotlinx.serialization.Serializable
 data class ActivityWindow(val zoneId: String, val dayStarts: List<Long>) {
     companion object {
         fun local(zone: ZoneId = ZoneId.systemDefault(), today: LocalDate = LocalDate.now(zone)) =
@@ -39,9 +40,11 @@ internal suspend fun AppServerConnection.activityPage(
     window: ActivityWindow = ActivityWindow.local(),
     draftIds: Set<String> = emptySet(),
     snapshotId: String? = null,
+    knownSnapshot: String? = null,
 ): ActivityPage {
     val reply = request("activity/list", buildJsonObject {
         put("limit", if (groupKey == null) 50 else GROUP_PAGE_SIZE)
+        knownSnapshot?.let { put("knownSnapshot", it) }
         snapshotId?.let { put("snapshotId", it) }
         put("zoneId", window.zoneId)
         putJsonArray("dayStarts") { window.dayStarts.forEach { add(it) } }

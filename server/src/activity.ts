@@ -7,6 +7,7 @@ type Project = {
 };
 type Summary = {
     id: string, cwd: string, name?: string, preview: string, projectId?: string | null,
+    status?: {type:string,activeFlags?:string[]},
     recencyAt?: number, updatedAt: number, projectKey: string, projectName: string
 };
 const time = (row: Summary) => row.recencyAt ?? row.updatedAt;
@@ -97,8 +98,12 @@ export class ActivityIndex {
     }>();
     constructor(private read: Read, private nativeProjects: boolean) {}
 
-    private start(archived:boolean) {
+    private start(archived:boolean, known?:string) {
         const read = index(this.read, this.nativeProjects, archived).then(snapshot => {
+            const old = this.snapshots.get(archived);
+            if (old && known===old.snapshotId &&
+                JSON.stringify(old.threads)===JSON.stringify(snapshot.threads) &&
+                JSON.stringify(old.projects)===JSON.stringify(snapshot.projects)) return old;
             this.snapshots.set(archived, snapshot);
             return snapshot;
         });
@@ -111,20 +116,98 @@ export class ActivityIndex {
         return read;
     }
 
-    private snapshot(archived:boolean, refresh:boolean) {
+    private snapshot(archived:boolean, refresh:boolean, known?:string) {
         const pending = this.loading.get(archived);
         if (pending) {
             // A refresh arriving after a scan started may describe a newer mutation.
             // Combine those invalidations into one subsequent scan, even on failure.
             if (refresh && !pending.next) {
-                const rescan = () => this.start(archived);
+                const rescan = () => this.start(archived,known);
                 pending.next = pending.read.then(rescan, rescan);
             }
             return pending.next ?? pending.read;
         }
         const old = this.snapshots.get(archived);
         if (old && !refresh) return Promise.resolve(old);
-        return this.start(archived);
+        return this.start(archived,known);
+    }
+
+    // One bounded search per socket. Continuation tokens refer to a frozen list of
+    // authorized summaries, never to arbitrary paths or client-supplied turn IDs.
+    private scan?: {
+        token:string, query:string, rows:Summary[], text:boolean, offset:number, skipped:number,
+        cursor?:string, seen:Set<string>, busy:boolean, expires:number
+    };
+
+    async search(p:any) {
+        let scan=this.scan;
+        if(p.cursor!=null) {
+            if(!scan || scan.busy || scan.token!==p.cursor || scan.expires<Date.now()) throw Error("搜索已过期，请重试");
+        } else {
+            const query=typeof p.query==="string" ? p.query.trim().toLowerCase() : "";
+            if(query.length>256 || (p.text && !query) ||
+                (p.ids!=null && (!Array.isArray(p.ids) || p.ids.some((id:unknown)=>typeof id!=="string"))))
+                throw Error("搜索条件无效");
+            const {threads,projects}=await this.snapshot(p.archived===true,false);
+            const ids=p.ids==null ? null : new Set<string>(p.ids);
+            const projectMatches=new Set(projects.filter(x=>[x.name,...x.folders].some(s=>s.toLowerCase().includes(query))).map(x=>x.key));
+            const rows=threads.filter(t=>(!ids || ids.has(t.id)) && (!p.project || p.project===t.projectKey)
+                && (!p.running || t.status?.type==="active")
+                && (p.text || !query || projectMatches.has(t.projectKey) ||
+                    [t.name,t.preview].some(field=>field?.toLowerCase().includes(query))));
+            scan={token:"",query,rows,text:p.text===true,offset:0,skipped:0,seen:new Set(),busy:false,expires:0};
+            this.scan=scan;
+        }
+        scan.busy=true;
+        const data=[];
+        try {
+            // Yield between small batches. Cancelling on Android stops further reads.
+            const until=Date.now()+30000;
+            for(let budget=scan.text?8:40;budget>0 && scan.offset<scan.rows.length;budget--){
+                if (this.scan!==scan || Date.now()>=until) break;
+                const t=scan.rows[scan.offset];
+                const hit={id:t.id,title:t.name || t.preview?.slice(0,120) || "未命名会话",project:t.projectName};
+                if(!scan.text) data.push(hit);
+                else try {
+                    // Match exactly what the conversation renders. Do not request
+                    // full tool outputs, reasoning or hidden work logs for search.
+                    const page=await this.read("thread/turns/list",{
+                        threadId:t.id,itemsView:"summary",sortDirection:"desc",limit:20,cursor:scan.cursor
+                    });
+                    if(!Array.isArray(page?.data)) throw Error();
+                    let found=false;
+                    for(const turn of page.data) {
+                        for(const item of turn.items ?? []) {
+                            const body=item.type==="agentMessage" && item.phase!=="commentary" ? item.text :
+                                item.type==="userMessage" ? item.content?.filter((c:any)=>c.type==="text").map((c:any)=>c.text).join("\n") : null;
+                            if(typeof body!=="string")continue;
+                            const at=body.toLowerCase().indexOf(scan.query);
+                            if(at<0)continue;
+                            data.push({...hit,turnId:turn.id,itemId:item.id,
+                                snippet:body.slice(Math.max(0,at-42),at+scan.query.length+65)});
+                            found=true;
+                            break;
+                        }
+                        if(found)break;
+                    }
+                    if(!found && page.nextCursor!=null) {
+                        const next=page.nextCursor;
+                        if(typeof next!=="string" || !next || scan.seen.has(next))throw Error();
+                        scan.seen.add(next);
+                        scan.cursor=next;
+                        continue;
+                    }
+                } catch { scan.skipped++; }
+                scan.offset++;
+                scan.cursor=undefined;
+                scan.seen.clear();
+            }
+            const more=scan.offset<scan.rows.length;
+            scan.expires=Date.now()+300000;
+            scan.token=crypto.randomUUID();
+            if(!more && this.scan===scan)this.scan=undefined;
+            return {data,checked:scan.offset,total:scan.rows.length,skipped:scan.skipped,nextCursor:more?scan.token:null};
+        } finally {scan.busy=false}
     }
 
     async list(p:any) {
@@ -136,7 +219,7 @@ export class ActivityIndex {
         const archived = p.archived===true;
         const query = searchTerm.trim().toLowerCase();
         const scope = JSON.stringify([archived, groupKey ?? null, query, p.zoneId, p.dayStarts]);
-        const {threads,projects,snapshotId} = await this.snapshot(archived, p.refresh===true);
+        const {threads,projects,snapshotId} = await this.snapshot(archived, p.refresh===true, p.knownSnapshot);
         const reset = {snapshotId, reset:true, data:[], nextCursor:null};
         if (p.snapshotId != null && p.snapshotId !== snapshotId) return reset;
         if (groupKey!=null && !timeKeys.includes(groupKey) && !projects.some(g=>g.key===groupKey))
@@ -216,9 +299,10 @@ export function activityStream(open:(channel:Channel)=>Stream, channel:Channel, 
         write(line) {
             const q=JSON.parse(line);
             if (q.method==="initialized") ready=true;
-            if (q.method!=="activity/list") return upstream.write(line);
+            if (q.method!=="activity/list" && q.method!=="activity/search") return upstream.write(line);
             if (!ready || q.id==null) throw Error("引擎未初始化");
-            activity.list(q.params ?? {}).then(result=>channel.send(JSON.stringify({id:q.id,result})),
+            const reply = q.method==="activity/search" ? activity.search(q.params ?? {}) : activity.list(q.params ?? {});
+            reply.then(result=>channel.send(JSON.stringify({id:q.id,result})),
                 ()=>channel.send(JSON.stringify({id:q.id,error:{code:-32010,message:"无法读取会话目录，请刷新重试"}})));
         },
         close() {

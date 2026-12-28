@@ -90,6 +90,7 @@ internal fun ConversationFloatingHeader(
     actions: ConversationHeaderActions?,
     onRefreshRateLimits: () -> Unit,
     onConsumeRateLimitReset: (String?) -> Unit,
+    onDirectory: (() -> Unit)? = null,
     shadowElevation: Dp = 2.dp,
     modifier: Modifier = Modifier,
 ) {
@@ -100,7 +101,7 @@ internal fun ConversationFloatingHeader(
         if (it.parentThreadId != null) {
             listOfNotNull("子代理", it.agentNickname, it.agentRole).joinToString(" · ")
         } else {
-            projectName(it.cwd)
+            it.serverName.substringAfterLast(" · ") + " · " + projectName(it.cwd)
         }
     } ?: newConversationSubtitle
     BoxWithConstraints(
@@ -144,7 +145,7 @@ internal fun ConversationFloatingHeader(
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .clickable(role = Role.Button, onClick = onToggleNavigation)
+                            .clickable(role = Role.Button, onClickLabel = if (onDirectory != null) "会话目录与搜索" else null, onClick = onDirectory ?: onToggleNavigation)
                             .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {

@@ -106,8 +106,8 @@ internal fun ConversationComposer(
     limitedRuntime: Boolean = false,
     imageLoader: ChatImageLoader,
     onPreviewImage: (ChatImageSource) -> Unit,
-    serverId: String?,
-    conversationId: String?,
+    draftKey: com.tapmyagent.android.domain.DraftKey,
+    project: String,
     shellTarget: ShellCommandTarget?,
     permissionControl: @Composable () -> Unit,
     isRunning: Boolean,
@@ -144,29 +144,13 @@ internal fun ConversationComposer(
     var showQuickPhrases by remember { mutableStateOf(false) }
     var showQuickPhraseManager by remember { mutableStateOf(false) }
     var isAddingImage by remember { mutableStateOf(false) }
-    var composerValue by remember {
-        mutableStateOf(
-            TextFieldValue(
-                text = message,
-                selection = TextRange(message.length),
-            ),
-        )
-    }
+    val editor = com.tapmyagent.android.ui.components.rememberDraftEditor(draftKey, message)
+    val composerValue = editor.value
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusRequester = remember { FocusRequester() }
     val composerScope = rememberCoroutineScope()
-    LaunchedEffect(message) {
-        if (message != composerValue.text) {
-            composerValue = TextFieldValue(
-                text = message,
-                selection = TextRange(message.length),
-            )
-        }
-    }
-    val imagePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia(),
-    ) { uri ->
+    fun attachImage(uri: android.net.Uri?) {
         if (uri != null) {
             composerScope.launch(start = CoroutineStart.UNDISPATCHED) {
                 onPreparingAttachmentChange(true)
@@ -182,6 +166,9 @@ internal fun ConversationComposer(
             }
         }
     }
+    val imagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri -> attachImage(uri) }
     val activeToken = composerValue.selection.takeIf { it.collapsed }?.let {
         activeComposerToken(composerValue.text, it.start)?.takeUnless { token ->
             limitedRuntime && (token.trigger == '$' || token.trigger == '@')
@@ -207,14 +194,14 @@ internal fun ConversationComposer(
             onInputError(IllegalArgumentException(blockReason))
             return
         }
-        composerValue = TextFieldValue("!", selection = TextRange(1))
+        editor.edit(TextFieldValue("!", selection = TextRange(1)))
         onMessageChange("!")
         focusRequester.requestFocus()
         keyboardController?.show()
     }
     fun exitShellMode() {
         val nextMessage = messageAfterExitingShellMode(composerValue.text)
-        composerValue = TextFieldValue(nextMessage, selection = TextRange(nextMessage.length))
+        editor.edit(TextFieldValue(nextMessage, selection = TextRange(nextMessage.length)))
         onMessageChange(nextMessage)
         focusRequester.requestFocus()
         keyboardController?.show()
@@ -229,11 +216,11 @@ internal fun ConversationComposer(
                 isLoading = isLoadingResources,
                 onSelect = { entry ->
                     val nextMessage = removeActiveComposerToken(composerValue.text, activeToken)
-                    composerValue = composerValue.copy(
+                    editor.edit(composerValue.copy(
                         text = nextMessage,
                         selection = TextRange(activeToken.start.coerceAtMost(nextMessage.length)),
                         composition = null,
-                    )
+                    ))
                     onMessageChange(nextMessage)
                     when (entry) {
                         is ComposerPaletteEntry.Resource -> onAddAttachment(entry.input, null)
@@ -278,15 +265,21 @@ internal fun ConversationComposer(
             }
             Spacer(Modifier.height(6.dp))
         }
-        if (!isShellMode) permissionControl()
+        if (!isShellMode) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.foundation.layout.Box(Modifier.weight(1f)) { permissionControl() }
+            androidx.compose.foundation.layout.Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                com.tapmyagent.android.ui.components.DraftTools(draftKey, project, editor,
+                    !isSending && !isAddingImage, onMessageChange, ::attachImage)
+            }
+        }
         val compactEndExtra = (if (isAddingImage) 28.dp else 0.dp) +
             (if (isRunning && hasInput) 40.dp else 0.dp) +
             (if (onQueue != null && isRunning && hasInput && !isShellMode) 40.dp else 0.dp)
         MessageComposer(
             value = composerValue,
             onValueChange = {
-                composerValue = it
-                onMessageChange(it.text)
+                editor.edit(it)
+                if (it.text != message) onMessageChange(it.text)
             },
             placeholder = if (isShellMode) "输入要在服务端执行的命令" else placeholder,
             enabled = !isSending,
@@ -330,7 +323,7 @@ internal fun ConversationComposer(
                         },
                         onInsertTrigger = { trigger ->
                             val nextValue = insertComposerTrigger(composerValue, trigger)
-                            composerValue = nextValue
+                            editor.edit(nextValue)
                             onMessageChange(nextValue.text)
                             focusRequester.requestFocus()
                             keyboardController?.show()

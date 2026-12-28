@@ -43,6 +43,11 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.encodeToString
+import com.tapmyagent.android.data.local.ReadingTranscript
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import java.io.OutputStream
@@ -55,7 +60,10 @@ class ChatViewModel(
     private val serverId: String,
     private val threadId: String,
 ) : ViewModel() {
-    private val draftKey = DraftKey(serverId, DraftTarget.Thread(threadId))
+    internal val tasks get() = repository.tasks
+    internal val attention get() = repository.threadAttention
+    internal fun viewed() = repository.markThreadViewed(serverId, threadId)
+    internal val draftKey = DraftKey(serverId, DraftTarget.Thread(threadId))
     private val withdrawalState = queueWithdrawalCoordinator.state(draftKey)
     private val mutableState = MutableStateFlow(withdrawalState.value.let { withdrawal ->
         ChatUiState(
@@ -109,6 +117,7 @@ class ChatViewModel(
 
     fun resumeConversation(reconnect: Boolean = false) {
         visible = true
+        tasks.rememberThread(serverId, threadId)
         if (conversationJob?.isActive == true) return
         if (mutableState.value.conversation == null) mutableState.update {
             it.copy(isLoading = true, screenError = null)
@@ -132,6 +141,24 @@ class ChatViewModel(
             try {
                 val prefs = repository.permissionStore.observe(serverId, threadId).first()
                 mutableState.update { it.copy(permissions = prefs) }
+                if (capabilities?.receipts == true) mutableState.update { it.copy(receiptPending = repository.receiptPending(serverId, threadId)) }
+                if (state.value.conversation == null && restoredResult.isSuccess) {
+                    val cached = withContext(Dispatchers.IO) {
+                        repository.cache.read(serverId, "chat:$threadId")?.let {
+                            runCatching { Json.decodeFromString<ReadingTranscript>(it) }.getOrNull()
+                        }
+                    }
+                    if (cached != null && cached.turns.isNotEmpty()) {
+                        val snapshot = cached.restore(serverId, repository.servers.value.find { it.id == serverId }?.name.orEmpty(), threadId)
+                        val saved = restoredResult.getOrNull() as? ConversationDraft.Thread
+                        if (!draftInitialized) {
+                            explicitOptions = saved != null && !saved.useConversationDefaults
+                            draftInitialized = true
+                        }
+                        mutableState.update { it.copy(conversation = snapshot, isLoading = false, fromCache = true,
+                            draft = saved?.toChatDraft(snapshot, prefs.remembered) ?: it.draft) }
+                    }
+                }
                 if (reconnect) repository.connect(serverId)
                 val conversation = repository.openConversation(serverId, threadId)
                 if (capabilities?.receipts == true) mutableState.update { it.copy(receiptPending = repository.receiptPending(serverId, threadId)) }
@@ -148,7 +175,7 @@ class ChatViewModel(
                     }
                     mutableState.update {
                         it.copy(
-                            conversation = value,
+                            conversation = value, fromCache = false,
                             goal = if (value.goalLoaded) value.goal else it.goal,
                             draft = initialDraft ?: it.refreshedDraft(value, explicitOptions),
                             isLoading = false,
@@ -156,6 +183,12 @@ class ChatViewModel(
                                 ?.toUserFacingError("无法恢复草稿")
                                 ?: it.screenError,
                         )
+                    }
+                    if (!value.needsSync && value.history.turns.isNotEmpty()) {
+                        delay(450)
+                        withContext(Dispatchers.IO) {
+                            repository.cache.write(serverId, "chat:$threadId", Json.encodeToString(ReadingTranscript.capture(value)))
+                        }
                     }
                 }
             } catch (error: CancellationException) {
@@ -332,7 +365,7 @@ class ChatViewModel(
     fun submitWithReceipt(confirmedRevision: String?) {
         val current = mutableState.value
         val conversation = current.conversation ?: return
-        if (capabilities?.receipts != true || current.isSendingDraft || current.connectionStatus !is ConnectionStatus.Connected) return
+        if (current.fromCache || capabilities?.receipts != true || current.isSendingDraft || current.connectionStatus !is ConnectionStatus.Connected) return
         if (!current.receiptPending && current.draft.inputRevision != conversation.inputRevision) {
             if (confirmedRevision == null || confirmedRevision != conversation.inputRevision) {
                 showError(IllegalArgumentException("会话再次更新，请核对最新回复"))

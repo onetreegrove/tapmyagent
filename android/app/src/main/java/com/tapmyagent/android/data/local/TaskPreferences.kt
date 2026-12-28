@@ -7,6 +7,29 @@ import com.tapmyagent.android.domain.ThreadAttention
 internal class TaskPreferences(context: Context) {
     private val data = context.applicationContext.getSharedPreferences("task_center", Context.MODE_PRIVATE)
 
+    fun listPosition(server: String, projects: Boolean): Pair<Int, Int> {
+        val key = "$server:list:$projects"
+        return data.getInt(key, 0) to data.getInt("$key:offset", 0)
+    }
+
+    fun saveListPosition(server: String, projects: Boolean, index: Int, offset: Int) {
+        val key = "$server:list:$projects"
+        data.edit().putInt(key, index).putInt("$key:offset", offset).apply()
+    }
+
+    fun lastThread(server: String) = data.getString("$server:last", null)
+    fun rememberThread(server: String, id: String?) = data.edit().putString("$server:last", id).apply()
+    fun lastProject(server: String) = data.getString("$server:project", null)
+    fun rememberProject(server: String, id: String) = data.edit().putString("$server:project", id).apply()
+    fun favorites(server: String) = data.getStringSet("$server:favorites", null).orEmpty().toSet()
+    fun favorites(server: String, ids: Set<String>) = data.edit().putStringSet("$server:favorites", ids).apply()
+    fun cursor(server: String, key: String, fallback: Int) = data.getInt("$server:cursor:" + opaque(key), fallback)
+    fun saveCursor(server: String, key: String, pos: Int) = data.edit().putInt("$server:cursor:" + opaque(key), pos).apply()
+    fun anchor(server: String, thread: String) = data.getString("$server:anchor:$thread", null)
+    fun anchor(server: String, thread: String, key: String?) = data.edit().putString("$server:anchor:$thread", key).apply()
+    fun lastRead(server: String, thread: String) = data.getString("$server:read:$thread", null)
+    fun lastRead(server: String, thread: String, turn: String) = data.edit().putString("$server:read:$thread", turn).apply()
+
     fun activityByProject(server: String) = data.getBoolean("$server:activity-projects", false)
 
     fun setActivityByProject(server: String, enabled: Boolean) {
@@ -83,6 +106,9 @@ internal class TaskPreferences(context: Context) {
 
     fun forget(server: String, thread: String) {
         data.edit().remove("$server:approvals:$thread").apply()
+        if (lastThread(server) == thread) rememberThread(server, null)
+        anchor(server, thread, null)
+        data.edit().remove("$server:read:$thread").apply()
         watch(server, thread, null)
         record(server, thread, null)
         mute(server, thread, false)

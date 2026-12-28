@@ -118,7 +118,7 @@ import com.tapmyagent.android.ui.components.UserFacingErrorDialog
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun TurnActivityCard(onOpenDetails: () -> Unit) {
+internal fun TurnActivityCard(label: String, onOpenDetails: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -128,9 +128,9 @@ internal fun TurnActivityCard(onOpenDetails: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = "查看处理过程",
+            text = label,
             modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.bodyLarge,
+            style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Icon(

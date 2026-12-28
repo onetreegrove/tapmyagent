@@ -9,6 +9,10 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,7 +42,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -81,6 +84,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.tapmyagent.android.domain.recentAsyncQuestion
+import com.tapmyagent.android.domain.publicText
 import com.tapmyagent.android.domain.PermissionLabel
 import com.tapmyagent.android.domain.permissionLabel
 import com.tapmyagent.android.ui.components.PermissionControl
@@ -104,7 +108,7 @@ import kotlin.math.max
 private const val CHAT_LIST_END_KEY = "chat-list-end"
 private const val CHAT_HISTORY_PAGING_KEY = "chat-history-paging"
 private const val HISTORY_LOAD_THRESHOLD_ITEMS = 2
-private val ChatPageOverlap = 64.dp
+private val ChatMaxAnimatedStep = 64.dp
 private val ChatHazeFadeHeight = 32.dp
 private val ChatHazeBlurRadius = 22.dp
 private val ChatHeaderContentSpacing = 48.dp
@@ -114,6 +118,7 @@ private val ChatComposerMaxWidth = 760.dp
 @Composable
 fun ChatScreen(
     viewModel: ChatViewModel,
+    targetTurn: String? = null, targetItem: String? = null, contentVisible: Boolean = true,
     noticeState: NoticeHostState,
     quickPhraseViewModel: QuickPhraseViewModel,
     initialAnnouncement: String?,
@@ -287,23 +292,43 @@ fun ChatScreen(
             endY = with(density) { ChatHazeFadeHeight.toPx() },
         )
     }
-    val pageOverlapPx = with(density) { ChatPageOverlap.roundToPx() }
-    val liveEdgeHeightPx = with(density) { 1.dp.roundToPx() }
+    val maxAnimatedStepPx = with(density) { ChatMaxAnimatedStep.roundToPx() }
     val history = conversation?.history
     val historyPaging = history?.takeIf {
         it.olderTurnsCursor != null || it.isLoadingOlderTurns || it.olderTurnsError != null
     }
+    val initialPosition = remember(viewModel, conversationRows.isNotEmpty(), targetTurn, targetItem) {
+        val anchor = conversation?.let { viewModel.tasks.anchor(it.serverId, it.threadId) }
+        val index = findMessage(conversationRows, targetTurn, targetItem, anchor)
+        if (index < 0) null else (index + if (historyPaging != null) 1 else 0) to
+            (if (targetTurn != null) 0 else anchor?.substringBefore(':')?.toIntOrNull() ?: 0)
+    }
     val pagingController = rememberChatPagingController(
+        initialPosition = initialPosition,
         serverId = conversation?.serverId,
         conversationId = conversation?.threadId,
         isRunning = conversation?.isRunning == true,
         rowCount = conversationRows.size,
         hasHistoryPaging = historyPaging != null,
-        pageOverlapPx = pageOverlapPx,
-        liveEdgeHeightPx = liveEdgeHeightPx,
+        maxAnimatedStepPx = maxAnimatedStepPx,
     )
+    val reading = remember(viewModel, targetTurn, targetItem) { ReadingTools() }
+    val canQuote = conversation != null && !state.isSendingDraft && !state.receiptPending &&
+        (capabilities.submit || capabilities.runtimeTools) && (state.fromCache || !conversation.isViewOnly)
+    val quote: (String) -> Unit = { text ->
+        val prefix = state.draft.message.let { if (it.isBlank()) "" else it + "\n" }
+        viewModel.updateDraftMessage(prefix + text.lines().joinToString("\n") { "> " + it } + "\n\n")
+        reading.quote = null
+    }
+    val turns = remember(history?.turns) { history?.turns.orEmpty().associateBy { it.id } }
+    if (conversation != null) ReadingEffects(reading, viewModel, conversation, conversationRows,
+        pagingController, historyPaging != null, !state.fromCache, contentVisible && dialog == null &&
+            activityDetailsTurnId == null && activeRequest == null && imagePreviewSource == null, targetTurn, targetItem)
     val showMessages = pagingController.openingPage == null
-    val listEndHeight = with(density) { (liveEdgeHeightPx + pagingController.pageRunwayHeightPx).toDp() }
+    LaunchedEffect(reading.menu, reading.directory) {
+        if (reading.menu != null || reading.directory) pagingController.stopFollowing()
+    }
+    val listEndHeight = 1.dp
     LaunchedEffect(
         conversation?.threadId,
         history?.olderTurnsCursor,
@@ -334,13 +359,14 @@ fun ChatScreen(
                 rateLimitsState = rateLimitsState,
                 connectionStatus = state.connectionStatus,
                 onReconnect = {
-                    if (conversation == null) viewModel.resumeConversation(reconnect = true) else onReconnect()
+                    if (conversation == null || state.fromCache) viewModel.resumeConversation(reconnect = true) else onReconnect()
                 },
                 navigationAttention = navigationAttention,
                 navigationOpen = navigationOpen,
                 onToggleNavigation = onToggleNavigation,
                 onOpenAttention = { onOpenConversation(it, null) },
-                actions = ConversationHeaderActions(
+                onDirectory = conversation?.let { { reading.directory = true } },
+                actions = if (state.fromCache) null else ConversationHeaderActions(
                     onNewTask = { conversation?.let { onNewTask(it.cwd) } },
                     onRename = { dialog = ChatDialog.Rename },
                     onFork = { dialog = ChatDialog.Fork },
@@ -396,7 +422,19 @@ fun ChatScreen(
                             }
                         }
                         itemsIndexed(conversationRows, key = { _, row -> row.key }) { index, row ->
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Column(Modifier.background(if (reading.selected == row.key) MaterialTheme.colorScheme.secondaryContainer
+                                else Color.Transparent).pointerInput(pagingController.listState, row.key) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    if (awaitLongPressOrCancellation(down.id) != null) {
+                                        pagingController.stopFollowing()
+                                        reading.quote = (row as? ConversationRow.Item)?.item?.publicText()
+                                    }
+                                }
+                            }, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                if (reading.unread == row.turnId && conversationRows.getOrNull(index - 1)?.turnId != row.turnId)
+                                    Text("—— 以下是未读消息 ——", style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary)
                                 when (row) {
                                     is ConversationRow.Item -> ConversationItemView(
                                         item = row.item,
@@ -413,19 +451,20 @@ fun ChatScreen(
                                             state.connectionStatus is ConnectionStatus.Connected,
                                         onAsyncReply = viewModel::replyToAsyncQuestion,
                                     )
-                                    is ConversationRow.TurnActivity -> TurnActivityCard(
-                                        onOpenDetails = {
-                                            activityDetailsTurnId = row.turnId
-                                        },
-                                    )
-                                }
-                                val turn = forkTurnsById[row.turnId]
-                                if (capabilities.newThreads && turn != null && conversationRows.getOrNull(index + 1)?.turnId != row.turnId) {
-                                    ForkFromTurnAction(
-                                        turn = turn,
-                                        forkRequest = state.forkRequest,
-                                        onFork = viewModel::fork,
-                                    )
+                                    is ConversationRow.TurnActivity -> {
+                                        val turn = turns[row.turnId]
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Box(Modifier.weight(1f)) {
+                                                if (!state.fromCache) TurnActivityCard(activityLabel(turn)) {
+                                                    activityDetailsTurnId = row.turnId
+                                                } else Text("缓存记录", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                            if (turn != null) TurnMenu(reading, turn, onQuote = quote.takeIf { canQuote },
+                                                onFork = if (!state.fromCache && capabilities.newThreads &&
+                                                forkTurnsById.containsKey(row.turnId) && state.forkRequest == null)
+                                                ({ viewModel.fork(row.turnId) }) else null)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -479,7 +518,7 @@ fun ChatScreen(
                             .fillMaxWidth()
                             .onSizeChanged { bottomControlsHeightPx = it.height },
                     ) {
-                        if (conversation.needsSync && state.connectionStatus is ConnectionStatus.Connected) {
+                        if (!state.fromCache && conversation.needsSync && state.connectionStatus is ConnectionStatus.Connected) {
                             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text(if (conversation.errorMessage != null) "会话未同步" else "正在同步会话…",
                                     Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
@@ -511,7 +550,22 @@ fun ChatScreen(
                                 }
                             }
                         }
-                        if (conversation.lockedSnapshotAt != null) {
+                        if (state.fromCache) {
+                            Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("离线缓存 · 仅显示近期文字", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                TextButton({ viewModel.resumeConversation(reconnect = true) }) { Text("重新同步") }
+                            }
+                            if (state.receiptPending) {
+                                Text("上次发送待核对，恢复连接后可查询", Modifier.padding(horizontal = 16.dp),
+                                    style = MaterialTheme.typography.bodySmall)
+                            } else if (capabilities.submit || capabilities.runtimeTools) {
+                                val editor = com.tapmyagent.android.ui.components.rememberDraftEditor(viewModel.draftKey, state.draft.message)
+                                androidx.compose.material3.OutlinedTextField(
+                                    editor.value, { editor.edit(it); viewModel.updateDraftMessage(it.text) },
+                                    Modifier.fillMaxWidth().padding(horizontal = 16.dp), maxLines = 4,
+                                    placeholder = { Text("编辑草稿，同步后可发送") })
+                            }
+                        } else if (conversation.lockedSnapshotAt != null) {
                             LockedConversationPanel(
                                 refreshedAt = conversation.lockedSnapshotAt,
                                 retrying = state.retryingWriter,
@@ -520,6 +574,7 @@ fun ChatScreen(
                             )
                         } else if (capabilities.receipts && (capabilities.submit && conversation.inputRevision != null || state.receiptPending || state.isSendingDraft)) {
                             com.tapmyagent.android.ui.projects.DesktopComposer(
+                                key = viewModel.draftKey, project = conversation.cwd,
                                 message = state.draft.message,
                                 revision = conversation.inputRevision,
                                 draftRevision = state.draft.inputRevision,
@@ -565,8 +620,7 @@ fun ChatScreen(
                                 limitedRuntime = limitedRuntime,
                                 imageLoader = imageLoader,
                                 onPreviewImage = previewImage,
-                                serverId = conversation.serverId,
-                                conversationId = conversation.threadId,
+                                draftKey = viewModel.draftKey, project = conversation.cwd,
                                 shellTarget = if (limitedRuntime) null else ShellCommandTarget(conversation.serverName, conversation.cwd),
                                 permissionControl = {
                                     PermissionControl(
@@ -640,6 +694,9 @@ fun ChatScreen(
                 }
             }
 
+            if (reading.locating) androidx.compose.material3.FilledTonalButton(
+                { reading.cancelLocate = true }, Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
+            ) { Text("正在定位历史消息 · 取消") }
             androidx.compose.animation.AnimatedVisibility(
                 visible = conversation != null && pagingController.showReturnToOutput,
                 modifier = Modifier
@@ -650,14 +707,29 @@ fun ChatScreen(
                 exit = fadeOut(tween(100)) +
                     scaleOut(tween(100), targetScale = 0.9f),
             ) {
-                SmallFloatingActionButton(
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                if (canQuote && reading.quote != null) androidx.compose.material3.FilledTonalButton(
+                    { reading.quote?.let(quote) }) { Text("引用此消息") }
+                else reading.previous?.let { previous ->
+                    androidx.compose.material3.FilledTonalButton({
+                        val index = conversationRows.indexOfFirst { it.key == previous.first }
+                        if (index >= 0) scrollScope.launch {
+                            pagingController.listState.scrollToItem(index + if (historyPaging != null) 1 else 0, previous.second)
+                        }
+                        reading.previous = null
+                        reading.selected = null
+                    }) { Text("返回原处") }
+                }
+                if (reading.newOutput) androidx.compose.material3.FilledTonalButton({ reading.quote = null; reading.previous = null; reading.selected = null; pagingController.returnToOutput() }) { Text("有新回复 ↓") }
+                else SmallFloatingActionButton(
                     modifier = Modifier.size(46.dp),
                     shape = CircleShape,
-                    onClick = pagingController::returnToOutput,
+                    onClick = { reading.quote = null; reading.previous = null; reading.selected = null; pagingController.returnToOutput() },
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     contentColor = MaterialTheme.colorScheme.onSurface,
                 ) {
                     Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "回到当前输出")
+                }
                 }
             }
         }
@@ -920,34 +992,6 @@ internal fun chatBottomContentPadding(
     bottomControlsHeight: Dp,
     bottomSystemPadding: Dp,
 ): Dp = maxOf(bottomControlsHeight, ChatComposerOverlayMinHeight) + bottomSystemPadding
-
-@Composable
-private fun ForkFromTurnAction(
-    turn: ForkTurn,
-    forkRequest: ForkRequest?,
-    onFork: (String) -> Unit,
-) {
-    val isCreating = forkRequest?.lastTurnId == turn.turnId
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-        TextButton(
-            onClick = { onFork(turn.turnId) },
-            enabled = forkRequest == null,
-            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
-        ) {
-            if (isCreating) {
-                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-            } else {
-                Icon(
-                    Icons.AutoMirrored.Rounded.CallSplit,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-            Spacer(Modifier.width(4.dp))
-            Text(if (isCreating) "正在创建…" else "从这里继续", style = MaterialTheme.typography.labelMedium)
-        }
-    }
-}
 
 @Composable
 private fun ConversationAccessoryPanels(

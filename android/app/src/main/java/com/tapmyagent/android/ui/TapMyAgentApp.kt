@@ -100,6 +100,8 @@ private data class ChatRoute(
     val threadId: String,
     val announcement: String? = null,
     val focusRequest: Boolean = false,
+    val turn: String? = null,
+    val item: String? = null,
 )
 
 @Serializable
@@ -190,6 +192,7 @@ fun TapMyAgentApp(
         projectId: String? = null,
         draftId: String? = null,
     ) {
+        serverId?.let { repository.tasks.rememberThread(it, null) }
         navController.navigate(
             NewTaskRoute(
                 serverId = serverId,
@@ -202,8 +205,8 @@ fun TapMyAgentApp(
         }
     }
 
-    fun openConversation(serverId: String, threadId: String, announcement: String? = null, focusRequest: Boolean = false) {
-        navController.navigate(ChatRoute(serverId, threadId, announcement, focusRequest)) {
+    fun openConversation(serverId: String, threadId: String, announcement: String? = null, focusRequest: Boolean = false, turn: String? = null, item: String? = null) {
+        navController.navigate(ChatRoute(serverId, threadId, announcement, focusRequest, turn, item)) {
             popUpTo<NewTaskRoute> { inclusive = false }
             launchSingleTop = true
         }
@@ -216,10 +219,25 @@ fun TapMyAgentApp(
         }
     }
 
+    val initialRouteChecked = androidx.compose.runtime.saveable.rememberSaveable {
+        androidx.compose.runtime.mutableStateOf(false)
+    }
+    LaunchedEffect(currentBackStackEntry, homeState.activeServerId) {
+        val entry = currentBackStackEntry ?: return@LaunchedEffect
+        val active = homeState.activeServerId ?: return@LaunchedEffect
+        if (initialRouteChecked.value) return@LaunchedEffect
+        initialRouteChecked.value = true
+        if (entry.destination.hasRoute<NewTaskRoute>() && entry.arguments?.getString("serverId") == null) {
+            repository.tasks.lastThread(active)?.let { openConversation(active, it) }
+        }
+    }
     LaunchedEffect(homeViewModel) {
         homeViewModel.events.collect { event ->
             when (event) {
-                is HomeEvent.OpenConversation -> openConversation(event.serverId, event.threadId)
+                is HomeEvent.OpenConversation -> {
+                    modalDrawerState.close()
+                    openConversation(event.serverId, event.threadId, turn = event.turn, item = event.item)
+                }
                 is HomeEvent.ConversationRemoved -> {
                     val arguments = navController.currentBackStackEntry?.arguments
                     val currentServerId = arguments?.getString("serverId")
@@ -233,6 +251,7 @@ fun TapMyAgentApp(
     }
     LaunchedEffect(notificationTargets) {
         notificationTargets.collect { target ->
+            initialRouteChecked.value = true
             homeViewModel.selectServer(target.serverId)
             openConversation(target.serverId, target.threadId, focusRequest = target.focusRequest)
         }
@@ -308,6 +327,7 @@ fun TapMyAgentApp(
                     openConversation(host, thread, focusRequest = pending)
                 },
                 state = homeState,
+                drawerVisible = drawerVisible,
                 viewModel = homeViewModel,
                 unavailable = unavailable,
                 activeTarget = activeDrawerTarget,
@@ -327,8 +347,11 @@ fun TapMyAgentApp(
                 },
                 onSelectServer = { serverId ->
                     dismissModalDrawer()
-                    homeViewModel.selectServer(serverId)
-                    openNewTask()
+                    if (serverId != homeState.activeServerId) {
+                        homeViewModel.selectServer(serverId)
+                        repository.tasks.lastThread(serverId)?.let { openConversation(serverId, it) }
+                            ?: openNewTask(serverId)
+                    }
                 },
                 onEditServer = { serverId ->
                     dismissModalDrawer()
@@ -464,6 +487,8 @@ fun TapMyAgentApp(
                         LocalEngine provides (engine?.capabilities ?: com.tapmyagent.android.domain.EngineCapabilities()),
                     ) {
                         ChatScreen(
+                            targetTurn = route.turn, targetItem = route.item,
+                            contentVisible = isWideLayout || !drawerVisible,
                             viewModel = viewModel,
                             noticeState = noticeState,
                             quickPhraseViewModel = quickPhraseViewModel,

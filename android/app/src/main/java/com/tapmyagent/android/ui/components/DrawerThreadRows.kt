@@ -6,6 +6,8 @@
 package com.tapmyagent.android.ui.components
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -175,13 +177,15 @@ internal fun DrawerThreadItem(
     attention: ThreadAttention?,
     selected: Boolean,
     showProject: Boolean,
+    query: String = "",
     onClick: () -> Unit,
     onMenu: () -> Unit,
 ) {
     val effectiveAttention = effectiveThreadAttention(thread, attention)
     DrawerConversationItem(
-        title = thread.title,
+        title = thread.title, query = query,
         subtitle = buildString {
+            if (!draft?.preview.isNullOrBlank()) append("草稿 · " + draft.preview + "  ")
             if (showProject) {
                 append(thread.projectName ?: projectName(thread.cwd))
                 append(" · ")
@@ -318,6 +322,7 @@ internal fun ThreadActionsDialog(
     onArchive: () -> Unit,
     onDelete: () -> Unit,
     onDiscardDraft: (() -> Unit)? = null,
+    shortcuts: @Composable () -> Unit = {},
 ) {
     var name by rememberSaveable(threadId) { mutableStateOf(title) }
     var confirmDelete by rememberSaveable(threadId) { mutableStateOf(false) }
@@ -356,7 +361,8 @@ internal fun ThreadActionsDialog(
             onDismissRequest = onDismiss,
             title = { Text("会话操作") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    shortcuts()
                     if (limitedRuntime) Text(title) else OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },

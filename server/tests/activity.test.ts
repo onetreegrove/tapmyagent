@@ -165,3 +165,30 @@ test("project search derives count, time and order from matching threads",async(
         .toEqual([["/b",1,50],["/a",1,10]]);
     expect((await idx.list({})).projects![0].lastActiveAt).toBe(100);
 });
+
+test("search scans only public messages, resumes once and respects project and draft scope",async()=>{
+    const index=new ActivityIndex(async(method,p:any)=>{
+        if(method==="thread/list") return {data:[thread(1,"/app"),thread(2,"/other"),thread(3,"/app")]};
+        expect(p.threadId).toBe("1");
+        const n=Number(p.cursor??0);
+        return {data:[{id:"t"+n,items:[{type:"reasoning",text:"needle"},
+            {type:"userMessage",id:"u",content:[{type:"text",text:n===8?"my Needle":"hi"}]}]}],
+            nextCursor:String(n+1)};
+    },false);
+    const first=await index.search({text:true,query:"needle",ids:["1","2"],project:"d:/app"});
+    expect(first).toMatchObject({data:[],checked:0,total:1});
+    const last=await index.search({cursor:first.nextCursor});
+    expect(last).toMatchObject({checked:1,total:1,skipped:0,nextCursor:null,data:[{itemId:"u",turnId:"t8",snippet:"my Needle"}]});
+    await expect(index.search({cursor:first.nextCursor})).rejects.toThrow();
+});
+
+test("refresh reuses page cursors only for an unchanged snapshot",async()=>{
+    const rows=[thread(1,"/app"),thread(2,"/app")];
+    const idx=source(rows);
+    const first=await idx.list({limit:1});
+    const refresh={refresh:true,knownSnapshot:first.snapshotId};
+    expect((await idx.list(refresh)).snapshotId).toBe(first.snapshotId);
+    expect((await idx.list({cursor:first.nextCursor})).data[0].id).toBe("1");
+    rows.push(thread(3,"/app"));
+    expect((await idx.list(refresh)).snapshotId).not.toBe(first.snapshotId);
+});

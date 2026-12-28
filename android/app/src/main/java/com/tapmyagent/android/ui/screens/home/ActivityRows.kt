@@ -34,6 +34,8 @@ internal fun ThreadFeed.refreshed(catalog: ActivityPage, calendar: ActivityWindo
         focus = catalog.focus, missingDraftIds = catalog.missingDraftIds, window = calendar,
         snapshotId = catalog.snapshotId,
         pages = retained.mapValues { (key, page) ->
+            if (snapshotId != null && snapshotId == catalog.snapshotId)
+                return@mapValues page.copy(loading = false)
             val confirmed = catalog.data.filter { it.projectKey == key || it.timeKey == key }
             GroupFeed(confirmed.take(page.threads.size), stale = true, targetSize = page.targetSize)
         },

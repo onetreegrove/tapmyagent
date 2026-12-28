@@ -29,6 +29,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -65,6 +66,7 @@ internal class RoomDraftRepository(
         replay = 1,
     )
 
+    override val saving = pending.map { it.keys }.distinctUntilChanged()
     override val failures: Flow<DraftFailure> = mutableFailures
     override val summaries: Flow<List<DraftSummary>> = combine(databaseDrafts, pending) { entities, changes ->
         val merged = entities.associate { it.key to it.toSummary() }.toMutableMap()

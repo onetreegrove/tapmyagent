@@ -41,6 +41,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.encodeToString
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
@@ -62,6 +66,7 @@ enum class ThreadFeedLoadState {
     REFRESHING,
 }
 
+@kotlinx.serialization.Serializable
 data class ThreadFeed(
     val threads: List<ThreadSummary> = emptyList(),
     val loadState: ThreadFeedLoadState = ThreadFeedLoadState.IDLE,
@@ -70,6 +75,7 @@ data class ThreadFeed(
     val pages: Map<String, GroupFeed> = emptyMap(),
     val window: ActivityWindow = ActivityWindow.local(),
     val missingDraftIds: Set<String> = emptySet(),
+    val cached: Boolean = false,
     val focus: ThreadSummary? = null,
     val snapshotId: String? = null,
 ) {
@@ -83,6 +89,7 @@ data class ThreadFeed(
     }
 }
 
+@kotlinx.serialization.Serializable
 data class GroupFeed(
     val threads: List<ThreadSummary> = emptyList(),
     val nextCursor: String? = null,
@@ -118,6 +125,7 @@ data class HomeUiState(
     val models: List<ModelOption> = emptyList(),
     val serverNotices: List<ConversationNotice> = emptyList(),
     val threadAttention: Map<String, ThreadAttentionState> = emptyMap(),
+    val allAttention: Map<String, Map<String, ThreadAttentionState>> = emptyMap(),
     val drafts: List<DraftSummary> = emptyList(),
     val errorMessage: UserFacingError? = null,
 ) {
@@ -179,7 +187,7 @@ data class HomeUiState(
 }
 
 sealed interface HomeEvent {
-    data class OpenConversation(val serverId: String, val threadId: String) : HomeEvent
+    data class OpenConversation(val serverId: String, val threadId: String, val turn: String? = null, val item: String? = null) : HomeEvent
     data class ConversationRemoved(val serverId: String, val threadId: String) : HomeEvent
 }
 
@@ -187,6 +195,22 @@ class HomeViewModel(
     private val repository: AgentRepository,
     private val draftRepository: DraftRepository,
 ) : ViewModel() {
+    internal val tasks get() = repository.tasks
+    internal val cache get() = repository.cache
+    internal suspend fun searchBatch(server: String, params: kotlinx.serialization.json.JsonObject) = repository.search(server, params)
+    internal fun openHit(server: String, thread: String, turn: String?, item: String?) {
+        if (server != state.value.activeServerId) selectServer(server)
+        mutableEvents.trySend(HomeEvent.OpenConversation(server, thread, turn, item))
+    }
+    internal fun rememberPath(server: String, path: String) {
+        tasks.rememberProject(server, "custom")
+        viewModelScope.launch { cache.write(server, "path", path) }
+    }
+
+    internal fun unread(server: String, thread: String) = repository.markUnread(server, thread)
+    internal suspend fun pins(server: String) = repository.taskThreads(server).filter { it.id in tasks.pinned(server) }
+    private val diskJson = Json { encodeDefaults = true }
+    private val feeds = mutableMapOf<String, ThreadFeed>()
     private val mutableState = MutableStateFlow(HomeUiState())
     private val mutableEvents = Channel<HomeEvent>(Channel.BUFFERED)
     private var refreshJob: Job? = null
@@ -200,6 +224,13 @@ class HomeViewModel(
     val events = mutableEvents.receiveAsFlow()
 
     init {
+        viewModelScope.launch {
+            state.map { it.activeServerId to it.recentFeed }.distinctUntilChanged().collectLatest { (server, feed) ->
+                if (server == null || feed.snapshotId == null || feed.cached || feed.loadState != ThreadFeedLoadState.IDLE) return@collectLatest
+                delay(400)
+                withContext(Dispatchers.IO) { cache.write(server, "list", diskJson.encodeToString(feed)) }
+            }
+        }
         viewModelScope.launch {
             combine(
                 repository.serverSettings,
@@ -224,6 +255,7 @@ class HomeViewModel(
                         connectionStatuses = value.connectionStatuses,
                         serverNotices = value.notices,
                         threadAttention = value.threadAttention,
+                        allAttention = repository.threadAttention.value,
                     )
                 }
             }
@@ -239,7 +271,18 @@ class HomeViewModel(
             }
         }
         viewModelScope.launch {
-            repository.activeServerId.collect { serverId ->
+            state.map { it.activeServerId to it.connectionStatuses[it.activeServerId] }.distinctUntilChanged().collectLatest { (server, status) ->
+                if (server != null && status is ConnectionStatus.Connected && state.value.recentFeed.cached) {
+                    delay(350)
+                    if (state.value.recentFeed.cached) reloadIfIdle()
+                }
+            }
+        }
+        viewModelScope.launch {
+            repository.activeServerId.collectLatest { serverId ->
+                val old = state.value
+                old.activeServerId?.let { if (old.recentFeed.snapshotId != null) feeds[it] = old.recentFeed }
+                feeds.keys.retainAll(repository.servers.value.map { it.id }.toSet())
                 refreshJob?.cancel()
                 searchJob?.cancel()
                 cancelGroups()
@@ -274,6 +317,14 @@ class HomeViewModel(
                             filteredFeed = ThreadFeed(),
                             models = emptyList(),
                         )
+                    }
+                    val memory = feeds[serverId] ?: withContext(Dispatchers.IO) {
+                        cache.read(serverId, "list")?.let { runCatching { Json.decodeFromString<ThreadFeed>(it) }.getOrNull() }
+                    }
+                    if (memory != null && state.value.recentFeed.snapshotId == null) {
+                        mutableState.update { it.copy(recentFeed = memory.copy(cached = true,
+                            loadState = ThreadFeedLoadState.IDLE,
+                            pages = memory.pages.mapValues { (_, page) -> page.copy(loading = false) })) }
                     }
                     revisionJob = viewModelScope.launch {
                         repository.threadRevisions.revisionsFor(serverId).collectLatest {
@@ -571,6 +622,7 @@ class HomeViewModel(
             repository.activityPage(
                 query.serverId, archived = query.filter.showArchived, searchTerm = query.filter.searchTerm,
                 refresh = refreshIndex, focusId = focus, window = window, draftIds = drafts,
+                knownSnapshot = current.visibleFeed.snapshotId,
             )
         }.onSuccess { catalog ->
             if (state.value.isVisible(query)) cancelGroups()

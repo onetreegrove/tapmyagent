@@ -57,6 +57,7 @@ export class Engines {
             if(capabilities.has("thread.list")){
                 capabilities.add("activity.groups");
                 capabilities.add("activity.snapshots");
+                capabilities.add("activity.search");
                 if(a.nativeProjects)capabilities.add("project.list");
             }
             return {id:a.id,name:a.name,protocol:"agent-v1" as const,status:availability.status,capabilities:[...capabilities]};

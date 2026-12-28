@@ -2,6 +2,8 @@ package com.tapmyagent.android.ui.screens.home
 
 import com.tapmyagent.android.domain.*
 import com.tapmyagent.android.ui.components.unlistedThreadDrafts
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.flow.flowOf
@@ -27,6 +29,20 @@ class ActivityRowsTest {
         pages = mapOf("a" to GroupFeed(listOf(a), "a2"), "b" to GroupFeed(listOf(b), "b2"),
             today.key to GroupFeed(listOf(a), "t2"), older.key to GroupFeed(listOf(active))),
     )
+
+    @Test fun encryptedFeedPayloadIncludesBothPageDepthsAndStableKeys() {
+        val payload = Json.encodeToString(feed)
+        assertEquals(feed, Json.decodeFromString<ThreadFeed>(payload))
+    }
+
+    @Test fun knownSnapshotKeepsFurtherPagesAndCursorsWhileRefreshingFocus() {
+        val old = feed.copy(snapshotId = "v1")
+        val catalog = ActivityPage(listOf(a), null, old.projects, old.times, b, emptySet(), "v1")
+        val refreshed = old.refreshed(catalog, old.window)
+        assertEquals(old.pages, refreshed.pages)
+        assertEquals(b, refreshed.focus)
+        assertEquals("t2", refreshed.pages[today.key]?.nextCursor)
+    }
 
     @Test fun localMidnightsAccountForSummerAndWinterTime() {
         val zone = ZoneId.of("America/Los_Angeles")

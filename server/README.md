@@ -42,7 +42,7 @@ python3.13 -I scripts/setup-server.py
 - `~/.local/bin/tapmyagent pair` 授予现有 Codex 实例的完整控制权，启用扩展后还可续聊 AGY。
 - `~/.local/bin/tapmyagent pair --read-only` 仅允许查看 AGY，不能访问 Codex。
 
-打开侧边栏 → 添加服务器，填写名称、WSS 根地址和一次性配对码，点「配对并连接」。服务器下按权限显示当前引擎。用 `tapmyagent engines` 对照本机探测结果。test.14 需要两端同时更新。保留 test.10 至 test.13 网关的设备数据库和证书时，无需重新配对。
+打开侧边栏 → 添加服务器，填写名称、WSS 根地址和一次性配对码，点「配对并连接」。服务器下按权限显示当前引擎。用 `tapmyagent engines` 对照本机探测结果。test.16 需要两端同时更新，并确认引擎具备 `activity.search`。保留 test.10 及以后网关的设备数据库和证书时，无需重新配对。
 
 所有引擎共用「聊天记录」和「按项目」两个视图。可按手机本地日期或按项目分组，两种视图都支持完整计数、组内独立分页、记忆开合状态以及全部展开和收起。支持搜索项目名、目录和会话标题。
 

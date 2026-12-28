@@ -107,16 +107,21 @@ internal fun FileDiffBlock(change: ChangedFile) {
 }
 
 @Composable
-private fun CodeTextSurface(
+internal fun CodeTextSurface(
     text: AnnotatedString,
     title: String,
     previewFromEnd: Boolean = false,
 ) {
     var showFullText by remember(text) { mutableStateOf(false) }
     val lineCount = remember(text) { text.text.count { it == '\n' } + 1 }
-    val isTruncated = lineCount > INLINE_CODE_LINE_LIMIT
-    val visibleText = remember(text, previewFromEnd, isTruncated) {
-        if (isTruncated) text.previewLines(INLINE_CODE_LINE_LIMIT, previewFromEnd) else text
+    val isTruncated = lineCount > INLINE_CODE_LINE_LIMIT || text.length > 2400
+    var expanded by remember { mutableStateOf(false) }
+    val visibleText = remember(text, previewFromEnd, isTruncated, expanded) {
+        if (!isTruncated || expanded) text else {
+            val lines = text.previewLines(INLINE_CODE_LINE_LIMIT, previewFromEnd)
+            if (lines.length <= 2400) lines else if (previewFromEnd)
+                lines.subSequence(lines.length - 2400, lines.length) else lines.subSequence(0, 2400)
+        }
     }
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -135,6 +140,7 @@ private fun CodeTextSurface(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (isTruncated) TextButton({ expanded = !expanded }) { Text(if (expanded) "收起" else "展开") }
                 CopyTextIconButton(text.text, "复制$title")
             }
             SelectionContainer {
@@ -327,4 +333,4 @@ internal enum class DiffLineKind {
     CONTEXT,
 }
 
-private const val INLINE_CODE_LINE_LIMIT = 80
+private const val INLINE_CODE_LINE_LIMIT = 12

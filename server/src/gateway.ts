@@ -92,7 +92,9 @@ export function serve(reg:Registry,engines:Engines,config:{
                     q=JSON.parse(raw);
                     if(!q.method||(!d.init&&q.method!=="initialize"))throw Error();
                     let result;
-                    if(q.method==="activity/list" && d.activity && q.id!=null) {
+                    if(q.method==="activity/search" && d.activity && q.id!=null) {
+                        result=await d.activity.search(q.params??{});
+                    }else if(q.method==="activity/list" && d.activity && q.id!=null) {
                         result=await d.activity.list(q.params??{});
                     }else if(d.adapter?.rpc){
                         result=await d.adapter.rpc({peer:d.peer,token:d.token,method:q.method,params:q.params??{},hasId:q.id!=null});

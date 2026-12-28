@@ -1,6 +1,6 @@
 # TapMyAgent · Android 与网关的引擎发现架构
 
-本文将 [2026 年 12 月 27 日飞书评审稿](https://paoyoudocs.feishu.cn/docx/SqO0dCHbFoG61hxhXxecnx90nYf) 整理为项目内的设计基线，并补充 Android `0.1.6-test.14` 的实际行为。协议和适配器见[接入说明](engine-protocol.md)。部署、配对和停服命令见 [服务端使用说明](../server/README.md)。
+本文将 [2026 年 12 月 27 日飞书评审稿](https://paoyoudocs.feishu.cn/docx/SqO0dCHbFoG61hxhXxecnx90nYf) 整理为项目内的设计基线，并补充 Android `0.1.6-test.16` 的实际行为。协议和适配器见[接入说明](engine-protocol.md)。部署、配对和停服命令见 [服务端使用说明](../server/README.md)。
 
 **目标体验**是手机与 Mac 使用相同的桌面项目和原会话。每台手机只配对一次，随后在安卓侧边栏切换引擎。Mac 负责执行任务，手机断线不会主动取消桌面任务。
 
@@ -89,6 +89,8 @@ sequenceDiagram
         S-->>A: 经网关返回已确认的结果
     end
 ```
+
+**本地阅读与检索。** Android 在每个网关和引擎下分别保存会话位置、分组开合和列表进度。会话使用稳定的回合与消息标识恢复阅读位置。最近列表和文字快照加密写入应用的免备份目录。缓存只用于展示，操作权限、待审批请求和输入版本以服务端同步结果为准。只有用户主动发起正文搜索时，客户端才按选定范围向各个引擎的网关连接发送 `activity/search`。
 
 **读取路径。** 网关通过 `activity/list` 按手机本地日期和原生项目提供完整计数、组内游标和分页会话摘要，详见[引擎接入协议](engine-protocol.md)。AGY 列表可见时约每 15 秒刷新一次。打开会话时 `thread/resume` 返回最近回合并注册观察，较早内容由 `thread/turns/list` 和 `thread/items/list` 分页加载。网关约每 1.6 秒比较已订阅会话的摘要及活跃回合，每连接最多观察 32 条。收到 `thread/changed` 后，安卓按会话加锁并刷新快照。
 

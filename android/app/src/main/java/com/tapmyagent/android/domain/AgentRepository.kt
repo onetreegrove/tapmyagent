@@ -230,6 +230,7 @@ class AgentRepository internal constructor(
         historyPagingMutexes.keys.removeIf { it.serverId == serverId }
         mutableThreadAttention.update { it - serverId }
         serverStore.tasks.clear(serverId)
+        cache.clear(serverId, forget = true)
     }
 
     internal suspend fun saveProxy(proxyId: String?, name: String, draft: ProxyDraft) =
@@ -255,6 +256,11 @@ class AgentRepository internal constructor(
         api(serverId, retryFailed = true)
     }
 
+    internal val tasks get() = serverStore.tasks
+    internal val cache get() = serverStore.cache
+    internal suspend fun search(server: String, params: kotlinx.serialization.json.JsonObject) =
+        connections.connection(server, false).connection.request("activity/search", params, timeoutMillis = 60_000).jsonObject
+
     internal fun activityByProject(serverId: String) = serverStore.tasks.activityByProject(serverId)
 
     internal fun setActivityByProject(serverId: String, enabled: Boolean) =
@@ -277,9 +283,10 @@ class AgentRepository internal constructor(
         window: ActivityWindow = ActivityWindow.local(),
         draftIds: Set<String> = emptySet(),
         snapshotId: String? = null,
+        knownSnapshot: String? = null,
     ): ActivityPage = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         connections.connection(serverId, false).connection.activityPage(
-            cursor, groupKey, archived, searchTerm, refresh, focusId, window, draftIds, snapshotId,
+            cursor, groupKey, archived, searchTerm, refresh, focusId, window, draftIds, snapshotId, knownSnapshot,
         )
     }
 
@@ -336,7 +343,6 @@ class AgentRepository internal constructor(
     private fun finishWatch(server: String, thread: String, turn: String, result: ConversationTurnStatus) {
         if (serverStore.tasks.currentTurn(server, thread) != turn) return
         serverStore.tasks.watch(server, thread, null)
-        if (conversationLeases.isHeld(ConversationKey(server, thread))) return
         val current = mutableThreadAttention.value[server]?.get(thread)?.attention
         if (current == ThreadAttention.NEEDS_INPUT) return
         setThreadAttention(server, thread, when (result) {
@@ -448,7 +454,6 @@ class AgentRepository internal constructor(
                 throw error
             }
         }
-        markThreadViewed(serverId, threadId)
         if (!conversation.value.isViewOnly && !conversation.value.needsSync) {
             serverStore.tasks.watch(serverId, threadId, conversation.value.activeTurnId)
         }
@@ -779,6 +784,9 @@ class AgentRepository internal constructor(
             StableRpcMethod.THREAD_ARCHIVE,
             buildJsonObject { put("threadId", threadId) },
         )
+        if (tasks.lastThread(serverId) == threadId) tasks.rememberThread(serverId, null)
+        tasks.pin(serverId, tasks.pinned(serverId) - threadId)
+        cache.remove(serverId, threadId)
         val key = ConversationKey(serverId, threadId)
         conversations.remove(key)
         removePendingItemUpdates(key)
@@ -806,6 +814,7 @@ class AgentRepository internal constructor(
         permissionStore.clearThread(serverId, threadId)
         setThreadAttention(serverId, threadId, null)
         serverStore.tasks.forget(serverId, threadId)
+        cache.remove(serverId, threadId)
         val key = ConversationKey(serverId, threadId)
         conversations.remove(key)
         removePendingItemUpdates(key)
@@ -950,9 +959,6 @@ class AgentRepository internal constructor(
 
     fun clearConversationError(serverId: String, threadId: String) {
         conversations[ConversationKey(serverId, threadId)]?.updateState { it.copy(errorMessage = null) }
-        if (mutableThreadAttention.value[serverId]?.get(threadId)?.attention == ThreadAttention.FAILED) {
-            setThreadAttention(serverId, threadId, null)
-        }
     }
 
     fun respondToApproval(
@@ -1435,7 +1441,7 @@ class AgentRepository internal constructor(
                     else if (event.status == ConversationTurnStatus.INTERRUPTED) null
                     else completedThreadAttention(
                         hasError = failed,
-                        isViewed = conversationLeases.isHeld(key),
+                        isViewed = false,
                     ),
                 )
                 if (state.value.parentThreadId == null) {
@@ -1868,7 +1874,12 @@ class AgentRepository internal constructor(
         }
     }
 
-    private fun markThreadViewed(serverId: String, threadId: String) {
+    internal fun markUnread(server: String, thread: String) {
+        if (mutableThreadAttention.value[server]?.get(thread) == null)
+            setThreadAttention(server, thread, ThreadAttention.READY)
+    }
+
+    internal fun markThreadViewed(serverId: String, threadId: String) {
         val attention = mutableThreadAttention.value[serverId]?.get(threadId)?.attention
         if (attention == ThreadAttention.READY || attention == ThreadAttention.FAILED) {
             setThreadAttention(serverId, threadId, null)

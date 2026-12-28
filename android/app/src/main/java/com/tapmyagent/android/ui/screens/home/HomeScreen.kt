@@ -5,6 +5,8 @@ package com.tapmyagent.android.ui.screens.home
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -177,7 +179,12 @@ fun HomeScreen(
     ) {
         if (features?.newThreads == true && features.runtimeTools && !newTaskState.restoring && newTaskState.cwd.isBlank() &&
             newTaskState.message.isBlank() && newTaskState.attachments.isEmpty()) {
-            state.recentProjects.firstOrNull()?.let { newTaskViewModel.updateCwd(it.path, it.projectId) }
+            val server = state.activeServerId ?: return@LaunchedEffect
+            val last = viewModel.tasks.lastProject(server)
+            val custom = if (last == "custom") viewModel.cache.read(server, "path") else null
+            if (!custom.isNullOrBlank()) newTaskViewModel.updateCwd(custom)
+            else (state.recentProjects.find { it.preferenceId == last } ?: state.recentProjects.firstOrNull())
+                ?.let { newTaskViewModel.updateCwd(it.path, it.projectId) }
         }
     }
     LaunchedEffect(
@@ -285,6 +292,8 @@ fun HomeScreen(
                 projectId = newTaskState.projectId,
                 projects = state.recentProjects,
                 projectSelectionKey = activeServer.id,
+                draftKey = com.tapmyagent.android.domain.projectDraftKey(activeServer.id, activeServer.webSocketUrl,
+                    newTaskState.cwd, newTaskState.projectId),
                 resources = newTaskState.inputResources,
                 quickPhrases = quickPhraseState.phrases,
                 connectionStatus = state.connectionStatuses[state.activeServerId]
@@ -300,6 +309,7 @@ fun HomeScreen(
                 onProjectMenuExpandedChange = { showProjectMenu = it },
                 onDismissProjectMenu = { showProjectMenu = false },
                 onSelectProject = {
+                    viewModel.tasks.rememberProject(activeServer.id, it.preferenceId)
                     newTaskViewModel.updateCwd(it.path, it.projectId)
                     showProjectMenu = false
                 },
@@ -332,6 +342,7 @@ fun HomeScreen(
             currentPath = newTaskState.cwd,
             onDismiss = { showCustomPathDialog = false },
             onConfirm = {
+                if (activeServer != null) viewModel.rememberPath(activeServer.id, it)
                 newTaskViewModel.updateCwd(it)
                 showCustomPathDialog = false
             },
@@ -364,6 +375,7 @@ private fun NewTaskContent(
     projectId: String?,
     projects: List<ActivityProject>,
     projectSelectionKey: String,
+    draftKey: com.tapmyagent.android.domain.DraftKey,
     resources: List<FeatureEntry>,
     quickPhrases: List<QuickPhrase>,
     connectionStatus: ConnectionStatus,
@@ -443,8 +455,7 @@ private fun NewTaskContent(
                 limitedRuntime = limitedRuntime,
                 imageLoader = imageLoader,
                 onPreviewImage = onPreviewImage,
-                serverId = null,
-                conversationId = null,
+                draftKey = draftKey, project = cwd,
                 shellTarget = if (limitedRuntime) null else ShellCommandTarget(serverName, cwd),
                 permissionControl = permissionControl,
                 isRunning = false,
@@ -495,11 +506,12 @@ private fun ProjectSelector(
     onSelect: (ActivityProject) -> Unit,
     onSelectCustomPath: () -> Unit,
 ) {
-    var visibleProjectLimit by rememberSaveable(selectionKey) {
-        mutableIntStateOf(PROJECT_OPTION_PAGE_SIZE)
-    }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember(context) { com.tapmyagent.android.data.local.TaskPreferences(context) }
+    var favorites by remember(selectionKey) { mutableStateOf(prefs.favorites(selectionKey)) }
+    var term by remember(expanded) { mutableStateOf("") }
     val selected = projects.singleOrNull { it.path == cwd && it.projectId == projectId }
-    val canLoadMoreProjects = projects.size > visibleProjectLimit
+
 
     ExposedDropdownMenuBox(
         expanded = expanded,
@@ -540,49 +552,36 @@ private fun ProjectSelector(
                 Icon(Icons.Rounded.ExpandMore, contentDescription = "选择项目")
             }
         }
-        ExposedDropdownMenu(
-            expanded = expanded,
-            onDismissRequest = onDismiss,
-            modifier = Modifier.widthIn(min = 280.dp, max = 600.dp),
-            matchAnchorWidth = false,
-        ) {
-            projects.take(visibleProjectLimit).forEach { project ->
-                DropdownMenuItem(
-                    text = {
-                        Column {
-                            Text(project.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                project.path,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+    }
+    if (expanded) androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.padding(horizontal = 16.dp).imePadding()) {
+            OutlinedTextField(term, { term = it }, Modifier.fillMaxWidth(), singleLine = true,
+                placeholder = { Text("搜索项目名称或完整路径") })
+            TextButton(onClick = onSelectCustomPath) { Text("输入自定义路径") }
+            val matches = projects.filter { p ->
+                (listOf(p.name, p.path) + p.folders).any { it.contains(term.trim(), ignoreCase = true) }
+            }
+            androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 480.dp)) {
+                for (starred in listOf(true, false)) {
+                    val options = matches.filter { (it.preferenceId in favorites) == starred }
+                    if (options.isNotEmpty()) item { Text(if (starred) "收藏" else "最近使用", style = MaterialTheme.typography.labelMedium) }
+                    items(options.size, key = { options[it].key }) { index ->
+                        val project = options[index]
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f).clickable { onSelect(project) }.padding(vertical = 12.dp)) {
+                                Text(project.name, style = MaterialTheme.typography.titleSmall)
+                                Text((listOf(project.path) + project.folders).distinct().joinToString("\n"),
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                            TextButton({
+                                favorites = if (starred) favorites - project.preferenceId else favorites + project.preferenceId
+                                prefs.favorites(selectionKey, favorites)
+                            }) { Text(if (starred) "取消收藏" else "收藏") }
                         }
-                    },
-                    trailingIcon = {
-                        if (project == selected) Icon(Icons.Rounded.Check, contentDescription = "已选择")
-                    },
-                    onClick = { onSelect(project) },
-                )
+                    }
+                }
+                if (matches.isEmpty()) item { Text("没有匹配的项目", Modifier.padding(16.dp)) }
             }
-            if (canLoadMoreProjects) {
-                DropdownMenuItem(
-                    text = { Text("加载更多项目") },
-                    onClick = {
-                        visibleProjectLimit = nextProjectOptionLimit(
-                            currentLimit = visibleProjectLimit,
-                            loadedProjectCount = projects.size,
-                        )
-                    },
-                )
-            }
-            if (projects.isNotEmpty() || canLoadMoreProjects) HorizontalDivider()
-            DropdownMenuItem(
-                text = { Text("输入其他服务端路径") },
-                leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-                onClick = onSelectCustomPath,
-            )
         }
     }
 }

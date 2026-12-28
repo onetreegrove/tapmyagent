@@ -9,6 +9,7 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 internal fun DesktopComposer(
+    key: com.tapmyagent.android.domain.DraftKey, project: String,
     message: String, online: Boolean, pending: Boolean, sending: Boolean,
     revision: String?, draftRevision: String?,
     onChange: (String) -> Unit, onSubmit: (String?) -> Unit,
@@ -27,22 +28,28 @@ internal fun DesktopComposer(
             dismissButton = { TextButton(onClick = { confirm = false }) { Text("返回查看") } },
         )
     }
-    val tooLong = message.trim().toByteArray().size > 8192
+    val bytes = message.trim().toByteArray().size
+    val tooLong = bytes > 8192
+    val editor = com.tapmyagent.android.ui.components.rememberDraftEditor(key, message)
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
             when {
                 sending -> "正在核对原会话…"
                 pending -> "结果待核对 · 只查询上次发送，不会重发"
                 !online -> "重新同步后可发送，草稿已保留"
                 tooLong -> "消息超过 8192 字节，请缩短内容"
+                bytes >= 6500 -> "剩余 " + (8192 - bytes) + " 字节"
                 else -> "在原会话中续聊"
             },
-            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
             color = if (tooLong && !pending) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        com.tapmyagent.android.ui.components.DraftTools(key, project, editor, !pending && !sending, onChange)
+        }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
-                value = message, onValueChange = onChange, modifier = Modifier.weight(1f),
+                value = editor.value, onValueChange = { editor.edit(it); if (message != it.text) onChange(it.text) }, modifier = Modifier.weight(1f),
                 placeholder = { Text("发送消息") },
                 maxLines = 5, readOnly = sending || pending, shape = MaterialTheme.shapes.large,
             )

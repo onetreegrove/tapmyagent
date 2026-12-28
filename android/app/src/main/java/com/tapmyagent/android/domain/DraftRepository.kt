@@ -9,6 +9,7 @@ data class DraftFailure(
 
 interface DraftRepository {
     val summaries: Flow<List<DraftSummary>>
+    val saving: Flow<Set<DraftKey>> get() = kotlinx.coroutines.flow.flowOf(emptySet())
     val failures: Flow<DraftFailure>
 
     suspend fun load(key: DraftKey): ConversationDraft?

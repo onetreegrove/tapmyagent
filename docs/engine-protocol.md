@@ -22,7 +22,7 @@
       "name": "Example",
       "protocol": "agent-v1",
       "status": "online",
-      "capabilities": ["thread.list", "activity.groups", "activity.snapshots"]
+      "capabilities": ["thread.list", "activity.groups", "activity.snapshots", "activity.search"]
     }
   ]
 }
@@ -32,7 +32,7 @@
 
 - ID 必须唯一且匹配 `[a-z0-9][a-z0-9_-]{0,63}`。不要给不同数据源复用相同的 ID。
 - 未获授权的引擎从目录中省略，直接连接相应路径也会被拒绝。客户端没有选择设备角色的逻辑。
-- `online` 可用，`history` 表示离线但历史可读，`offline` 不可连接。适配器探测异常或超时会单独标记为离线。Android test.14 禁用未知协议、未知状态或缺少 `thread.list`、`activity.groups`、`activity.snapshots` 任一能力的条目。
+- `online` 可用，`history` 表示离线但历史可读，`offline` 不可连接。适配器探测异常或超时会单独标记为离线。Android test.16 禁用未知协议、未知状态或缺少 `thread.list`、`activity.groups`、`activity.snapshots` 任一能力的条目。
 - 服务端在每次请求时核对授权。适配器还应在执行写操作时重新检查设备权限、引擎状态和会话条件。
 
 ## agent-v1
@@ -43,6 +43,7 @@
 | --- | --- |
 | `thread.list` | 基础能力。实现 `thread/list`、`thread/loaded/list`、`thread/read`、`thread/resume`、`thread/turns/list`、`thread/items/list`、`thread/unsubscribe`。列表返回 data 和 nextCursor。只读快照将 canAcceptDirectInput 设为 false |
 | `activity.groups` | 由网关为支持 `thread.list` 的引擎自动提供。Android 通过 `activity/list` 取得时间与项目目录、分组计数和独立分页 |
+| `activity.search` | 网关从授权会话中分批检索标题、项目或消息正文 |
 | `activity.snapshots` | 由网关自动提供。分组和翻页请求可绑定到同一版目录 |
 | `project.list` | 可选。设置 `nativeProjects: true`，实现分页的 `project/list`，返回 `data` 和 `nextCursor`。每个项目包含稳定的 `id`、`name` 和 `roots: [{path}]`，会话用 `projectId` 标记归属 |
 | `thread.watch` | 在 resume 时订阅并在 unsubscribe 或断开时释放。poll 返回变化的 peer、threadId 和 state，由网关发送 `thread/changed`。状态为 changed、missing 或 unavailable |
@@ -53,15 +54,21 @@
 
 ## 活动视图
 
-test.14 的 [网关索引](../server/src/activity.ts) 按引擎连接分别缓存普通和归档列表。首载或刷新时遍历上游所有摘要页和可选的原生项目目录，不读取回合正文。视图切换、搜索和分页共用快照，断开连接后释放。新引擎只需满足基础历史接口，网关自动提供 `activity.groups` 和 `activity.snapshots`。刷新期间收到新的刷新请求时，网关在本次读取结束后再扫描一次，合并等待中的刷新。此版需要同步升级网关和 Android。
+test.16 的 [网关索引](../server/src/activity.ts) 按引擎连接分别缓存普通和归档列表。首载或刷新时遍历上游所有摘要页和可选的原生项目目录，不读取回合正文。视图切换、搜索和分页共用快照，断开连接后释放。新引擎只需满足基础历史接口，网关自动提供 `activity.groups`、`activity.snapshots` 和 `activity.search`。刷新期间收到新的刷新请求时，网关在本次读取结束后再扫描一次，合并等待中的刷新。此版需要同步升级网关和 Android。
 
 - `activity/list` 必传 `zoneId` 和 `dayStarts`。后者是手机所在时区今天、昨天、6 天前和 29 天前各自零点的 Unix 秒数，按自然日计算以处理夏令时。时间组依次为 `t:today`、`t:yesterday`、`t:week`、`t:month` 和 `t:older`。只显示非空时间组。手机端跨日或更换时区后重取目录、清空旧游标。
 - 全局首屏返回 `projects` 和 `times`，各自包含稳定的 `key` 和完整的 `count`。项目还包含 `projectId`、`name`、`path`、`folders` 和 `lastActiveAt`，保留未归档目录中的空项目。全局前 50 条摘要用于任务中心等入口。所有摘要都有 `projectKey`、`projectName` 和 `timeKey`，按 `recencyAt` 或 `updatedAt` 倒序，同秒按原始会话 ID 升序。
 - 每组使用自己的 `groupKey` 和 `cursor` 请求 `data` 和 `nextCursor`。安卓组内每页 20 条，网关接受 `limit` 1 到 100。游标绑定分组、时区、日期边界、搜索词 `searchTerm` 和归档范围 `archived`，刷新时设 `refresh: true`。搜索项目名和目录可命中整组，按标题搜索只统计匹配会话，并按各项目最新匹配会话的时间排序。
-- 每次成功读取新目录，网关都会生成新的 `snapshotId`。每页均返回该值，客户端在分组首载、翻页和定位会话时传回。刷新或重连后，旧版本请求和旧游标会收到 `reset: true`。Android 重新拉取目录，丢弃旧游标和未经确认的行，按原请求深度重载已展开的分组。自动恢复只重试一次，之后可手动重试。
+- 刷新可用 `knownSnapshot` 传入上次的版本。版本一致且摘要和项目均未变化时复用原 `snapshotId` 和分页游标，其余情况生成新版本。每页均返回该值，客户端在分组首载、翻页和定位会话时传回。刷新或重连后，旧版本请求和旧游标会收到 `reset: true`。Android 重新拉取目录，丢弃旧游标和未经确认的行，按原请求深度重载已展开的分组。自动恢复只重试一次，之后可手动重试。
 - `focusId` 对应的 `focus` 可定位组内分页之外的当前会话，不改变游标。安卓只把当前引擎的会话草稿 ID 列表放入 `draftIds`，不发送草稿内容。只有完整普通目录中缺失的 `missingDraftIds` 才在列表顶部单独显示。
 - 手动开合按本地网关、引擎、视图和稳定分组标识保存，优先于自动定位。时间组初始展开，项目初始展开当前会话所在组，搜索时临时展开命中组。退出搜索恢复原选择。
 - 归属优先使用原生 ID，缺少 ID 时按唯一精确匹配的根目录归入原生项目。没有唯一匹配时按完整 `cwd` 分组。项目名只用于展示。客户端把 `key` 当作不透明标识，原生项目新建任务时向 `thread/start` 传递 `projectId` 和工作目录。
+
+## 会话检索
+
+`activity/search` 首次请求传入 `query`，可选 `archived`、`project`（项目分组 key）、`running`、`ids`（只传草稿关联会话 ID）和 `text`。查询最长 256 个 UTF-16 代码单元。默认匹配标题、摘要、项目名和目录，空查询可用于筛选。正文模式要求非空关键词，按最新回合优先检索 `thread/turns/list` 的 `summary` 视图，仅匹配用户文本和公开回复。
+
+每次最多处理 40 条摘要或 8 页回合，每页 20 轮。响应返回 `checked`、`total`、`skipped`、`nextCursor` 和 `data`。每个会话最多返回一条记录，包含 `id`、`title` 和 `project`，正文命中还包含 `turnId`、`itemId` 和 `snippet`。下一批只传 `cursor`。同一连接只保留最近一次检索的进度，游标单次有效，5 分钟后失效。停止时客户端不再请求下一批。跨引擎搜索由客户端并行调用各引擎的授权连接。
 
 ## 增加一个引擎
 

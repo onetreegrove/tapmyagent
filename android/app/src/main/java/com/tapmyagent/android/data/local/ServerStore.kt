@@ -48,6 +48,7 @@ class ServerStore(
     private val credentialCipher: CredentialCipher,
     private val json: Json,
 ) {
+    internal val cache = ReadingCache(context, credentialCipher)
     internal val tasks = TaskPreferences(context)
     internal val permissions = PermissionStore(context.serverDataStore)
     val settings: Flow<ServerSettings> = context.serverDataStore.data.map { preferences ->

@@ -128,6 +128,7 @@ data class UserFacingError(
     val technicalDetails: String? = null,
 )
 
+@kotlinx.serialization.Serializable
 data class ThreadSummary(
     val id: String,
     val sessionId: String,
@@ -177,6 +178,7 @@ sealed interface ActivityGroup {
     val count: Int
 }
 
+@kotlinx.serialization.Serializable
 data class ActivityProject(
     override val key: String,
     val projectId: String?,
@@ -190,6 +192,7 @@ data class ActivityProject(
     override val preferenceId = java.util.UUID.nameUUIDFromBytes(key.toByteArray()).toString()
 }
 
+@kotlinx.serialization.Serializable
 data class ActivityTime(
     override val key: String,
     override val count: Int,
@@ -807,4 +810,11 @@ enum class ThreadGoalStatus(val wireValue: String) {
     USAGE_LIMITED("usageLimited"),
     BUDGET_LIMITED("budgetLimited"),
     COMPLETE("complete"),
+}
+
+internal fun ConversationItem.publicText(): String? = when (this) {
+    is ConversationItem.UserMessage -> content.filterIsInstance<UserMessagePart.Text>()
+        .joinToString("\n") { it.text }.ifBlank { "［附件］" }
+    is ConversationItem.AgentMessage -> text
+    else -> null
 }

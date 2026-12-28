@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun DrawerConversationItem(
     title: String,
+    query: String = "",
     subtitle: String,
     selected: Boolean,
     nested: Boolean,
@@ -69,8 +70,8 @@ internal fun DrawerConversationItem(
             }
             Column(Modifier.weight(1f)) {
                 Text(
-                    text = title,
-                    maxLines = 1,
+                    text = highlighted(title, query),
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodyMedium,
                 )

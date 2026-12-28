@@ -2,7 +2,7 @@
 
 TapMyAgent 让你从 Android 手机上查看和操作 Mac 上的 AI 编程助手。Codex 复用共享实例，Antigravity（AGY）支持读取桌面项目、查看历史，并在启用桌面扩展后继续空闲的普通项目会话。
 
-**0.1.6-test.15 沿用 test.14 网关，需要支持 `activity.groups` 和 `activity.snapshots` 的网关。** 侧边栏可按时间或项目浏览当前引擎的会话。升级已有的 test.10 至 test.13 网关时保留设备数据库和证书，手机覆盖安装后可以继续使用原配对。
+**0.1.6-test.16 增加了跨引擎搜索、统一任务中心和离线阅读。** 手机和网关一起更新，使用 `tapmyagent engines` 确认引擎带有 `activity.search`。保留 test.10 及以后网关的设备数据库和证书，手机覆盖安装后可继续使用原配对。
 
 仓库名为 `tapmyagent`。Android 正式版使用 `com.tapmyagent.android`，预览版使用 `com.tapmyagent.android.preview`。新应用与旧版可同时安装，首次使用需重新配对，旧版的本地草稿和凭据不会自动迁移。
 

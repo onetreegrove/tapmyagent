@@ -78,7 +78,8 @@ private fun chatMarkdownComponents(
     inlineImage = { ChatMarkdownInlineImage(it, imageTransformer, onPreviewImage) },
     codeBlock = { model ->
         MarkdownCodeBlock(model.content, model.node, model.typography.code) { source, _, style ->
-            PlainMarkdownCode(source, style)
+            if (source.count { it == '\n' } >= 12) CodeTextSurface(androidx.compose.ui.text.AnnotatedString(source), "代码")
+            else PlainMarkdownCode(source, style)
         }
     },
     codeFence = { model ->
@@ -369,7 +370,9 @@ private fun ChatMarkdownCodeFence(
                 }
             }
             val syntax = chatCodeLanguage(language)
-            if (syntax == null) {
+            if (source.count { it == '\n' } >= 12 || source.length > 2400) {
+                CodeTextSurface(androidx.compose.ui.text.AnnotatedString(source), language?.ifBlank { "代码" } ?: "代码")
+            } else if (syntax == null) {
                 PlainMarkdownCode(source, style)
             } else {
                 MarkdownHighlightedCode(source, syntax.name, style)

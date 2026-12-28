@@ -66,6 +66,36 @@ fun main(args: Array<String>)=runBlocking {
             check(rows.size == group.count)
             check(rows == all.filter { it.projectKey == group.key || it.timeKey == group.key })
         }
+        val scoped = connection.request("activity/search",buildJsonObject {
+            put("query", "")
+            put("project", largest.key)
+            putJsonArray("ids") { add(all.first { it.projectKey == largest.key }.id) }
+        }).jsonObject
+        check(scoped.requiredArray("data").size == 1 && scoped.requiredLong("total") == 1L)
+        if (name != "Third adapter") {
+            // Derive a transient search term from public history. No message text is logged.
+            var found = false
+            for (sample in all.filter { it.status != ThreadRuntimeStatus.ACTIVE }.take(6)) {
+                val turns = AppServerApi(connection).listThreadTurns(sample.id, limit = 4).requiredArray("data")
+                val candidate = turns.flatMap { it.jsonObject.requiredArray("items") }.map { it.jsonObject }
+                    .firstOrNull { it["type"]?.jsonPrimitive?.content == "agentMessage" &&
+                        it.optionalString("phase") != "commentary" && !it.optionalString("text").isNullOrBlank() } ?: continue
+                val query = candidate.requiredString("text").trim().take(24).trimEnd { it.isHighSurrogate() }
+                val result = connection.request("activity/search",buildJsonObject {
+                    put("text",true)
+                    put("query",query)
+                    putJsonArray("ids") { add(sample.id) }
+                }).jsonObject
+                val hit = result.requiredArray("data").single().jsonObject
+                check(hit.requiredString("id") == sample.id && hit.requiredString("snippet").contains(query, true))
+                check(turns.any { t -> t.jsonObject.requiredString("id") == hit.requiredString("turnId") &&
+                    t.jsonObject.requiredArray("items").any { it.jsonObject.requiredString("id") == hit.requiredString("itemId") } })
+                found = true
+                break
+            }
+            check(found)
+            println("$name scoped message search and exact turn/item OK")
+        }
         val last = all.last()
         val focused = connection.activityPage(focusId = last.id, window = window, draftIds = setOf(last.id, "missing-test-thread"))
         check(focused.focus == last && focused.missingDraftIds == setOf("missing-test-thread"))
