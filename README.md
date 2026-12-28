@@ -4,7 +4,7 @@ TapMyAgent 让你从 Android 手机上查看和操作 Mac 上的 AI 编程助手
 
 仓库名为 `tapmyagent`。Android 正式版使用 `com.tapmyagent.android`，预览版使用 `com.tapmyagent.android.preview`。新应用与旧版可同时安装，首次使用需重新配对，旧版的本地草稿和凭据不会自动迁移。
 
-[手机连接与运维](server/README.md) · [架构与验收](docs/architecture.md) · [AGY 续聊协议](docs/continuation.md) · [P0 实测](docs/p0-continuation.md)
+[服务端命令与配置手册](docs/server-guide.md) · [网关部署与验证](server/README.md) · [架构与验收](docs/architecture.md) · [AGY 续聊协议](docs/continuation.md) · [P0 实测](docs/p0-continuation.md)
 
 ## 目录
 

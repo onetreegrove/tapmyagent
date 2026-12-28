@@ -1,6 +1,6 @@
 # TapMyAgent · Mac 网关
 
-[双引擎架构方案与验收清单](../docs/architecture.md) · [飞书评审稿](https://paoyoudocs.feishu.cn/docx/SqO0dCHbFoG61hxhXxecnx90nYf)
+[服务端命令与配置手册](../docs/server-guide.md) · [双引擎架构方案与验收清单](../docs/architecture.md) · [飞书评审稿](https://paoyoudocs.feishu.cn/docx/SqO0dCHbFoG61hxhXxecnx90nYf)
 
 此版本适配本机 macOS、Antigravity 桌面 2.43.1 和已运行的 Codex 共享实例。服务端在本机运行，手机通过 VPN 连接。首次安装只放置文件，启动和登录自启由本人控制。
 
