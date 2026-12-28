@@ -14,7 +14,8 @@ export function installedVersion() {
         desktopPlist],{encoding:"utf8",timeout:2000}).trim();
 }
 export function running() {
-    try { execFileSync("/usr/bin/pgrep",["-u",String(process.getuid!()),"-x","Antigravity"],{stdio:"ignore",timeout:1000});return true }
+    // macOS pgrep hides ancestors by default. Antigravity launches the sidecar.
+    try { execFileSync("/usr/bin/pgrep",["-a","-u",String(process.getuid!()),"-x","Antigravity"],{stdio:"ignore",timeout:1000});return true }
     catch { return false }
 }
 const decode=(bytes:Uint8Array)=>new TextDecoder("utf-8",{fatal:true}).decode(bytes);
