@@ -1,0 +1,32 @@
+name: TapMyAgent checks
+on:
+  push:
+    paths-ignore: ["legacy/**", "docs/**", "**/*.md"]
+  pull_request:
+    paths-ignore: ["legacy/**", "docs/**", "**/*.md"]
+permissions:
+  contents: read
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: bun install --frozen-lockfile
+        working-directory: server
+      - run: bash scripts/test.sh server
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager "platforms;android-37.0"
+      - run: bash scripts/android.sh :app:testDebugUnitTest :app:assemblePreview

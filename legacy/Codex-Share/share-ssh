@@ -1,0 +1,67 @@
+#!/bin/zsh -f
+# SSH entry point for this Mac's 8391 pilot. Run as the desktop user.
+set -eu
+umask 077
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+here=${0:A:h}
+root="$HOME/Library/CodexSharePilot"
+python=/opt/homebrew/bin/python3.13
+fail() { print -u2 -r -- "$1"; exit 1; }
+[[ $UID != 0 && $USER == justonetree && $HOME == /Users/justonetree && $(id -un) == justonetree ]] || fail '请用 justonetree 直接登录，不要用 sudo。'
+launchctl print "gui/$UID" >/dev/null 2>&1 || fail '没有当前用户的图形登录会话，先不要操作共享服务。'
+[[ -x $python && -r $here/manage.py && -r $here/gateway.py && -r $here/mac-public.pem ]] || fail '找不到 Python 或共享管理脚本。'
+run_share() { "$python" -IB "$here/manage.py" "$1"; }
+desktop_pid() {
+  local listing
+  listing=$(ps -U "$UID" -o pid=,comm=) || fail '无法检查桌面进程。'
+  print -r -- "$listing" | awk '$2 == "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT" {print $1}'
+}
+confirm() {
+  local answer
+  [[ -t 0 && -t 1 ]] || fail '需要交互式 SSH 终端。'
+  print -r -- "$1"
+  read -r answer || fail '已取消。'
+  [[ "$answer" == "$2" ]] || fail '已取消。'
+}
+case "${1:-}" in
+  preflight|install)
+    [[ -d $root && ! -L $root && -O $root && $(stat -f %Lp "$root") == 700 ]] || fail '共享目录权限异常。'
+    for f in tls.key tls.pem access-token; do
+      [[ -s $root/$f && -O $root/$f && ! -L $root/$f && $(stat -f %Lp "$root/$f") == 600 ]] || fail "缺失或权限异常 $f"
+    done
+    cmp -s "$here/mac-public.pem" "$root/tls.pem" || fail '证书不匹配。'
+    /sbin/ifconfig -a | grep -qE 'inet 10[.]130[.]0[.]141 ' || fail '本机未找到 10.130.0.141，请不要启动。'
+    print '通过 · 登录会话、文件权限、证书匹配和本机地址'
+    if [[ $1 == install ]]; then run_share install; fi ;;
+  status) run_share status ;;
+  desktop-state)
+    pid=$(desktop_pid)
+    if [[ -n $pid ]]; then print -r -- "ChatGPT 正在运行，PID $pid"
+    else print 'ChatGPT 未运行'; fi ;;
+  quit)
+    pid=$(desktop_pid)
+    [[ -n $pid ]] || { print 'ChatGPT 未运行。'; exit 0; }
+    [[ $pid == <-> ]] || fail '检测到多个桌面实例，未操作。'
+    confirm '这会请求退出 ChatGPT。仅在任务结束、已保存工作后输入 QUIT 确认。' QUIT
+    /usr/bin/osascript -l JavaScript -e 'function run(argv) {
+      ObjC.import("AppKit");
+      const apps=$.NSRunningApplication.runningApplicationsWithBundleIdentifier("com.openai.codex");
+      const app=apps.firstObject;
+      if (Number(apps.count)!==1 || String(app.processIdentifier)!==argv[0] ||
+          ObjC.unwrap(app.executableURL.path)!=="/Applications/ChatGPT.app/Contents/MacOS/ChatGPT" ||
+          !app.terminate) throw new Error("无法请求正常退出，请稍后在桌面处理。");
+    }' "$pid"
+    for i in {1..15}; do
+      pid=$(desktop_pid)
+      [[ -n $pid ]] || { print '桌面端已退出。'; exit 0; }
+      sleep 1
+    done
+    fail '桌面端尚未退出，可能有待确认窗口。请勿强制结束。' ;;
+  desktop) run_share desktop ;;
+  stop)
+    pid=$(desktop_pid)
+    [[ -z $pid ]] || fail '请先确认共享任务结束并退出桌面端。'
+    confirm '这会断开 8391、停止共享任务并取消共享自启。已确认没有任务时输入 STOP。' STOP
+    run_share stop ;;
+  *) fail '用法：share-ssh preflight | install | status | desktop-state | quit | desktop | stop' ;;
+esac

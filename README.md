@@ -1,0 +1,47 @@
+# TapMyAgent
+
+TapMyAgent 让你从 Android 手机上查看和操作 Mac 上的 AI 编程助手。Codex 复用共享实例，Antigravity（AGY）支持读取桌面项目、查看历史，并在启用桌面扩展后继续空闲的普通项目会话。
+
+仓库名为 `tapmyagent`。Android 正式版使用 `com.tapmyagent.android`，预览版使用 `com.tapmyagent.android.preview`。新应用与旧版可同时安装，首次使用需重新配对，旧版的本地草稿和凭据不会自动迁移。
+
+[手机连接与运维](server/README.md) · [架构与验收](docs/architecture.md) · [AGY 续聊协议](docs/continuation.md) · [P0 实测](docs/p0-continuation.md)
+
+## 目录
+
+| 路径 | 内容 |
+| --- | --- |
+| [android/](android/README.md) | Android Studio 工程、Compose 界面、协议客户端和单元测试 |
+| [server/](server/README.md) | Mac 网关、Sidecar、设备配对、管理命令和服务端测试 |
+| [docs/](docs/) | 双端设计、协议及实测记录 |
+| [scripts/](scripts/) | 构建和测试入口，按脚本位置定位项目 |
+| [tests/integration/](tests/integration/) | JVM 客户端与网关的跨端联调 |
+| `artifacts/android/` | 本机保留的改名前历史 APK，不纳入 Git。TapMyAgent 预览版需从源码构建 |
+| [legacy/](legacy/README.md) | 早期共享服务、CLI 实验与旧工具，仅供查阅 |
+
+## 配置与安装
+
+网关与 Android 使用同一份 [server/config.json](server/config.json)。开发机可创建未纳入版本管理的 `server/config.local.json`，只写需要覆盖的字段。修改主机或端口后，重新构建预览版，并确保 Mac 的 TLS 证书覆盖该主机名或 IP。首次部署参见[安装说明](server/README.md#从源码首次安装)。
+
+[持续集成](.github/workflows/ci.yml)分别检查 Android 与服务端，不使用真实桌面或设备凭据。`legacy/` 仅供查阅，已从 Git 归档、安装和 CI 触发路径中排除。
+
+## 本机开发
+
+从项目根目录执行。安卓脚本默认用本机离线依赖，服务端使用 Bun 和 Python 3.13。Android Studio 直接打开 `android/`。
+
+```bash
+./scripts/android.sh            # 单元测试和预览 APK
+./scripts/test.sh server        # Bun 和 Python 单元测试
+./scripts/test.sh integration   # 合成桌面会话，验证网关写入和回执
+./scripts/test.sh desktop       # 真实桌面只读回归，含 Codex 列表
+```
+
+单独运行 `./scripts/test.sh` 可执行双端单元测试。传入 Gradle 参数可以单独构建，例如 `./scripts/android.sh --offline :app:assemblePreview`。新生成的 APK 位于 `android/app/build/outputs/apk/preview/app-preview.apk`，不会覆盖历史安装包。
+
+联调使用回环 TLS、临时设备记录和本机已有的共享服务证书。测试类路径由当前 Android 工程导出，测试信任库从安卓预览版公钥证书临时生成。真实桌面回归还需要本机已有的隔离样本和 Codex 共享实例。两项联调均不会向真实模型提交消息。
+
+## 工具与运行数据
+
+- 本机使用 JDK 21、Android SDK 37、Gradle 9.6.1。离线工具链默认位于 `~/Library/Developer/TapMyAgent`，包括 SDK、Gradle、依赖缓存和 `android-home` 下的预览版签名。若目录不存在，脚本可沿用原有的 `~/Library/Developer/MobileAgentProxy`。可用 `TAPMYAGENT_DEV_HOME` 显式指定工具链目录，用 `TAPMYAGENT_GRADLE` 指定 Gradle 可执行文件。缺少本机 Gradle 时会使用工程内的 Wrapper。
+- 其他开发机需准备 JDK 和 SDK，先执行 `./scripts/android.sh :app:testDebugUnitTest :app:assemblePreview` 获取依赖，并在 `server/` 执行 `bun install --frozen-lockfile`。覆盖安装必须使用相同签名。
+- 新网关由 `~/.local/bin/tapmyagent` 管理。运行文件与设备授权保存在 `~/Library/Application Support/TapMyAgent`。查看状态用 `~/.local/bin/tapmyagent status`。改动源码不会自动替换已安装的服务，旧版用户请先阅读[切换说明](server/README.md#从旧网关切换)。
+- 私钥、签名库、真实数据库和登录配置保留在项目外。不要把项目目录作为公开站点发布。Android 原有许可见 [LICENSE](android/LICENSE)。

@@ -1,0 +1,14 @@
+// Resolve the same dependencies as Android's JVM tests, without reading Gradle worker temp files.
+gradle.projectsEvaluated {
+    def app = gradle.rootProject.project(':app')
+    app.tasks.register('exportIntegrationClasspath') {
+        def unit = app.tasks.named('testDebugUnitTest', Test)
+        dependsOn(unit.map { it.classpath })
+        doLast {
+            def output = app.layout.buildDirectory.dir('integration').get().asFile
+            output.mkdirs()
+            new File(output, 'classpath').text = unit.get().classpath.filter { it.exists() }.asPath
+            new File(output, 'gradle-home').text = gradle.gradleHomeDir.absolutePath
+        }
+    }
+}

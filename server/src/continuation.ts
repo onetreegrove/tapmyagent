@@ -1,0 +1,94 @@
+import { createHash } from "node:crypto";
+import type { Database } from "bun:sqlite";
+import type { Desktop } from "./desktop";
+import type { Device } from "./registry";
+
+export type Submission = {threadId:string, revision:string, text:string};
+export type Outcome = "submitted" | "unknown" | "conflict";
+export interface Bridge {
+    online():boolean;
+    submit(request:Submission):Promise<Outcome>;
+}
+type Receipt = {
+    device:string, client:string, thread:string, project:string, revision:string,
+    step:number, digest:string, status:Outcome|"confirmed"|"sending"|"cancelled"
+};
+const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
+const validId=(id:unknown)=>typeof id==="string" && /^[a-zA-Z0-9][a-zA-Z0-9-]{0,95}$/.test(id);
+export function validMessage(text:unknown):text is string {
+    return typeof text==="string" && !!text && text===text.trim() && !text.includes("\0") &&
+        Buffer.byteLength(text)<=8192 && Buffer.from(text).toString()===text;
+}
+
+// Only a newly indexed user step at the expected position is evidence of delivery.
+export class Continuation {
+    constructor(private db:Database,private desktop:Desktop,private bridge:Bridge){
+        db.exec(`CREATE TABLE IF NOT EXISTS agy_delivery(
+            device TEXT,client TEXT,thread TEXT,project TEXT,revision TEXT,step INTEGER,
+            digest TEXT,status TEXT,PRIMARY KEY(device,client));
+            CREATE UNIQUE INDEX IF NOT EXISTS agy_inflight ON agy_delivery(thread)
+                WHERE status IN ('sending','submitted','unknown');`);
+        // An interrupted dispatch may already have reached the desktop. Never replay it.
+        db.run("UPDATE agy_delivery SET status='unknown' WHERE status='sending'");
+    }
+    online(){return this.bridge.online()}
+    private find(device:string,client:string){
+        return this.db.query<Receipt,[string,string]>("SELECT * FROM agy_delivery WHERE device=? AND client=?").get(device,client);
+    }
+    private update(r:Receipt,status:Receipt["status"]){
+        this.db.run("UPDATE agy_delivery SET status=? WHERE device=? AND client=? AND status IN ('sending','submitted','unknown')",
+            [status,r.device,r.client]);
+    }
+    private reconcile(r:Receipt){
+        if(["sending","submitted","unknown"].includes(r.status)){
+            try {
+                const body=this.desktop.appended(r.thread,r.project,r.step);
+                if(body!=null && hash(r.client+"\0"+body)===r.digest){
+                    this.update(r,"confirmed");
+                    return {status:"confirmed"};
+                }
+            } catch { /* Incomplete snapshots are not a rejection. */ }
+        }
+        return {status:r.status};
+    }
+    rpc(device:Device,method:string,p:any){
+        if(device.role!=="operator")throw Error("只读设备不可续聊");
+        const {clientId,threadId,revision,text}=p;
+        if(typeof clientId!=="string" || !/^[a-f0-9-]{36}$/.test(clientId) || !validId(threadId))throw Error("消息标识无效");
+        const prior=this.find(device.id,clientId);
+        if(prior && prior.thread!==threadId)throw Error("消息标识冲突");
+        if(method==="agy/receipt"){
+            if(prior)return this.reconcile(prior);
+            // A status lookup racing a delayed first request fences it off permanently.
+            this.db.run("INSERT INTO agy_delivery(device,client,thread,status) VALUES(?,?,?,'cancelled')",
+                [device.id,clientId,threadId]);
+            return {status:"cancelled"};
+        }
+        if(method!=="agy/continue" || !validMessage(text) || typeof revision!=="string" ||
+            !/^[a-f0-9]{64}$/.test(revision))throw Error("仅支持 8192 字节以内的文本");
+        const digest=hash(clientId+"\0"+text);
+        if(prior){
+            if(prior.status==="cancelled")return {status:prior.status};
+            if(prior.digest!==digest || prior.revision!==revision)throw Error("消息标识冲突");
+            return this.reconcile(prior);
+        }
+        const pending=this.db.query<Receipt,[string]>("SELECT * FROM agy_delivery WHERE thread=? AND status IN ('sending','submitted','unknown')").get(threadId);
+        if(pending && this.reconcile(pending).status!=="confirmed")return {status:"busy"};
+        if(!this.online())return {status:"offline"};
+        let head;
+        try{head=this.desktop.head(threadId)}catch{return {status:"conflict"}}
+        if(!head || head.revision!==revision)return {status:"conflict"};
+        const r:Receipt={device:device.id,client:clientId,thread:threadId,project:head.project,
+            revision,step:head.step,digest,status:"sending"};
+        this.db.run("INSERT INTO agy_delivery VALUES(?,?,?,?,?,?,?,?)",
+            [r.device,r.client,r.thread,r.project,r.revision,r.step,r.digest,r.status]);
+        // Commit before dispatch. Status polling is read-only with respect to AGY.
+        void this.dispatch(r,{threadId,revision,text}).catch(()=>{ /* receipt remains reserved */ });
+        return {status:"sending"};
+    }
+    private async dispatch(r:Receipt,request:Submission){
+        let status:Outcome;
+        try{ status=await this.bridge.submit(request) }catch{ status="unknown" }
+        this.update(r,status);
+    }
+}

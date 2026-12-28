@@ -1,0 +1,10 @@
+{
+  "host": "10.130.0.141",
+  "port": 8393,
+  "desktopVersion": "2.43.1",
+  "desktopPlist": "/Applications/Antigravity.app/Contents/Info.plist",
+  "bun": "~/.bun/bin/bun",
+  "node": "~/.volta/bin/node",
+  "shared": "~/Library/CodexSharePilot",
+  "desktopHome": "~/.gemini"
+}
