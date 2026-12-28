@@ -131,7 +131,7 @@ export class Desktop {
             if(!project||!/^[-a-z0-9]{1,96}$/i.test(id))return [];
             const at=Math.floor(Date.parse(r.last_modified_time)/1000)||0;
             const active=!!r.not_fully_idle||r.status==="CASCADE_RUN_STATUS_RUNNING";
-            return [{id,sessionId:id,cwd:project.path,name:String(r.title||"桌面会话").slice(0,250),preview:"",
+            return [{id,sessionId:id,projectId:project.id,cwd:project.path,name:String(r.title||"桌面会话").slice(0,250),preview:"",
                 createdAt:at,updatedAt:at,recencyAt:at,historyMode:"paginated",modelProvider:"agy-desktop",
                 canAcceptDirectInput:false,source:"app",status:{type:active?"active":"idle",activeFlags:[]},stepCount:r.step_count}];
         });

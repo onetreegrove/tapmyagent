@@ -252,7 +252,10 @@ private data class StoredSettings(
         return ServerSettings(
             gateways = gateways.map { it.profile },
             proxies = proxies.map { it.toDomain(referenceCounts[it.id] ?: 0) },
-            activeServerId = activeServerId,
+            // Wait for live discovery before connecting to an incompatible cached engine.
+            activeServerId = activeServerId?.takeIf { id ->
+                gateways.any { stored -> stored.profile.targets.any { it.id == id && it.engine.available } }
+            },
         )
     }
 }

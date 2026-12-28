@@ -1,6 +1,7 @@
 import { readFileSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
+import { ActivityIndex, activityStream } from "./activity";
 import { Registry } from "./registry";
 import { Engines, type EngineAdapter, type Stream } from "./engines";
 import { builtins } from "./builtins";
@@ -15,7 +16,7 @@ export function secret(path:string){
 
 type Client={
     route:string, token:string, peer:number, init:boolean,
-    adapter?:EngineAdapter, stream?:Stream, subscribed?:string
+    adapter?:EngineAdapter, stream?:Stream, activity?:ActivityIndex, subscribed?:string
 };
 type Peer=ServerWebSocket<Client>;
 
@@ -56,13 +57,20 @@ export function serve(reg:Registry,engines:Engines,config:{
                 peers.add(ws);
                 const d=ws.data;
                 try{
-                    d.stream=d.adapter?.open?.({
+                    if (d.adapter?.open) d.stream=activityStream(d.adapter.open,{
                         send:line=>{
                             if(ws.readyState===1 && authorized(d))transmit(ws,line);
                             else ws.close(1008,"revoked");
                         },
                         close:()=>ws.close(1011,"engine unavailable")
-                    });
+                    },!!d.adapter.nativeProjects);
+                    if (d.adapter?.rpc) {
+                        const adapter=d.adapter;
+                        d.activity=new ActivityIndex(async (method,params)=>{
+                            if (!authorized(d) || ws.readyState!==1) throw Error("设备已断开");
+                            return adapter.rpc!({peer:d.peer,token:d.token,method,params,hasId:true});
+                        },!!adapter.nativeProjects);
+                    }
                 }catch{ws.close(1011,"engine unavailable")}
             },
             close(ws){
@@ -84,7 +92,9 @@ export function serve(reg:Registry,engines:Engines,config:{
                     q=JSON.parse(raw);
                     if(!q.method||(!d.init&&q.method!=="initialize"))throw Error();
                     let result;
-                    if(d.adapter?.rpc){
+                    if(q.method==="activity/list" && d.activity && q.id!=null) {
+                        result=await d.activity.list(q.params??{});
+                    }else if(d.adapter?.rpc){
                         result=await d.adapter.rpc({peer:d.peer,token:d.token,method:q.method,params:q.params??{},hasId:q.id!=null});
                         if(q.method==="initialize")result={protocol:"agent-v1",engineId:d.adapter.id};
                     }else if(q.method==="initialize"){

@@ -22,14 +22,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -204,77 +197,6 @@ internal fun RefreshableDrawerList(
 }
 
 @Composable
-internal fun DrawerRecentHeader(
-    desktop: Boolean,
-    groupByProject: Boolean,
-    refreshEnabled: Boolean,
-    onNewConversation: () -> Unit,
-    onSearch: () -> Unit,
-    onGroupByProjectChange: (Boolean) -> Unit,
-    onRefresh: () -> Unit,
-) {
-    var menuExpanded by remember { mutableStateOf(false) }
-
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = "最近会话",
-            modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        IconButton(onClick = onNewConversation) {
-            if (desktop) Icon(Icons.Rounded.Folder, contentDescription = "桌面项目")
-            else Icon(Icons.Rounded.Add, contentDescription = "新建任务")
-        }
-        if (groupByProject) {
-            IconButton(onClick = { onGroupByProjectChange(false) }) {
-                Icon(Icons.Rounded.Folder, contentDescription = "关闭按项目分组")
-            }
-        }
-        Box {
-            IconButton(onClick = { menuExpanded = true }) {
-                Icon(Icons.Rounded.MoreVert, contentDescription = "更多会话操作")
-            }
-            DropdownMenu(
-                expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false },
-            ) {
-                DropdownMenuItem(
-                    text = { Text("搜索会话") },
-                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                    onClick = {
-                        menuExpanded = false
-                        onSearch()
-                    },
-                )
-                if (!groupByProject) {
-                    DropdownMenuItem(
-                        text = { Text("按项目分组") },
-                        leadingIcon = { Icon(Icons.Rounded.Folder, contentDescription = null) },
-                        onClick = {
-                            menuExpanded = false
-                            onGroupByProjectChange(true)
-                        },
-                    )
-                }
-                DropdownMenuItem(
-                    text = { Text("刷新会话列表") },
-                    leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
-                    enabled = refreshEnabled,
-                    onClick = {
-                        menuExpanded = false
-                        onRefresh()
-                    },
-                )
-            }
-        }
-    }
-}
-
-@Composable
 internal fun DrawerSearchHeader(
     limitedRuntime: Boolean,
     searchTerm: String,
@@ -282,11 +204,12 @@ internal fun DrawerSearchHeader(
     onSearch: (String) -> Unit,
     onShowArchived: (Boolean) -> Unit,
     onBack: () -> Unit,
+    autoFocus: Boolean,
 ) {
     val focusRequester = remember { FocusRequester() }
 
-    LaunchedEffect(Unit) {
-        focusRequester.requestFocus()
+    LaunchedEffect(autoFocus) {
+        if (autoFocus) focusRequester.requestFocus()
     }
 
     Column {
@@ -301,7 +224,7 @@ internal fun DrawerSearchHeader(
                 value = searchTerm,
                 onValueChange = onSearch,
                 modifier = Modifier.weight(1f).focusRequester(focusRequester),
-                placeholder = { Text("搜索会话") },
+                placeholder = { Text("搜索项目或会话") },
                 trailingIcon = {
                     if (searchTerm.isNotBlank()) {
                         IconButton(onClick = { onSearch("") }) {

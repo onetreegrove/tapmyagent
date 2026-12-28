@@ -11,13 +11,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Circle
-import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Folder
@@ -45,63 +46,68 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.tapmyagent.android.domain.ActivityGroup
+import com.tapmyagent.android.domain.ActivityProject
 import com.tapmyagent.android.domain.DraftSummary
 import com.tapmyagent.android.domain.DraftTarget
-import com.tapmyagent.android.domain.RecentProject
-import com.tapmyagent.android.domain.ThreadRuntimeStatus
 import com.tapmyagent.android.domain.ThreadAttention
+import com.tapmyagent.android.domain.ThreadRuntimeStatus
 import com.tapmyagent.android.domain.ThreadSummary
 import com.tapmyagent.android.domain.projectName
 import com.tapmyagent.android.ui.theme.statusColors
 
 @Composable
-internal fun ProjectHeader(
-    project: RecentProject,
+internal fun ActivityGroupHeader(
+    group: ActivityGroup,
     canCreate: Boolean,
     expanded: Boolean,
     active: Boolean,
     onToggle: () -> Unit,
     onNewTask: () -> Unit,
 ) {
+    val project = group as? ActivityProject
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onToggle)
-            .padding(start = 8.dp, top = 9.dp, bottom = 9.dp),
+            .heightIn(min = 46.dp)
+            .clickable(onClickLabel = if (expanded) "收起分组" else "展开分组", onClick = onToggle)
+            .padding(start = 8.dp, top = 5.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
             imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-            contentDescription = if (expanded) "收起项目" else "展开项目",
+            contentDescription = if (expanded) "已展开" else "已收起",
             modifier = Modifier.size(20.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Icon(
+        if (project != null) Icon(
             Icons.Rounded.Folder,
             contentDescription = null,
             modifier = Modifier.padding(horizontal = 8.dp),
             tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.weight(1f).padding(start = if (project == null) 8.dp else 0.dp)) {
             Text(
-                project.name,
+                group.name,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.titleSmall,
                 color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
             )
-            if (canCreate) Text(
-                project.path,
+            if (project != null && project.folders.isNotEmpty()) Text(
+                project.folders.joinToString(" · "),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        Text(group.count.toString(), style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 8.dp))
         if (canCreate) IconButton(onClick = onNewTask) {
             Icon(
                 Icons.Rounded.Add,
-                contentDescription = "在「${project.name}」中新建会话",
+                contentDescription = "在「${group.name}」中新建会话",
             )
         }
     }
@@ -116,16 +122,11 @@ internal fun threadDraftsById(
     }
 }
 
+// Membership comes from the entire catalog. A collapsed or unpaged thread stays in its group.
 internal fun unlistedThreadDrafts(
-    threads: List<ThreadSummary>,
+    missingIds: Set<String>,
     drafts: List<DraftSummary>,
-): List<DraftSummary> {
-    val listedThreadIds = threads.mapTo(mutableSetOf(), ThreadSummary::id)
-    return drafts.filter { draft ->
-        val threadId = (draft.key.target as? DraftTarget.Thread)?.id
-        threadId != null && threadId !in listedThreadIds
-    }
-}
+): List<DraftSummary> = drafts.filter { (it.key.target as? DraftTarget.Thread)?.id in missingIds }
 
 internal fun isThreadSelected(
     serverId: String,
@@ -182,7 +183,7 @@ internal fun DrawerThreadItem(
         title = thread.title,
         subtitle = buildString {
             if (showProject) {
-                append(projectName(thread.cwd))
+                append(thread.projectName ?: projectName(thread.cwd))
                 append(" · ")
             }
             append(relativeTime(thread.recencyAt ?: thread.updatedAt))
@@ -370,7 +371,7 @@ internal fun ThreadActionsDialog(
                     ) {
                         Text("保存名称")
                     }
-                    OutlinedButton(onClick = onFork, modifier = Modifier.fillMaxWidth()) {
+                    if (!limitedRuntime) OutlinedButton(onClick = onFork, modifier = Modifier.fillMaxWidth()) {
                         Text("分叉会话")
                     }
                     if (!limitedRuntime) OutlinedButton(onClick = onArchive, modifier = Modifier.fillMaxWidth()) {

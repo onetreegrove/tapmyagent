@@ -7,6 +7,24 @@ import com.tapmyagent.android.domain.ThreadAttention
 internal class TaskPreferences(context: Context) {
     private val data = context.applicationContext.getSharedPreferences("task_center", Context.MODE_PRIVATE)
 
+    fun activityByProject(server: String) = data.getBoolean("$server:activity-projects", false)
+
+    fun setActivityByProject(server: String, enabled: Boolean) {
+        data.edit().putBoolean("$server:activity-projects", enabled).apply()
+    }
+
+    private fun activityKey(server: String, byProject: Boolean) =
+        "$server:activity:" + if (byProject) "projects" else "time"
+
+    fun activityOverrides(server: String, byProject: Boolean): Map<String, Boolean> =
+        data.getStringSet(activityKey(server, byProject), null).orEmpty()
+            .associate { it.drop(1) to it.startsWith("+") }
+
+    fun setActivityOverrides(server: String, byProject: Boolean, overrides: Map<String, Boolean>) {
+        val entries = overrides.mapTo(mutableSetOf()) { (id, open) -> (if (open) "+" else "-") + id }
+        data.edit().putStringSet(activityKey(server, byProject), entries).apply()
+    }
+
     fun unread(server: String): Map<String, ThreadAttention> {
         val prefix = "$server:result:"
         return data.all.mapNotNull { (key, value) ->

@@ -3,9 +3,6 @@ package com.tapmyagent.android.ui.components
 import com.tapmyagent.android.domain.DraftKey
 import com.tapmyagent.android.domain.DraftSummary
 import com.tapmyagent.android.domain.DraftTarget
-import com.tapmyagent.android.domain.ThreadHistoryMode
-import com.tapmyagent.android.domain.ThreadRuntimeStatus
-import com.tapmyagent.android.domain.ThreadSummary
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -24,13 +21,13 @@ class DrawerDraftsTest {
     }
 
     @Test
-    fun onlyDraftsMissingFromRecentConversationsAreListedSeparately() {
+    fun onlyDraftsConfirmedMissingFromFullCatalogAreListedSeparately() {
         val listed = draft(DraftTarget.Thread("thread-1"))
         val unlisted = draft(DraftTarget.Thread("thread-2"))
 
         assertEquals(
             listOf(unlisted),
-            unlistedThreadDrafts(listOf(thread("thread-1")), listOf(listed, unlisted)),
+            unlistedThreadDrafts(setOf("thread-2"), listOf(listed, unlisted)),
         )
     }
 
@@ -60,18 +57,5 @@ class DrawerDraftsTest {
         attachmentCount = 0,
         updatedAtMillis = 1,
         revision = "revision-${target.id}",
-    )
-
-    private fun thread(id: String) = ThreadSummary(
-        id = id,
-        sessionId = id,
-        title = id,
-        preview = "",
-        cwd = "/workspace/app",
-        createdAt = 1,
-        updatedAt = 1,
-        recencyAt = 1,
-        status = ThreadRuntimeStatus.IDLE,
-        historyMode = ThreadHistoryMode.PAGINATED,
     )
 }

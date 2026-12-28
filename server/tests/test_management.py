@@ -1,6 +1,8 @@
 from contextlib import closing
+import errno
 import json
 import runpy
+import socket
 import sqlite3
 import tempfile
 import unittest
@@ -25,8 +27,25 @@ class ManagementTest(unittest.TestCase):
         api.touch()
         mod = runpy.run_path(str(Path(__file__).parents[1]/"tapmyagent"))
         self.mode = mod["agy_mode"]
+        self.check_port = mod["check_port"]
         self.manage = mod["agy_receipts"]
         self.mode.__globals__.update(home=root,state=self.state,db=self.db,active=lambda: True,ready=lambda: True)
+
+    def test_restart_accepts_time_wait_but_rejects_live_listener(self):
+        with socket.socket() as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            address = listener.getsockname()
+            with self.assertRaises(OSError) as conflict:
+                self.check_port(address)
+            self.assertEqual(errno.EADDRINUSE, conflict.exception.errno)
+            with socket.create_connection(address, timeout=2) as client:
+                peer, _ = listener.accept()
+                # The server actively closes first, just like gateway shutdown.
+                peer.close()
+                self.assertEqual(b"", client.recv(1))
+        self.check_port(address)
 
     def test_enable_disable_keeps_other_settings(self):
         (self.state/"agy-connected").touch()

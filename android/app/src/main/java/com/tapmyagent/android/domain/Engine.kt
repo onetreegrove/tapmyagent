@@ -15,7 +15,8 @@ data class Engine(
     val status: String,
     val features: Set<String>,
 ) {
-    val compatible get() = protocol == "agent-v1" && "thread.list" in features
+    val compatible get() = protocol == "agent-v1" && "thread.list" in features &&
+        "activity.groups" in features && "activity.snapshots" in features
     val available get() = compatible && status in setOf("online", "history")
     val capabilities get() = EngineCapabilities(if (available) features else emptySet())
     val statusLabel get() = when {
@@ -28,7 +29,7 @@ data class Engine(
 }
 
 data class EngineCapabilities(private val features: Set<String> = emptySet()) {
-    val desktopProjects get() = "project.list" in features
+    val nativeProjects get() = "project.list" in features
     val runtimeTools get() = "runtime.full" in features
     val modelSelection get() = "model.select" in features
     val account get() = "account.read" in features
@@ -41,7 +42,8 @@ data class EngineCapabilities(private val features: Set<String> = emptySet()) {
         "thread/list", "thread/loaded/list", "thread/resume", "thread/read",
         "thread/turns/list", "thread/items/list", "thread/unsubscribe" -> "thread.list" in features
         "thread/start" -> newThreads
-        "project/list" -> desktopProjects
+        "project/list" -> nativeProjects
+        "activity/list" -> "activity.groups" in features && "activity.snapshots" in features
         "message/submit" -> submit
         "message/receipt" -> receipts
         "model/list" -> modelSelection

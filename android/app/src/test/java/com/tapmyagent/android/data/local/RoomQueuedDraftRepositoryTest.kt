@@ -2,6 +2,9 @@ package com.tapmyagent.android.data.local
 
 import com.tapmyagent.android.domain.ConversationDraft
 import com.tapmyagent.android.domain.DraftAttachment
+import com.tapmyagent.android.domain.ThreadOptions
+import com.tapmyagent.android.domain.projectDraftKey
+import com.tapmyagent.android.ui.screens.home.loadProjectDraft
 import com.tapmyagent.android.domain.TurnOptions
 import com.tapmyagent.android.domain.UserInputPart
 import java.nio.file.Files
@@ -63,6 +66,35 @@ class RoomQueuedDraftRepositoryTest {
 
             assertEquals(0, dao.entities.value.single().attachmentCount)
             assertEquals(replacement, restored)
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun oldNativeDraftCanMoveBeforeItsDebouncedSaveWithoutReappearing() = runTest {
+        val directory = Files.createTempDirectory(Path.of("/tmp"), "project-draft-test-").toFile()
+        val dao = MemoryDraftDao()
+        val endpoint = "wss://example"
+        val id = java.util.UUID.nameUUIDFromBytes("wss://example\u0000/first\u0000id1".toByteArray())
+        val draft = ConversationDraft.NewTask("server", id.toString(), "initial", "/first", ThreadOptions(),
+            listOf(DraftAttachment("file", UserInputPart.LocalImage("/first/picture.png"))), 1L, "a")
+        try {
+            RoomDraftRepository(dao, directory, Json, backgroundScope).save(draft)
+            val repository = RoomDraftRepository(dao, directory, Json, backgroundScope)
+            val stable = projectDraftKey("server", endpoint, "/second", "id1")
+            assertEquals(draft, repository.loadProjectDraft(stable, endpoint, "id1"))
+            assertEquals(null, repository.loadProjectDraft(stable, endpoint, "id2"))
+            assertEquals(draft, repository.loadProjectDraft(stable, endpoint, null, draft.draftId))
+            val editing = draft.copy(message = "edited", revision = "b")
+            repository.schedule(editing)
+            val moved = editing.copy(draftId = stable.target.id, cwd = "/second", revision = "c")
+            repository.save(moved)
+            repository.deleteIfRevision(editing.key, editing.revision)
+            val reopened = RoomDraftRepository(dao, directory, Json, backgroundScope)
+            assertEquals(null, reopened.load(draft.key))
+            assertEquals(moved, reopened.load(stable))
+            assertEquals(1, dao.entities.value.size)
         } finally {
             directory.deleteRecursively()
         }

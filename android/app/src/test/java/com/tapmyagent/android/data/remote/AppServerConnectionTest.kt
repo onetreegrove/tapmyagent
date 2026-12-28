@@ -36,7 +36,7 @@ internal suspend fun AppServerConnection.connectTestRuntime() {
     connect()
     verifyEngine(com.tapmyagent.android.domain.Engine(
         "test", "Test", "agent-v1", "online",
-        setOf("thread.list", "thread.create", "runtime.full", "model.select", "account.read"),
+        setOf("thread.list", "activity.groups", "activity.snapshots", "thread.create", "runtime.full", "model.select", "account.read"),
     ))
 }
 

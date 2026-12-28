@@ -137,7 +137,11 @@ internal class RoomDraftRepository(
     override suspend fun deleteIfRevision(key: DraftKey, revision: String) {
         persistenceLocks.getOrPut(key) { Mutex() }.withLock {
             val target = key.target.toStoredTarget()
-            if (dao.get(key.serverId, target.type, target.id)?.revision == revision) {
+            // A moved draft can still be waiting for its debounced write. In that case
+            // the row on disk is its predecessor, which must not reappear on restart.
+            val pendingSave = pending.value[key] as? PendingMutation.Save
+            if (pendingSave?.draft?.revision == revision ||
+                dao.get(key.serverId, target.type, target.id)?.revision == revision) {
                 dao.delete(key.serverId, target.type, target.id)
                 deleteAttachmentDirectory(key)
             }

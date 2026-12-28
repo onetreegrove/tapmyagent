@@ -32,18 +32,55 @@ class MobileWorkflowTest {
         val saved = editor.storedProjectDraft(key)
         assertEquals(key, saved.key)
         val fresh = NewTaskUiState(serverId = "mac", cwd = "/repo")
-        val next = fresh.restoreProjectDraft(saved)
+        val next = fresh.restoreProjectDraft(saved, "wss://one")
         assertEquals(editor.message, next.message)
         assertEquals(editor.attachments, next.attachments)
         assertEquals(editor.options, next.options)
-        assertThrows(IllegalArgumentException::class.java) { fresh.copy(cwd = "/other").restoreProjectDraft(saved) }
-        assertThrows(IllegalArgumentException::class.java) { fresh.copy(serverId = "x").restoreProjectDraft(saved) }
+        assertThrows(IllegalArgumentException::class.java) { fresh.copy(cwd = "/other").restoreProjectDraft(saved, "wss://one") }
+        assertThrows(IllegalArgumentException::class.java) { fresh.copy(serverId = "x").restoreProjectDraft(saved, "wss://one") }
+    }
+
+    @Test fun nativeProjectUsesStableIdentityAndChecksTheOldDraftAgainstItsOwnRoot() {
+        val endpoint = "wss://one"
+        val native = projectDraftKey("mac", endpoint, "/repo", "project-a")
+        assertEquals(native, projectDraftKey("mac", endpoint, "/new", "project-a"))
+        val legacy = java.util.UUID.nameUUIDFromBytes("wss://one\u0000/repo\u0000project-a".toByteArray())
+        val old = DraftKey("mac", DraftTarget.NewTask(legacy.toString()))
+        for (id in listOf(old, native)) {
+            val saved = editor.storedProjectDraft(id)
+            val target = NewTaskUiState(serverId = "mac", cwd = "/new", projectId = "project-a")
+            val restored = target.restoreProjectDraft(saved, endpoint)
+            assertEquals("/new", restored.cwd)
+            assertEquals(editor.attachments, restored.attachments)
+            val edited = restored.copy(message = "edited").storedProjectDraft(id)
+            assertTrue(edited.key.matchesProject(endpoint, edited.cwd, "project-a"))
+            assertFalse(edited.key.matchesProject(endpoint, edited.cwd, "project-b"))
+            assertThrows(IllegalArgumentException::class.java) { target.restoreProjectDraft(saved, "wss://two") }
+            assertThrows(IllegalArgumentException::class.java) {
+                target.copy(projectId = "project-b").restoreProjectDraft(saved, endpoint)
+            }
+        }
+    }
+
+    @Test fun recoveringAnOrphanRequiresAProjectAndKeepsAttachmentsAndSafePermissions() {
+        val saved = editor.copy(options = editor.options.withMode(PermissionMode.FULL)).storedProjectDraft(key)
+        val empty = NewTaskUiState(serverId = "mac")
+        val restored = empty.restoreProjectDraft(saved, "wss://one", recovery = true)
+        assertTrue(restored.cwd.isBlank())
+        assertEquals(editor.message, restored.message)
+        assertEquals(editor.attachments, restored.attachments)
+        assertEquals(PermissionMode.MANUAL, restored.options.permissionLabel().mode)
+        assertTrue(restored.draftNotice.orEmpty().contains("重新选择项目"))
+        assertThrows(IllegalArgumentException::class.java) { editor.restoreProjectDraft(saved, "wss://one", recovery = true) }
+        assertThrows(IllegalArgumentException::class.java) {
+            empty.copy(serverId = "other").restoreProjectDraft(saved, "wss://one", recovery = true)
+        }
     }
 
     @Test fun restoredProjectDraftNeverReappliesFullAccess() {
         listOf(editor.options.withMode(PermissionMode.FULL),
             ThreadOptions(configJson = """{"sandbox_mode":"danger-full-access"}""")).forEach { options ->
-            val next = editor.restoreProjectDraft(editor.copy(options = options).storedProjectDraft(key))
+            val next = editor.restoreProjectDraft(editor.copy(options = options).storedProjectDraft(key), "wss://one")
             assertEquals(PermissionMode.MANUAL, next.options.permissionLabel().mode)
             assertTrue(next.draftNotice.orEmpty().contains("手动审批"))
         }

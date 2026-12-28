@@ -10,7 +10,7 @@ type Subscription = {operator:boolean,watch:Map<string,string>};
 export function desktopAvailability(adapter:DesktopAdapter,receipts:boolean,writable:boolean):Availability {
     adapter.catalog();
     const online=adapter.isRunning();
-    const capabilities=["thread.list","project.list","thread.watch"];
+    const capabilities=["thread.list","thread.watch"];
     if(receipts)capabilities.push("message.receipt");
     if(online && writable)capabilities.push("message.submit");
     return {status:online?"online":"history",capabilities};

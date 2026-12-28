@@ -255,33 +255,31 @@ class AgentRepository internal constructor(
         api(serverId, retryFailed = true)
     }
 
-    internal suspend fun projectCatalog(serverId: String): DesktopCatalog =
-        connections.connection(serverId, false).connection.desktopCatalog()
+    internal fun activityByProject(serverId: String) = serverStore.tasks.activityByProject(serverId)
 
-    suspend fun threadPage(
+    internal fun setActivityByProject(serverId: String, enabled: Boolean) =
+        serverStore.tasks.setActivityByProject(serverId, enabled)
+
+    internal fun activityOverrides(serverId: String, byProject: Boolean) =
+        serverStore.tasks.activityOverrides(serverId, byProject)
+
+    internal fun setActivityOverrides(serverId: String, byProject: Boolean, overrides: Map<String, Boolean>) =
+        serverStore.tasks.setActivityOverrides(serverId, byProject, overrides)
+
+    internal suspend fun activityPage(
         serverId: String,
         cursor: String? = null,
-        cwd: String? = null,
+        groupKey: String? = null,
         archived: Boolean = false,
-        searchTerm: String? = null,
-        sortKey: ThreadSortKey = ThreadSortKey.RECENCY_AT,
-        sortDirection: SortDirection = SortDirection.DESC,
-        modelProviders: List<String> = emptyList(),
-        sourceKinds: Set<ThreadSourceKind> = emptySet(),
-    ): ThreadPage {
-        val response = api(serverId).listThreads(
-            cursor = cursor,
-            cwd = cwd,
-            archived = archived,
-            searchTerm = searchTerm,
-            sortKey = sortKey,
-            sortDirection = sortDirection,
-            modelProviders = modelProviders,
-            sourceKinds = sourceKinds,
-        )
-        return ThreadPage(
-            data = response.requiredArray("data").map { ProtocolMapper.threadSummary(it.jsonObject) },
-            nextCursor = response.optionalString("nextCursor"),
+        searchTerm: String = "",
+        refresh: Boolean = false,
+        focusId: String? = null,
+        window: ActivityWindow = ActivityWindow.local(),
+        draftIds: Set<String> = emptySet(),
+        snapshotId: String? = null,
+    ): ActivityPage = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        connections.connection(serverId, false).connection.activityPage(
+            cursor, groupKey, archived, searchTerm, refresh, focusId, window, draftIds, snapshotId,
         )
     }
 
@@ -352,11 +350,12 @@ class AgentRepository internal constructor(
         serverId: String,
         cwd: String,
         options: ThreadOptions = ThreadOptions(),
+        projectId: String? = null,
     ): String {
         require(awaitServer(serverId).engine.capabilities.newThreads) { "此服务仅支持在原会话续聊" }
         val normalizedCwd = cwd.trim()
         require(normalizedCwd.isNotEmpty()) { "请输入服务端项目路径" }
-        val snapshot = ProtocolMapper.threadMetadata(api(serverId).startThread(normalizedCwd, options))
+        val snapshot = ProtocolMapper.threadMetadata(api(serverId).startThread(normalizedCwd, options, projectId))
         val profile = awaitServer(serverId)
         val state = snapshot.toConversationState(profile)
         conversations[ConversationKey(serverId, snapshot.summary.id)] = MutableStateFlow(state)

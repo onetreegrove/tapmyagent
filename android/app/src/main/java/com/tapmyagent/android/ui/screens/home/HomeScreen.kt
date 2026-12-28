@@ -76,7 +76,7 @@ import com.tapmyagent.android.domain.DraftAttachment
 import com.tapmyagent.android.domain.FeatureEntry
 import com.tapmyagent.android.domain.ModelOption
 import com.tapmyagent.android.domain.Personality
-import com.tapmyagent.android.domain.RecentProject
+import com.tapmyagent.android.domain.ActivityProject
 import com.tapmyagent.android.domain.QuickPhrase
 import com.tapmyagent.android.domain.SandboxMode
 import com.tapmyagent.android.domain.ThreadOptions
@@ -135,23 +135,11 @@ fun HomeScreen(
     val quickPhraseState by quickPhraseViewModel.state.collectAsStateWithLifecycle()
     val activeServer = state.activeServer
     val features = activeServer?.engine?.capabilities
-    val projectCatalog = features?.desktopProjects == true
     val limitedRuntime = features?.runtimeTools != true
-    var showProjectMenu by remember { mutableStateOf(false) }
-    var desktop by remember(activeServer?.id) { mutableStateOf<com.tapmyagent.android.domain.DesktopCatalog?>(null) }
-    var refresh by remember { mutableIntStateOf(0) }
-    var loadError by remember(activeServer?.id) { mutableStateOf(false) }
-    val connected = activeServer != null && state.connectionStatuses[activeServer.id] is ConnectionStatus.Connected
-    LaunchedEffect(activeServer?.id, connected, refresh, features) {
-        if (activeServer != null && projectCatalog && connected) {
-            while (true) {
-                com.tapmyagent.android.util.runSuspendCatching { newTaskViewModel.directories(activeServer.id) }
-                    .onSuccess { desktop = it; loadError = false }
-                    .onFailure { loadError = true }
-                kotlinx.coroutines.delay(15000)
-            }
-        }
+    val currentProject = state.recentProjects.singleOrNull {
+        it.path == newTaskState.cwd && it.projectId == newTaskState.projectId
     }
+    var showProjectMenu by remember { mutableStateOf(false) }
     var showCustomPathDialog by remember { mutableStateOf(false) }
     var showOptions by remember { mutableStateOf(false) }
     val imageLoader = remember(newTaskViewModel, newTaskState.serverId) {
@@ -173,7 +161,7 @@ fun HomeScreen(
         }
     }
     LifecycleResumeEffect(viewModel) {
-        viewModel.reloadThreads()
+        viewModel.reloadIfIdle()
         onPauseOrDispose {}
     }
     LifecycleResumeEffect(state.activeServerId) {
@@ -183,13 +171,13 @@ fun HomeScreen(
 
     LaunchedEffect(
         state.activeServerId,
-        state.projects,
+        state.recentProjects,
         newTaskState.cwd,
         newTaskState.restoring,
     ) {
-        if (!newTaskState.restoring && newTaskState.cwd.isBlank() &&
+        if (features?.newThreads == true && features.runtimeTools && !newTaskState.restoring && newTaskState.cwd.isBlank() &&
             newTaskState.message.isBlank() && newTaskState.attachments.isEmpty()) {
-            state.projects.firstOrNull()?.path?.let(newTaskViewModel::updateCwd)
+            state.recentProjects.firstOrNull()?.let { newTaskViewModel.updateCwd(it.path, it.projectId) }
         }
     }
     LaunchedEffect(
@@ -235,8 +223,8 @@ fun HomeScreen(
                     conversation = null,
                     newConversationTitle = if (limitedRuntime) activeServer.engine.name else "新建任务",
                     limitedRuntime = limitedRuntime,
-                    permission = if (limitedRuntime) com.tapmyagent.android.domain.PermissionLabel(if (desktop?.continuation == true) "可续聊" else "只读") else newTaskState.options.permissionLabel(),
-                    newConversationSubtitle = if (projectCatalog) "项目" else if (limitedRuntime) "会话" else if (newTaskState.cwd.isBlank()) "选择项目" else projectName(newTaskState.cwd),
+                    permission = if (limitedRuntime) com.tapmyagent.android.domain.PermissionLabel(if (features?.submit == true) "可续聊" else "只读") else newTaskState.options.permissionLabel(),
+                    newConversationSubtitle = if (limitedRuntime) "会话" else if (newTaskState.cwd.isBlank()) "选择项目" else currentProject?.name ?: projectName(newTaskState.cwd),
                     rateLimitsState = rateLimitsState,
                     connectionStatus = state.connectionStatuses[activeServer.id] ?: ConnectionStatus.Disconnected,
                     onReconnect = { viewModel.reconnectServer(activeServer.id) },
@@ -264,24 +252,11 @@ fun HomeScreen(
                 Text("暂无可用引擎，请在侧边栏刷新服务器")
             }
 
-            projectCatalog -> com.tapmyagent.android.ui.projects.DesktopProjects(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                catalog = desktop, connected = connected, failed = loadError,
-                refresh = { if (connected) refresh++ else viewModel.reconnectServer(activeServer.id) },
-                open = onOpenConversation,
-            )
             features?.newThreads != true || !features.runtimeTools -> {
-                androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize().padding(padding)) {
-                    if (state.recentThreads.isEmpty()) item {
-                        Text(if (state.isLoading) "正在同步…" else "暂无会话", Modifier.padding(20.dp))
-                    }
-                    items(state.recentThreads.size) { index ->
-                        val thread = state.recentThreads[index]
-                        androidx.compose.material3.TextButton(
-                            onClick = { onOpenConversation(thread.id) }, modifier = Modifier.fillMaxWidth()
-                        ) { Text(thread.title) }
-                    }
-                }
+                com.tapmyagent.android.ui.components.ActivityBrowser(
+                    state = state, viewModel = viewModel, onOpen = onOpenConversation,
+                    modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp),
+                )
             }
             else -> NewTaskContent(
                 limitedRuntime = limitedRuntime,
@@ -307,11 +282,9 @@ fun HomeScreen(
                 attachments = newTaskState.attachments,
                 modelLabel = if (limitedRuntime) "默认模型" else composerModelLabel(newTaskState.options.model, null, state.models),
                 cwd = newTaskState.cwd,
+                projectId = newTaskState.projectId,
                 projects = state.recentProjects,
                 projectSelectionKey = activeServer.id,
-                hasMoreProjects = state.recentNextCursor != null,
-                isLoadingMoreProjects = state.isLoadingMoreRecentProjects ||
-                    (!state.showArchived && state.searchTerm.isBlank() && (state.isLoading || state.isLoadingMore)),
                 resources = newTaskState.inputResources,
                 quickPhrases = quickPhraseState.phrases,
                 connectionStatus = state.connectionStatuses[state.activeServerId]
@@ -327,14 +300,13 @@ fun HomeScreen(
                 onProjectMenuExpandedChange = { showProjectMenu = it },
                 onDismissProjectMenu = { showProjectMenu = false },
                 onSelectProject = {
-                    newTaskViewModel.updateCwd(it)
+                    newTaskViewModel.updateCwd(it.path, it.projectId)
                     showProjectMenu = false
                 },
                 onSelectCustomPath = {
                     showProjectMenu = false
                     showCustomPathDialog = true
                 },
-                onLoadMoreProjects = viewModel::loadMoreRecentProjects,
                 onOpenOptions = { showOptions = true },
                 onAddQuickPhrase = quickPhraseViewModel::add,
                 onUpdateQuickPhrase = quickPhraseViewModel::update,
@@ -389,10 +361,9 @@ private fun NewTaskContent(
     attachments: List<DraftAttachment>,
     modelLabel: String,
     cwd: String,
-    projects: List<RecentProject>,
+    projectId: String?,
+    projects: List<ActivityProject>,
     projectSelectionKey: String,
-    hasMoreProjects: Boolean,
-    isLoadingMoreProjects: Boolean,
     resources: List<FeatureEntry>,
     quickPhrases: List<QuickPhrase>,
     connectionStatus: ConnectionStatus,
@@ -406,9 +377,8 @@ private fun NewTaskContent(
     onInputError: (Throwable) -> Unit,
     onProjectMenuExpandedChange: (Boolean) -> Unit,
     onDismissProjectMenu: () -> Unit,
-    onSelectProject: (String) -> Unit,
+    onSelectProject: (ActivityProject) -> Unit,
     onSelectCustomPath: () -> Unit,
-    onLoadMoreProjects: () -> Unit,
     onOpenOptions: () -> Unit,
     onAddQuickPhrase: (String) -> Unit,
     onUpdateQuickPhrase: (String, String) -> Unit,
@@ -447,17 +417,15 @@ private fun NewTaskContent(
                 Spacer(Modifier.height(28.dp))
                 ProjectSelector(
                     cwd = cwd,
+                    projectId = projectId,
                     projects = projects,
                     selectionKey = projectSelectionKey,
-                    hasMoreProjects = hasMoreProjects,
-                    isLoadingMoreProjects = isLoadingMoreProjects,
                     expanded = projectMenuExpanded,
                     enabled = !isCreating,
                     onExpandedChange = onProjectMenuExpandedChange,
                     onDismiss = onDismissProjectMenu,
                     onSelect = onSelectProject,
                     onSelectCustomPath = onSelectCustomPath,
-                    onLoadMore = onLoadMoreProjects,
                 )
             }
         }
@@ -517,23 +485,21 @@ private fun NewTaskContent(
 @Composable
 private fun ProjectSelector(
     cwd: String,
-    projects: List<RecentProject>,
+    projectId: String?,
+    projects: List<ActivityProject>,
     selectionKey: String,
-    hasMoreProjects: Boolean,
-    isLoadingMoreProjects: Boolean,
     expanded: Boolean,
     enabled: Boolean,
     onExpandedChange: (Boolean) -> Unit,
     onDismiss: () -> Unit,
-    onSelect: (String) -> Unit,
+    onSelect: (ActivityProject) -> Unit,
     onSelectCustomPath: () -> Unit,
-    onLoadMore: () -> Unit,
 ) {
     var visibleProjectLimit by rememberSaveable(selectionKey) {
         mutableIntStateOf(PROJECT_OPTION_PAGE_SIZE)
     }
-    val hasHiddenProjects = projects.size > visibleProjectLimit
-    val canLoadMoreProjects = hasHiddenProjects || hasMoreProjects
+    val selected = projects.singleOrNull { it.path == cwd && it.projectId == projectId }
+    val canLoadMoreProjects = projects.size > visibleProjectLimit
 
     ExposedDropdownMenuBox(
         expanded = expanded,
@@ -558,7 +524,7 @@ private fun ProjectSelector(
                 Icon(Icons.Rounded.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                     Text(
-                        if (cwd.isBlank()) "选择项目" else projectName(cwd),
+                        if (cwd.isBlank()) "选择项目" else selected?.name ?: projectName(cwd),
                         style = MaterialTheme.typography.titleSmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -595,26 +561,19 @@ private fun ProjectSelector(
                         }
                     },
                     trailingIcon = {
-                        if (cwd == project.path) Icon(Icons.Rounded.Check, contentDescription = "已选择")
+                        if (project == selected) Icon(Icons.Rounded.Check, contentDescription = "已选择")
                     },
-                    onClick = { onSelect(project.path) },
+                    onClick = { onSelect(project) },
                 )
             }
             if (canLoadMoreProjects) {
                 DropdownMenuItem(
                     text = { Text("加载更多项目") },
-                    trailingIcon = {
-                        if (isLoadingMoreProjects) {
-                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                        }
-                    },
-                    enabled = !isLoadingMoreProjects,
                     onClick = {
                         visibleProjectLimit = nextProjectOptionLimit(
                             currentLimit = visibleProjectLimit,
                             loadedProjectCount = projects.size,
                         )
-                        if (!hasHiddenProjects) onLoadMore()
                     },
                 )
             }

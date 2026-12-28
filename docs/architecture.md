@@ -1,6 +1,6 @@
 # TapMyAgent · Android 与网关的引擎发现架构
 
-本文将 [2026 年 12 月 27 日飞书评审稿](https://paoyoudocs.feishu.cn/docx/SqO0dCHbFoG61hxhXxecnx90nYf) 整理为项目内的设计基线，并补充 Android `0.1.6-test.10` 的实际行为。协议和适配器见[接入说明](engine-protocol.md)。部署、配对和停服命令见 [服务端使用说明](../server/README.md)。
+本文将 [2026 年 12 月 27 日飞书评审稿](https://paoyoudocs.feishu.cn/docx/SqO0dCHbFoG61hxhXxecnx90nYf) 整理为项目内的设计基线，并补充 Android `0.1.6-test.14` 的实际行为。协议和适配器见[接入说明](engine-protocol.md)。部署、配对和停服命令见 [服务端使用说明](../server/README.md)。
 
 **目标体验**是手机与 Mac 使用相同的桌面项目和原会话。每台手机只配对一次，随后在安卓侧边栏切换引擎。Mac 负责执行任务，手机断线不会主动取消桌面任务。
 
@@ -43,7 +43,7 @@ flowchart TD
 
 | 组件 | 当前职责 | 源码 |
 | --- | --- | --- |
-| Android | 配对、切换入口、按项目搜索与打开原会话 | [配对与事件处理](../android/app/src/main/java/com/tapmyagent/android/domain/AgentRepository.kt)、[项目界面](../android/app/src/main/java/com/tapmyagent/android/ui/projects/DesktopProjects.kt) |
+| Android | 配对、切换入口、按时间或项目浏览、搜索与打开原会话 | [配对与事件处理](../android/app/src/main/java/com/tapmyagent/android/domain/AgentRepository.kt)、[项目界面](../android/app/src/main/java/com/tapmyagent/android/ui/components/ActivityBrowser.kt) |
 | 网关 | TLS、设备认证、路径路由、连接回收、变更通知 | [gateway.ts](../server/src/gateway.ts)、[registry.ts](../server/src/registry.ts) |
 | Codex | 校验套接字所有者和权限，转发原协议，复用已有进程 | [codex.mjs](../server/src/codex.mjs) |
 | AGY | 版本检查、项目归属、只读提取、分页、会话订阅 | [desktop.ts](../server/src/desktop.ts)、[adapter.ts](../server/src/adapter.ts) |
@@ -63,7 +63,7 @@ Android 与 Mac 服务端共用一个项目根目录。跨端验证使用 [联�
 
 以主机、引擎和原始会话 ID 区分会话。AGY 从桌面配置读取项目 ID、名称和目录列表，用项目 ID 关联历史。多个文件夹或工作树可以属于同一项目。项目同名、路径相同或更换显示名称，都不应造成跨项目合并。
 
-为了复用安卓按目录分组的界面，适配器将项目映射成 `agy://<项目 ID>/<显示名称>`，作为分组字段传递。该字段不能直接用于本地文件操作。Mac 不要求为每个项目另配令牌，也不限制在某个预设父目录内。
+网关按原生项目 ID 建立目录，缺少 ID 时按唯一匹配的项目根目录或工作目录归组。AGY 的 `agy://` 工作目录仅作会话元数据，不能直接用于本地文件操作。Mac 不要求为每个项目另配令牌，也不限制在某个预设父目录内。
 
 ### 当前读取与后续续聊
 
@@ -90,7 +90,7 @@ sequenceDiagram
     end
 ```
 
-**读取路径。** `project/list` 返回项目和会话摘要。项目页连接期间约每 15 秒刷新一次。打开会话时 `thread/resume` 返回最近回合并注册观察，较早内容由 `thread/turns/list` 和 `thread/items/list` 分页加载。网关约每 1.6 秒比较已订阅会话的摘要及活跃回合，每连接最多观察 32 条。收到 `thread/changed` 后，安卓按会话加锁并刷新快照。
+**读取路径。** 网关通过 `activity/list` 按手机本地日期和原生项目提供完整计数、组内游标和分页会话摘要，详见[引擎接入协议](engine-protocol.md)。AGY 列表可见时约每 15 秒刷新一次。打开会话时 `thread/resume` 返回最近回合并注册观察，较早内容由 `thread/turns/list` 和 `thread/items/list` 分页加载。网关约每 1.6 秒比较已订阅会话的摘要及活跃回合，每连接最多观察 32 条。收到 `thread/changed` 后，安卓按会话加锁并刷新快照。
 
 **数据兼容性。** 读取器只接受已验证的 2.43.1 版本，区分带 WAL 的实时数据库和无 WAL 的静态快照。正文按 UTF-8 字节偏移还原。生成中的消息只采用已验证的可见字段，无法识别时等待最终索引。桌面退出后可能仍能查看缓存历史，不能将此视作引擎在线。
 

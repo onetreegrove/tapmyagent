@@ -47,15 +47,14 @@ export class DesktopAdapter {
         }
         if(method==="initialized")return {};
         if(method==="project/list"){
-            const {projects,threads}=this.catalog();
-            return {desktopOnline:this.isRunning(),continuation:writable,projects:projects.map(x=>({...x,count:threads.filter(t=>t.cwd===x.path).length})),
-                threads,readOnly:!writable};
+            const {projects}=this.catalog();
+            return page(projects.map(x=>({id:x.id,name:x.name,roots:x.folders.map(path=>({path}))})),p);
         }
 
         if(method==="thread/list"){
             const q=String(p.searchTerm||"").toLowerCase();
             const rows=p.archived||p.ancestorThreadId?[]:this.catalog().threads.filter(t=>
-                (!p.cwd||t.cwd===p.cwd)&&(!p.includedThreadIds||p.includedThreadIds.includes(t.id))&&
+                (p.projectId===undefined||t.projectId===p.projectId)&&(!p.cwd||t.cwd===p.cwd)&&(!p.includedThreadIds||p.includedThreadIds.includes(t.id))&&
                 (!q||(t.name+" "+t.cwd).toLowerCase().includes(q)));
             if(p.sortDirection==="asc")rows.reverse();
             return page(rows,p);

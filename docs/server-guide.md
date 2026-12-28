@@ -1,6 +1,6 @@
 # TapMyAgent 服务端命令与配置手册
 
-适用版本为 Android `0.1.6-test.10` 与支持 [gateway-v1](engine-protocol.md) 的 macOS 网关。**从 test.9 升级需同步更新网关并重新配对，旧版入口和草稿不迁移。** 请用已登录 Mac 桌面的同一普通用户打开终端或 SSH，所有命令都在 Mac 上执行，无需 `sudo`。
+适用版本为 Android `0.1.6-test.14` 与支持 [gateway-v1 和 activity/list](engine-protocol.md) 的 macOS 网关。**从 test.9 升级需同步更新网关并重新配对，旧版入口和草稿不迁移。** 请用已登录 Mac 桌面的同一普通用户打开终端或 SSH，所有命令都在 Mac 上执行，无需 `sudo`。
 
 [手机配对](#用现有网关配对) · [常用命令](#命令速查) · [配置](#配置文件和参数) · [首次安装](#首次安装新版网关) · [切换与回退](#切换与回退) · [回执](#核对续聊回执) · [排障](#常见问题)
 
@@ -135,6 +135,12 @@ nano "$HOME/Library/Application Support/TapMyAgent/server/config.local.json"
 - **修改地址或端口后**，重启网关并按新地址配对。Android 接受有效的 WSS 端口，端口变化无需重新构建。预览版使用私有证书时，主机变更仍需同步信任规则。变更 engines 后重启网关，已配对设备自动更新目录。
 - **更换证书时**，确认证书覆盖实际主机名或 IP。共享目录的 `tls.pem`、新版安装目录的 `mac-public.pem` 和 Android 的 `android/app/src/preview/res/raw/codex_share.pem` 应一致。同步公开证书后重启网关并重建 APK。私钥 `tls.key` 只保留在 Mac 共享目录。
 - **修改运行时路径时**，Bun、Node 路径会写入登录项，扩展也记录 Bun 路径。若出现「已有其他登录项」或「已有其他同名扩展」，先核实原安装与配置，避免直接覆盖。
+
+## 从 test.10 至 test.13 更新
+
+先运行 `tapmyagent agy-pending` 核对未完成的回执。备份安装目录，更新其中的 `server/src/` 和 `server/tapmyagent`，保留安装时写入的 Python 解释器首行、执行权限、网关配置、证书和设备数据库。管理脚本已修正重启时对刚关闭连接的端口检查。依赖没有变化。
+
+重启网关后运行 `tapmyagent status` 和 `tapmyagent engines`，确认可用引擎都有 `activity.groups` 和 `activity.snapshots`。手机覆盖安装 test.14 后可在侧边栏切换「聊天记录」和「按项目」，无需重新配对。回退时需要将客户端和网关同时还原到匹配的版本。
 
 ## 从 test.9 更新
 

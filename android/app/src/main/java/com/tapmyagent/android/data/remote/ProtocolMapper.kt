@@ -123,6 +123,9 @@ object ProtocolMapper {
         return ThreadSummary(
             id = thread.requiredString("id"),
             sessionId = thread.requiredString("sessionId"),
+            projectKey = thread.optionalString("projectKey"),
+            timeKey = thread.optionalString("timeKey"),
+            projectName = thread.optionalString("projectName"),
             title = name.ifEmpty { preview.lineSequence().firstOrNull().orEmpty().ifEmpty { "新会话" } },
             preview = preview,
             cwd = thread.requiredString("cwd"),
@@ -374,7 +377,7 @@ object ProtocolMapper {
                 method != "thread/goal/updated" &&
                 method != "thread/goal/cleared"
             ) ||
-            method == "turn/completed" ||
+            method == "project/changed" || method == "turn/completed" ||
             (
                 method == "item/started" &&
                     (itemStarted?.item is ConversationItem.UserMessage)

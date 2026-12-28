@@ -130,10 +130,11 @@ class AppServerApi(
         },
     ).jsonObject
 
-    suspend fun startThread(cwd: String, options: ThreadOptions = ThreadOptions()): JsonObject = connection.request(
+    suspend fun startThread(cwd: String, options: ThreadOptions = ThreadOptions(), projectId: String? = null): JsonObject = connection.request(
         "thread/start",
         buildJsonObject {
             put("cwd", cwd)
+            projectId?.let { put("projectId", it) }
             put("serviceName", CLIENT_NAME)
             put("historyMode", "paginated")
             options.model?.let { put("model", it) }

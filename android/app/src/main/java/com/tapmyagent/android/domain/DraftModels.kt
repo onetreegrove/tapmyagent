@@ -2,9 +2,19 @@ package com.tapmyagent.android.domain
 
 import java.util.UUID
 
-fun projectDraftKey(serverId: String, endpoint: String, cwd: String): DraftKey {
-    val id = java.util.UUID.nameUUIDFromBytes("$endpoint\u0000${cwd.trim()}".toByteArray())
-    return DraftKey(serverId, DraftTarget.NewTask(id.toString()))
+private fun taskKey(serverId: String, scope: String): DraftKey =
+    DraftKey(serverId, DraftTarget.NewTask(UUID.nameUUIDFromBytes(scope.toByteArray()).toString()))
+
+fun projectDraftKey(serverId: String, endpoint: String, cwd: String, projectId: String? = null): DraftKey {
+    // The first folder is editable. Only path-only projects use it as identity.
+    val scope = if (projectId == null) cwd.trim() else "project\u0000$projectId"
+    return taskKey(serverId, "$endpoint\u0000$scope")
+}
+
+internal fun DraftKey.matchesProject(endpoint: String, savedCwd: String, projectId: String?): Boolean {
+    if (this == projectDraftKey(serverId, endpoint, savedCwd, projectId)) return true
+    // test.13 included the saved (possibly no longer first) folder in native project keys.
+    return projectId != null && this == taskKey(serverId, "$endpoint\u0000${savedCwd.trim()}\u0000$projectId")
 }
 
 sealed interface DraftTarget {

@@ -10,6 +10,8 @@ import com.tapmyagent.android.domain.AgentRepository
 import com.tapmyagent.android.domain.ConversationDraft
 import com.tapmyagent.android.domain.DraftAttachment
 import com.tapmyagent.android.domain.DraftKey
+import com.tapmyagent.android.domain.DraftTarget
+import com.tapmyagent.android.domain.matchesProject
 import com.tapmyagent.android.domain.projectDraftKey
 import com.tapmyagent.android.domain.PermissionMode
 import com.tapmyagent.android.domain.permissionLabel
@@ -47,7 +49,10 @@ data class NewTaskUiState(
     val restoring: Boolean = true,
     val limitedRuntime: Boolean = false,
     val draftNotice: String? = null,
+    // Keep old keys resolvable until their draft has been sent or explicitly reassigned.
+    val originalDraftCwd: String? = null,
     val cwd: String = "",
+    val projectId: String? = null,
     val options: ThreadOptions = ThreadOptions(),
     val permissions: PermissionPreferences = PermissionPreferences(),
     val attachments: List<DraftAttachment> = emptyList(),
@@ -58,17 +63,52 @@ data class NewTaskUiState(
 )
 
 internal fun NewTaskUiState.storedProjectDraft(key: DraftKey) = ConversationDraft.NewTask(
-    key.serverId, key.target.id, message, cwd, options, attachments, System.currentTimeMillis(), newDraftRevision(),
+    key.serverId, key.target.id, message, originalDraftCwd ?: cwd, options, attachments, System.currentTimeMillis(), newDraftRevision(),
 )
 
-internal fun NewTaskUiState.restoreProjectDraft(saved: ConversationDraft.NewTask): NewTaskUiState {
-    require(saved.serverId == serverId && saved.cwd.trim() == cwd.trim())
+internal fun NewTaskUiState.restoreProjectDraft(
+    saved: ConversationDraft.NewTask,
+    endpoint: String,
+    recovery: Boolean = false,
+): NewTaskUiState {
+    require(saved.serverId == serverId)
+    if (recovery) {
+        require(cwd.isBlank() && projectId == null)
+    } else {
+        require(projectId != null || saved.cwd.trim() == cwd.trim())
+        require(saved.key.matchesProject(endpoint, saved.cwd, projectId))
+    }
     val dangerous = saved.options.permissionLabel().danger
+    val notice = when {
+        recovery -> "已找回草稿，请重新选择项目后发送。"
+        saved.cwd != cwd -> "已恢复项目草稿，项目目录已变更，请核对后发送。"
+        else -> "已恢复项目草稿。"
+    }
     return copy(
         message = saved.message, attachments = saved.attachments,
+        originalDraftCwd = saved.cwd.takeIf {
+            recovery || saved.key != projectDraftKey(saved.serverId, endpoint, cwd, projectId)
+        },
         options = if (dangerous) saved.options.withMode(PermissionMode.MANUAL) else saved.options,
-        draftNotice = if (dangerous) "已恢复草稿。为避免意外放行，已改为手动审批，请核对后发送。" else "已恢复项目草稿",
+        draftNotice = notice + if (dangerous) "已改为手动审批，请核对权限。" else "",
     )
+}
+
+internal suspend fun DraftRepository.loadProjectDraft(
+    key: DraftKey, endpoint: String, projectId: String?, explicitId: String? = null,
+): ConversationDraft.NewTask? {
+    if (explicitId != null) {
+        return requireNotNull(load(DraftKey(key.serverId, DraftTarget.NewTask(explicitId))) as? ConversationDraft.NewTask) {
+            "草稿已更新或删除，请重新打开"
+        }
+    }
+    val saved = load(key) as? ConversationDraft.NewTask
+    if (saved != null || projectId == null) return saved
+    val old = summaries.first().firstOrNull {
+        it.key.serverId == key.serverId && it.key.target is DraftTarget.NewTask &&
+            it.key.matchesProject(endpoint, it.cwd, projectId)
+    } ?: return null
+    return load(old.key) as? ConversationDraft.NewTask
 }
 
 sealed interface NewTaskEvent {
@@ -81,9 +121,11 @@ internal data class PendingFirstSend(
     val options: ThreadOptions,
     val quickPhrase: String?,
     val threadId: String,
+    val projectId: String? = null,
 ) {
     fun matches(state: NewTaskUiState, phrase: String?): Boolean =
-        serverId == state.serverId && cwd == state.cwd && options == state.options && quickPhrase == phrase
+        serverId == state.serverId && cwd == state.cwd && projectId == state.projectId &&
+            options == state.options && quickPhrase == phrase
 }
 
 class NewTaskViewModel(
@@ -91,8 +133,10 @@ class NewTaskViewModel(
     private val draftRepository: DraftRepository,
     private val routeServerId: String?,
     initialCwd: String?,
+    initialProjectId: String? = null,
+    initialDraftId: String? = null,
 ) : ViewModel() {
-    private val mutableState = MutableStateFlow(NewTaskUiState(cwd = initialCwd.orEmpty()))
+    private val mutableState = MutableStateFlow(NewTaskUiState(cwd = initialCwd.orEmpty(), projectId = initialProjectId))
     private val mutableEvents = Channel<NewTaskEvent>(Channel.BUFFERED)
     private var pendingFirstSend: PendingFirstSend? = null
     private var pickedPermissions = false
@@ -121,7 +165,7 @@ class NewTaskViewModel(
                             options = if (pickedPermissions) state.options else state.options.withMode(prefs.newTasks),
                         )
                     }
-                    if (draftKey == null) loadProject(mutableState.value.cwd)
+                    if (draftKey == null) loadProject(mutableState.value.cwd, mutableState.value.projectId, initialDraftId)
                 }
             }.onFailure(::showError)
         }
@@ -131,41 +175,53 @@ class NewTaskViewModel(
         updateEditor { it.copy(message = message) }
     }
 
-    fun updateCwd(cwd: String) {
+    fun updateCwd(cwd: String, projectId: String? = null) {
         val old = state.value
-        if (old.isCreatingConversation || old.restoring || (old.cwd == cwd && draftKey != null)) return
+        if (old.isCreatingConversation || old.restoring || (old.cwd == cwd && old.projectId == projectId && draftKey != null)) return
         flushDraft()
         pendingFirstSend = null
         mutableState.update { it.copy(restoring = true) }
-        viewModelScope.launch { loadProject(cwd) }
+        viewModelScope.launch { loadProject(cwd, projectId) }
     }
 
-    private suspend fun loadProject(cwd: String) {
+    private suspend fun loadProject(cwd: String, projectId: String?, explicitId: String? = null) {
         val old = state.value
-        val key = projectDraftKey(requireNotNull(old.serverId), endpoint, cwd)
+        val key = projectDraftKey(requireNotNull(old.serverId), endpoint, cwd, projectId)
         val result = runSuspendCatching {
-            val saved = draftRepository.load(key) as? ConversationDraft.NewTask
+            val saved = draftRepository.loadProjectDraft(key, endpoint, projectId, explicitId)
             val fresh = NewTaskUiState(
-                serverId = old.serverId, cwd = cwd, permissions = old.permissions, limitedRuntime = old.limitedRuntime,
+                serverId = old.serverId, cwd = cwd, projectId = projectId, permissions = old.permissions, limitedRuntime = old.limitedRuntime,
                 options = ThreadOptions(model = old.options.model, serviceTier = old.options.serviceTier)
                     .withMode(old.permissions.newTasks), restoring = false,
             )
             val unassigned = old.cwd.isBlank() && cwd.isNotBlank() &&
                 (old.message.isNotBlank() || old.attachments.isNotEmpty())
-            if (saved != null) {
-                fresh.restoreProjectDraft(saved).also { pickedPermissions = true }
-            } else if (unassigned) {
-                val moved = old.copy(cwd = cwd, inputResources = emptyList(), restoring = false)
-                draftRepository.save(moved.storedProjectDraft(key))
-                draftKey?.let { draftRepository.delete(it) }
-                moved
-            } else {
-                pickedPermissions = false
-                fresh
+            require(!unassigned || saved == null || saved.key == draftKey) {
+                "该项目已有草稿，请先处理已有草稿或选择其他项目"
+            }
+            when {
+                saved != null -> {
+                    val recovery = explicitId != null && cwd.isBlank() && projectId == null && saved.key != key
+                    val restored = fresh.restoreProjectDraft(saved, endpoint, recovery)
+                    pickedPermissions = true
+                    saved.key to restored
+                }
+                unassigned -> {
+                    val moved = old.copy(cwd = cwd, projectId = projectId, originalDraftCwd = null,
+                        inputResources = emptyList(), restoring = false)
+                    val source = draftKey?.let { draftRepository.load(it) }
+                    draftRepository.save(moved.storedProjectDraft(key))
+                    if (source != null && source.key != key) draftRepository.deleteIfRevision(source.key, source.revision)
+                    key to moved
+                }
+                else -> {
+                    pickedPermissions = false
+                    key to fresh
+                }
             }
         }
-        result.onSuccess { next ->
-            draftKey = key
+        result.onSuccess { (loadedKey, next) ->
+            draftKey = loadedKey
             mutableState.value = next
         }.onFailure { error ->
             mutableState.update { it.copy(restoring = false, errorMessage = error.toUserFacingError("恢复草稿失败")) }
@@ -264,9 +320,6 @@ class NewTaskViewModel(
         )
     }
 
-    suspend fun directories(server: String): com.tapmyagent.android.domain.DesktopCatalog =
-        repository.projectCatalog(server)
-
     fun startConversation() {
         val current = mutableState.value
         if (current.isCreatingConversation) return
@@ -326,9 +379,9 @@ class NewTaskViewModel(
         viewModelScope.launch {
             try {
                 val threadId = pendingFirstSend?.takeIf { it.matches(submission, quickPhrase) }?.threadId ?: runSuspendCatching {
-                    repository.startConversation(serverId, submission.cwd, submission.options)
+                    repository.startConversation(serverId, submission.cwd, submission.options, submission.projectId)
                 }.onFailure(::showError).getOrNull() ?: return@launch
-                pendingFirstSend = PendingFirstSend(serverId, submission.cwd, submission.options, quickPhrase, threadId)
+                pendingFirstSend = PendingFirstSend(serverId, submission.cwd, submission.options, quickPhrase, threadId, submission.projectId)
 
                 // Before dispatch, transfer ownership to the actual thread so recovery never
                 // starts another thread for the same project draft.
@@ -390,9 +443,11 @@ class NewTaskViewModel(
             draftRepository: DraftRepository,
             serverId: String?,
             initialCwd: String?,
+            initialProjectId: String? = null,
+            initialDraftId: String? = null,
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
-                NewTaskViewModel(repository, draftRepository, serverId, initialCwd)
+                NewTaskViewModel(repository, draftRepository, serverId, initialCwd, initialProjectId, initialDraftId)
             }
         }
     }

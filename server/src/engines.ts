@@ -13,6 +13,7 @@ export type Channel = {send:(line:string)=>void, close:()=>void};
 type Adapter = {
     id:string;
     name:string;
+    nativeProjects?:boolean;
     allowed:(device:Device)=>boolean;
     describe:(device:Device)=>Availability | Promise<Availability>;
     start?:()=>void;
@@ -52,7 +53,13 @@ export class Engines {
                 })]);
             } catch { availability={status:"offline",capabilities:[]}; }
             finally {clearTimeout(timer)}
-            return {id:a.id,name:a.name,protocol:"agent-v1" as const,status:availability.status,capabilities:availability.capabilities};
+            const capabilities=new Set(availability.capabilities);
+            if(capabilities.has("thread.list")){
+                capabilities.add("activity.groups");
+                capabilities.add("activity.snapshots");
+                if(a.nativeProjects)capabilities.add("project.list");
+            }
+            return {id:a.id,name:a.name,protocol:"agent-v1" as const,status:availability.status,capabilities:[...capabilities]};
         }));
     }
     async stop(){await Promise.all([...this.registered.values()].map(a=>a.stop?.()))}

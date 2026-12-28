@@ -14,20 +14,21 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
-import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -37,8 +38,8 @@ import androidx.navigation.toRoute
 import com.tapmyagent.android.ConversationTarget
 import com.tapmyagent.android.domain.AgentRepository
 import com.tapmyagent.android.domain.DraftRepository
-import com.tapmyagent.android.domain.QuickPhraseRepository
 import com.tapmyagent.android.domain.QueueWithdrawalCoordinator
+import com.tapmyagent.android.domain.QuickPhraseRepository
 import com.tapmyagent.android.ui.components.AppNavigationDrawer
 import com.tapmyagent.android.ui.components.AppNavigationDrawerWidth
 import com.tapmyagent.android.ui.components.DrawerActiveTarget
@@ -46,31 +47,31 @@ import com.tapmyagent.android.ui.components.FloatingNoticeHost
 import com.tapmyagent.android.ui.components.LocalPageNoticesVisible
 import com.tapmyagent.android.ui.components.NoticeHostEffect
 import com.tapmyagent.android.ui.components.NoticeMaxWidth
-import com.tapmyagent.android.ui.components.rememberNoticeHostState
 import com.tapmyagent.android.ui.components.navigationAttention
+import com.tapmyagent.android.ui.components.rememberNoticeHostState
+import com.tapmyagent.android.ui.quickphrases.QuickPhraseViewModel
 import com.tapmyagent.android.ui.ratelimits.RateLimitsUiState
 import com.tapmyagent.android.ui.ratelimits.RateLimitsViewModel
-import com.tapmyagent.android.ui.quickphrases.QuickPhraseViewModel
-import com.tapmyagent.android.ui.screens.chat.ChatScreen
 import com.tapmyagent.android.ui.screens.chat.ChatImageLoader
-import com.tapmyagent.android.ui.screens.chat.LocalChatImageLoader
+import com.tapmyagent.android.ui.screens.chat.ChatScreen
 import com.tapmyagent.android.ui.screens.chat.ChatViewModel
+import com.tapmyagent.android.ui.screens.chat.LocalChatImageLoader
 import com.tapmyagent.android.ui.screens.home.HomeEvent
 import com.tapmyagent.android.ui.screens.home.HomeScreen
 import com.tapmyagent.android.ui.screens.home.HomeViewModel
 import com.tapmyagent.android.ui.screens.home.NewTaskEvent
 import com.tapmyagent.android.ui.screens.home.NewTaskViewModel
+import com.tapmyagent.android.ui.screens.hub.ServerHubScreen
+import com.tapmyagent.android.ui.screens.hub.ServerHubViewModel
 import com.tapmyagent.android.ui.screens.proxies.ProxyEditorScreen
 import com.tapmyagent.android.ui.screens.proxies.ProxyEditorViewModel
 import com.tapmyagent.android.ui.screens.proxies.ProxyListScreen
 import com.tapmyagent.android.ui.screens.proxies.ProxyListViewModel
-import com.tapmyagent.android.ui.screens.hub.ServerHubScreen
-import com.tapmyagent.android.ui.screens.hub.ServerHubViewModel
 import com.tapmyagent.android.ui.screens.servers.ServerEditorScreen
 import com.tapmyagent.android.ui.screens.servers.ServerEditorViewModel
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
 private val MainContentMinWidth = 600.dp
@@ -80,6 +81,8 @@ private val WideDrawerThreshold = AppNavigationDrawerWidth + MainContentMinWidth
 internal data class NewTaskRoute(
     val serverId: String? = null,
     val cwd: String? = null,
+    val projectId: String? = null,
+    val draftId: String? = null,
 )
 
 @Serializable
@@ -176,14 +179,23 @@ fun TapMyAgentApp(
         }
     }
 
+    LaunchedEffect(homeState.activeServerId, activeDrawerTarget) {
+        val target = activeDrawerTarget
+        homeViewModel.focusThread(target?.takeIf { it.serverId == homeState.activeServerId }?.threadId)
+    }
+
     fun openNewTask(
         serverId: String? = null,
         cwd: String? = null,
+        projectId: String? = null,
+        draftId: String? = null,
     ) {
         navController.navigate(
             NewTaskRoute(
                 serverId = serverId,
                 cwd = cwd?.takeIf(String::isNotBlank),
+                projectId = projectId,
+                draftId = draftId,
             ),
         ) {
             popUpTo<NewTaskRoute> { inclusive = true }
@@ -241,6 +253,21 @@ fun TapMyAgentApp(
         val isWideLayout = maxWidth >= WideDrawerThreshold
         val drawerState = if (isWideLayout) wideDrawerState else modalDrawerState
         val drawerVisible = drawerState.isOpen || drawerState.targetValue == DrawerValue.Open
+        val capabilities = homeState.activeServer?.engine?.capabilities
+        val watch = capabilities?.watch == true
+        val watchingHome = capabilities != null && !(capabilities.newThreads && capabilities.runtimeTools) &&
+            currentBackStackEntry?.destination?.hasRoute<NewTaskRoute>() == true
+        LaunchedEffect(lifecycle, drawerVisible, watchingHome, homeState.activeServerId, watch) {
+            if (drawerVisible || watchingHome) {
+                lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+                    if (drawerVisible) homeViewModel.reloadIfIdle()
+                    while (true) {
+                        kotlinx.coroutines.delay(if (watch) 15_000L else 30_000L)
+                        if (watch) homeViewModel.reloadIfIdle() else homeViewModel.checkCalendar()
+                    }
+                }
+            }
+        }
         val wideDrawerOffset = wideDrawerState.currentOffset
         val wideDrawerVisibleWidth = if (wideDrawerOffset.isNaN()) {
             if (wideDrawerState.isOpen) AppNavigationDrawerWidth else 0.dp
@@ -280,22 +307,9 @@ fun TapMyAgentApp(
                     if (homeState.activeServerId != host) homeViewModel.selectServer(host)
                     openConversation(host, thread, focusRequest = pending)
                 },
-                gateways = homeState.gateways,
+                state = homeState,
+                viewModel = homeViewModel,
                 unavailable = unavailable,
-                onRefreshGateway = homeViewModel::refreshGateway,
-                activeServer = homeState.activeServer,
-                connectionStatuses = homeState.connectionStatuses,
-                projects = homeState.recentProjects,
-                threads = homeState.threads,
-                recentThreads = homeState.recentThreads,
-                drafts = homeState.activeDrafts,
-                threadAttention = homeState.threadAttention,
-                searchTerm = homeState.searchTerm,
-                showArchived = homeState.showArchived,
-                isLoading = homeState.isLoading,
-                isRefreshing = homeState.isRefreshing,
-                isLoadingMore = homeState.isLoadingMore,
-                hasMore = homeState.nextCursor != null,
                 activeTarget = activeDrawerTarget,
                 isWideLayout = isWideLayout,
                 modifier = if (isWideLayout) Modifier.width(AppNavigationDrawerWidth) else Modifier,
@@ -307,26 +321,15 @@ fun TapMyAgentApp(
                     dismissModalDrawer()
                     homeState.activeServerId?.let { openConversation(it, threadId) }
                 },
-                onDeleteDraft = homeViewModel::deleteDraft,
-                onNewProjectTask = { cwd ->
+                onNewProjectTask = { cwd, projectId, draftId ->
                     dismissModalDrawer()
-                    openNewTask(homeState.activeServerId, cwd)
+                    openNewTask(homeState.activeServerId, cwd, projectId, draftId)
                 },
-                onSearch = homeViewModel::search,
-                onShowArchived = homeViewModel::setArchived,
-                onShowRecent = homeViewModel::showRecent,
-                onRefresh = homeViewModel::refresh,
-                onLoadMore = homeViewModel::loadMore,
-                onRenameConversation = homeViewModel::renameConversation,
-                onForkConversation = homeViewModel::forkConversation,
-                onArchiveConversation = homeViewModel::archiveConversation,
-                onDeleteConversation = homeViewModel::deleteConversation,
                 onSelectServer = { serverId ->
                     dismissModalDrawer()
                     homeViewModel.selectServer(serverId)
                     openNewTask()
                 },
-                onReconnectServer = homeViewModel::reconnectServer,
                 onEditServer = { serverId ->
                     dismissModalDrawer()
                     navController.navigate(ServerEditorRoute(serverId))
@@ -362,6 +365,8 @@ fun TapMyAgentApp(
                             repository = repository,
                             draftRepository = draftRepository,
                             serverId = editorServerId,
+                            initialDraftId = route.draftId.takeIf { route.serverId == editorServerId },
+                            initialProjectId = route.projectId.takeIf { route.serverId == editorServerId },
                             initialCwd = route.cwd.takeIf { route.serverId == editorServerId },
                         ),
                     )

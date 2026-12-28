@@ -5,17 +5,11 @@ import org.junit.Test
 
 class ProjectGrouperTest {
     @Test
-    fun groupsThreadsByWorkingDirectoryAndSortsByRecency() {
-        val threads = listOf(
-            thread(id = "1", cwd = "/workspace/mobile", updatedAt = 20),
-            thread(id = "2", cwd = "/workspace/api", updatedAt = 30),
-            thread(id = "3", cwd = "/workspace/mobile", updatedAt = 10),
-        )
-
-        val projects = groupRecentProjects(threads)
-
-        assertEquals(listOf("api", "mobile"), projects.map(RecentProject::name))
-        assertEquals(listOf("1", "3"), projects[1].threads.map(ThreadSummary::id))
+    fun prefersActivityTimeAndFallsBackToUpdatedTime() {
+        val summary = thread("1", "/workspace/mobile", 20)
+        assertEquals("mobile", projectName(summary.cwd))
+        assertEquals(20L, summary.effectiveRecency())
+        assertEquals(10L, summary.copy(recencyAt = 10).effectiveRecency())
     }
 
     @Test

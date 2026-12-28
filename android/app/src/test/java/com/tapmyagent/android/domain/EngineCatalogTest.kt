@@ -8,7 +8,7 @@ import org.junit.Test
 
 class EngineCatalogTest {
     private fun catalog(ids: String) = Json.parseToJsonElement("""{"engines":[${ids.split(",").joinToString { id ->
-        """{"id":"$id","name":"Demo","protocol":"agent-v1","status":"online","capabilities":["thread.list","message.receipt","extra"]}"""
+        """{"id":"$id","name":"Demo","protocol":"agent-v1","status":"online","capabilities":["thread.list","activity.groups","activity.snapshots","message.receipt","extra"]}"""
     }}]}""").jsonObject.engineList()
 
     @Test fun arbitraryEnginesHaveIsolatedStableScopes() {
@@ -30,10 +30,21 @@ class EngineCatalogTest {
         assertTrue(caps.supportsRequest("message/receipt"))
         assertFalse(caps.supportsRequest("message/submit"))
         assertFalse(caps.supportsRequest("project/list"))
+        assertTrue(caps.supportsRequest("activity/list"))
         assertFalse(caps.supportsRequest("turn/start"))
         assertFalse(caps.supportsRequest("thread/shellCommand"))
         assertFalse(engine.copy(protocol="agent-v2").available)
         assertFalse(engine.copy(status="offline").available)
+    }
+
+    @Test fun waitForCompatibleLiveCatalogAfterUpgradingAnOlderGateway() {
+        val engine = catalog("agent").single()
+        assertFalse(engine.copy(features = engine.features - "activity.groups").available)
+        val cached = engine.copy(features = engine.features - "activity.snapshots")
+        val host = GatewayProfile("host", "Lab", "wss://lab", "device", null, listOf(cached))
+        assertFalse(cached.available)
+        assertNull(selectTarget(listOf(host), "host.agent"))
+        assertEquals("host.agent", selectTarget(listOf(host.copy(engines = listOf(engine))), "host.agent"))
     }
 
     @Test fun activeEngineSelectionHandlesEmptyOfflineAndRemovedTargets() {
@@ -59,7 +70,7 @@ class EngineCatalogTest {
         val raw = Json.parseToJsonElement("""{"id":"s","sessionId":"s","name":"task","cwd":"/work/a","preview":"",
         "createdAt":1,"updatedAt":2,"historyMode":"paginated","status":{"type":"active","activeFlags":["waitingOnApproval"]}}""")
         val t=ProtocolMapper.threadSummary(raw.jsonObject)
-        assertEquals("a",groupRecentProjects(listOf(t)).single().name)
+        assertEquals("a",projectName(t.cwd))
         assertEquals(TaskGroup.APPROVAL,t.taskGroup(null))
     }
 }

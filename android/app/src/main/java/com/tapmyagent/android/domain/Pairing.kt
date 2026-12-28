@@ -1,7 +1,5 @@
 package com.tapmyagent.android.domain
 
-
-
 internal fun validateGatewayRoot(value: String): String {
     val endpoint = validateWebSocketEndpoint(value).trimEnd('/')
     val uri = java.net.URI(endpoint)
@@ -14,6 +12,3 @@ internal fun validateGatewayRoot(value: String): String {
 internal fun validatePairingCode(value: String) = value.trim().also {
     require(it.matches(Regex("[0-9a-f]{32}"))) { "请填写 32 位一次性配对码" }
 }
-
-data class DesktopCatalog(val online: Boolean, val projects: List<DesktopProject>, val continuation: Boolean = false)
-data class DesktopProject(val path: String, val name: String, val folders: List<String>, val threads: List<ThreadSummary>)

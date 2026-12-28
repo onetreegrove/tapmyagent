@@ -150,6 +150,9 @@ data class ThreadSummary(
     val agentPath: String? = null,
     val activeFlags: Set<ThreadActiveFlag> = emptySet(),
     val taskDetail: String? = null,
+    val projectKey: String? = null,
+    val projectName: String? = null,
+    val timeKey: String? = null,
 )
 
 enum class ThreadHistoryMode {
@@ -157,10 +160,50 @@ enum class ThreadHistoryMode {
     PAGINATED,
 }
 
-data class ThreadPage(
+data class ActivityPage(
     val data: List<ThreadSummary>,
     val nextCursor: String?,
+    val projects: List<ActivityProject>,
+    val times: List<ActivityTime>,
+    val focus: ThreadSummary?,
+    val missingDraftIds: Set<String>,
+    val snapshotId: String,
 )
+
+sealed interface ActivityGroup {
+    val preferenceId: String
+    val key: String
+    val name: String
+    val count: Int
+}
+
+data class ActivityProject(
+    override val key: String,
+    val projectId: String?,
+    override val name: String,
+    val path: String,
+    val folders: List<String>,
+    override val count: Int,
+    val lastActiveAt: Long,
+) : ActivityGroup {
+    // Directory-backed keys can contain full paths. Keep only opaque IDs in local preferences.
+    override val preferenceId = java.util.UUID.nameUUIDFromBytes(key.toByteArray()).toString()
+}
+
+data class ActivityTime(
+    override val key: String,
+    override val count: Int,
+) : ActivityGroup {
+    override val preferenceId = key
+    override val name = when (key) {
+        "t:today" -> "今天"
+        "t:yesterday" -> "昨天"
+        "t:week" -> "过去 7 天"
+        "t:month" -> "过去 30 天"
+        "t:older" -> "更早"
+        else -> error("未知时间分组")
+    }
+}
 
 enum class ThreadRuntimeStatus {
     NOT_LOADED,
@@ -218,13 +261,6 @@ enum class ThreadSourceKind(val wireValue: String) {
     SUB_AGENT_OTHER("subAgentOther"),
     UNKNOWN("unknown"),
 }
-
-data class RecentProject(
-    val path: String,
-    val name: String,
-    val lastActiveAt: Long,
-    val threads: List<ThreadSummary>,
-)
 
 data class ConversationState(
     val serverId: String,

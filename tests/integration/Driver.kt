@@ -32,11 +32,59 @@ fun main(args: Array<String>)=runBlocking {
             return control to result.engineList()
         } finally { if(!watch)control.abort() }
     }
+    suspend fun checkViews(connection: AppServerConnection, name: String): List<ThreadSummary> {
+        val window = ActivityWindow.local()
+        val first = connection.activityPage(refresh = true, window = window)
+        val all = first.data.toMutableList()
+        var cursor = first.nextCursor
+        while (cursor != null) {
+            val page = connection.activityPage(cursor = cursor, window = window, snapshotId = first.snapshotId)
+            all += page.data
+            cursor = page.nextCursor
+        }
+        check(all.isNotEmpty() && all.map { it.id }.distinct().size == all.size)
+        check(all.zipWithNext().all { (a,b) -> a.effectiveRecency() >= b.effectiveRecency() })
+        check(first.projects.sumOf { it.count } == all.size)
+        val projects = first.projects.associateBy { it.key }
+        check(all.all { projects[it.projectKey]?.name == it.projectName })
+        val largest = first.projects.maxBy { it.count }
+        check(first.projects.zipWithNext().all { (a,b) -> a.lastActiveAt >= b.lastActiveAt })
+        check(first.times.sumOf { it.count } == all.size)
+        val timeKeys = listOf("t:today","t:yesterday","t:week","t:month","t:older")
+        check(all.all { thread ->
+            val at = thread.effectiveRecency()
+            val i = window.dayStarts.indexOfFirst { at > 0 && at >= it }
+            thread.timeKey == timeKeys[if (i < 0) 4 else i]
+        })
+        for (group in first.projects + first.times) {
+            val rows = mutableListOf<ThreadSummary>()
+            do {
+                val page = connection.activityPage(groupKey = group.key, cursor = cursor, window = window, snapshotId = first.snapshotId)
+                rows += page.data
+                cursor = page.nextCursor
+            } while (cursor != null)
+            check(rows.size == group.count)
+            check(rows == all.filter { it.projectKey == group.key || it.timeKey == group.key })
+        }
+        val last = all.last()
+        val focused = connection.activityPage(focusId = last.id, window = window, draftIds = setOf(last.id, "missing-test-thread"))
+        check(focused.focus == last && focused.missingDraftIds == setOf("missing-test-thread"))
+        check(connection.activityPage(searchTerm = largest.name).projects.any { it.key == largest.key })
+        val replacement = connection.activityPage(refresh = true, window = window)
+        check(replacement.snapshotId != first.snapshotId)
+        val expired = runCatching {
+            connection.activityPage(groupKey = largest.key, window = window, snapshotId = first.snapshotId)
+        }.exceptionOrNull()
+        check(expired is ActivitySnapshotChanged)
+        check(connection.activityPage(window = window, snapshotId = replacement.snapshotId).data == replacement.data)
+        println("$name activity OK: ${all.size} threads, ${projects.size} projects, times=${first.times.map { it.name to it.count }}, ${largest.count} in largest project")
+        return all
+    }
     val viewerEngine=directory(viewer).second.single()
     check(viewerEngine.id=="agy" && viewerEngine.available && !viewerEngine.capabilities.submit)
     val catalog=directory(token).second
     val desktop=catalog.single { it.id=="agy" }
-    check(desktop.available && desktop.capabilities.desktopProjects)
+    check(desktop.available && desktop.capabilities.nativeProjects)
     reject("/engines/unknown",token)
     reject("/agy",token)
     if (args.getOrNull(1)=="synthetic") {
@@ -44,13 +92,14 @@ fun main(args: Array<String>)=runBlocking {
         val (control, initial)=directory(token,true)
         try {
             val third=initial.single { it.id!=desktop.id }
-            check(third.available && !third.capabilities.runtimeTools && !third.capabilities.desktopProjects)
+            check(third.available && !third.capabilities.runtimeTools && !third.capabilities.nativeProjects)
             reject("/engines/"+third.id,viewer)
             val other=client("/engines/"+third.id,token)
             try {
                 other.connect()
                 check(runCatching { other.verifyEngine(desktop) }.isFailure)
                 other.verifyEngine(third)
+                checkViews(other,"Third adapter")
                 val api=AppServerApi(other)
                 check(api.listThreads().requiredArray("data").size==3)
                 check(ProtocolMapper.resumedThreadSnapshot(api.resumeThread("one")).turns.isNotEmpty())
@@ -78,6 +127,7 @@ fun main(args: Array<String>)=runBlocking {
             }finally{ conn.abort() }
         }
         session(viewer){ reader ->
+            checkViews(reader,"AGY viewer")
             check(AppServerApi(reader).resumeThread("one").optionalString("inputRevision")==null)
             check(runCatching{reader.request("message/submit",buildJsonObject {})}.isFailure)
         }
@@ -133,8 +183,7 @@ fun main(args: Array<String>)=runBlocking {
     try {
         c.connect()
         c.verifyEngine(desktop)
-        val projects=c.request("project/list").jsonObject
-        val threads=projects.requiredArray("threads").map{ProtocolMapper.threadSummary(it.jsonObject)}
+        val threads=checkViews(c,"AGY")
         val api=AppServerApi(c)
         val page=api.listThreads().requiredArray("data").map{ProtocolMapper.threadSummary(it.jsonObject)}
         check(threads.size>=page.size && page.isNotEmpty() && threads.all{it.canAcceptDirectInput==false})
@@ -158,8 +207,7 @@ fun main(args: Array<String>)=runBlocking {
                 reader.connect()
                 reader.verifyEngine(desktop)
                 val api=AppServerApi(reader)
-                val threads=reader.request("project/list").jsonObject.requiredArray("threads")
-                    .map { ProtocolMapper.threadSummary(it.jsonObject) }
+                val threads=checkViews(reader,"AGY probes")
                 val selected=ids.map { id -> threads.single { it.id==id } }
                 check(selected.map { it.cwd }.distinct().size==2)
                 return selected.map { thread ->
@@ -191,6 +239,7 @@ fun main(args: Array<String>)=runBlocking {
     try {
         codex.connect()
         codex.verifyEngine(catalog.single { it.id=="codex" })
+        checkViews(codex,"Codex")
         val data=AppServerApi(codex).listThreads(limit=2).requiredArray("data")
         data.forEach {ProtocolMapper.threadSummary(it.jsonObject)}
         println("Codex 8391 existing shared connection OK, page size "+data.size)

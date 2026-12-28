@@ -2,9 +2,14 @@ package com.tapmyagent.android.ui.screens.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import androidx.lifecycle.viewModelScope
+import com.tapmyagent.android.domain.ActivityGroup
+import com.tapmyagent.android.domain.ActivityProject
+import com.tapmyagent.android.domain.ActivitySnapshotChanged
+import com.tapmyagent.android.domain.ActivityTime
+import com.tapmyagent.android.domain.ActivityWindow
 import com.tapmyagent.android.domain.AgentRepository
 import com.tapmyagent.android.domain.ConnectionStatus
 import com.tapmyagent.android.domain.ConversationNotice
@@ -12,48 +17,85 @@ import com.tapmyagent.android.domain.DraftKey
 import com.tapmyagent.android.domain.DraftRepository
 import com.tapmyagent.android.domain.DraftSummary
 import com.tapmyagent.android.domain.DraftTarget
-import com.tapmyagent.android.domain.ModelOption
-import com.tapmyagent.android.domain.RecentProject
-import com.tapmyagent.android.domain.ServerProfile
+import com.tapmyagent.android.domain.GROUP_PAGE_SIZE
 import com.tapmyagent.android.domain.GatewayProfile
+import com.tapmyagent.android.domain.ModelOption
+import com.tapmyagent.android.domain.ServerProfile
 import com.tapmyagent.android.domain.ThreadAttentionState
 import com.tapmyagent.android.domain.ThreadSummary
 import com.tapmyagent.android.domain.UserFacingError
-import com.tapmyagent.android.domain.groupRecentProjects
+import com.tapmyagent.android.domain.matchesProject
 import com.tapmyagent.android.util.runSuspendCatching
 import com.tapmyagent.android.util.toUserFacingError
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+
+internal fun Flow<Map<String, Long>>.revisionsFor(serverId: String) =
+    map { it[serverId] }.distinctUntilChanged().drop(1)
 
 data class ThreadFilter(
     val searchTerm: String = "",
     val showArchived: Boolean = false,
+    val searching: Boolean = false,
 ) {
     val isRecent: Boolean
-        get() = searchTerm.isBlank() && !showArchived
+        get() = !searching && searchTerm.isBlank() && !showArchived
 }
 
 enum class ThreadFeedLoadState {
     IDLE,
     LOADING,
     REFRESHING,
-    APPENDING,
 }
 
 data class ThreadFeed(
     val threads: List<ThreadSummary> = emptyList(),
-    val nextCursor: String? = null,
     val loadState: ThreadFeedLoadState = ThreadFeedLoadState.IDLE,
+    val projects: List<ActivityProject> = emptyList(),
+    val times: List<ActivityTime> = emptyList(),
+    val pages: Map<String, GroupFeed> = emptyMap(),
+    val window: ActivityWindow = ActivityWindow.local(),
+    val missingDraftIds: Set<String> = emptySet(),
+    val focus: ThreadSummary? = null,
+    val snapshotId: String? = null,
 ) {
-    val projects: List<RecentProject>
-        get() = groupRecentProjects(threads)
+    fun groups(byProject: Boolean): List<ActivityGroup> = if (byProject) projects else times
+
+    fun find(id: String?): ThreadSummary? {
+        if (id == null) return null
+        return threads.find { it.id == id } ?: focus?.takeIf { it.id == id } ?: pages.values.firstNotNullOfOrNull { page ->
+            if (page.stale) null else page.threads.find { it.id == id }
+        }
+    }
+}
+
+data class GroupFeed(
+    val threads: List<ThreadSummary> = emptyList(),
+    val nextCursor: String? = null,
+    val loading: Boolean = false,
+    val failed: Boolean = false,
+    val stale: Boolean = false,
+    val targetSize: Int = threads.size,
+) {
+    fun requesting(more: Boolean): GroupFeed {
+        val target = if (more && !failed && !stale) threads.size + GROUP_PAGE_SIZE
+            else maxOf(GROUP_PAGE_SIZE, threads.size, targetSize)
+        return copy(loading = true, failed = false, targetSize = target)
+    }
 }
 
 data class ThreadQuery(
@@ -67,6 +109,10 @@ data class HomeUiState(
     val activeServerId: String? = null,
     val connectionStatuses: Map<String, ConnectionStatus> = emptyMap(),
     val filter: ThreadFilter = ThreadFilter(),
+    val byProject: Boolean = false,
+    val choices: GroupChoices = GroupChoices(),
+    val filterChoices: GroupChoices = GroupChoices(),
+    val selected: String? = null,
     val recentFeed: ThreadFeed = ThreadFeed(),
     val filteredFeed: ThreadFeed = ThreadFeed(),
     val models: List<ModelOption> = emptyList(),
@@ -84,11 +130,25 @@ data class HomeUiState(
     val recentThreads: List<ThreadSummary>
         get() = recentFeed.threads
 
-    val projects: List<RecentProject>
-        get() = visibleFeed.projects
+    val groups: List<ActivityGroup>
+        get() = visibleFeed.groups(byProject)
 
-    val recentProjects: List<RecentProject>
-        get() = recentFeed.projects
+    val expanded: Set<String>
+        get() {
+            val manual = (if (filter.isRecent) choices else filterChoices).forView(byProject)
+            val active = visibleFeed.find(selected)?.groupKey(byProject)
+            return groups.filter { group ->
+                manual[group.preferenceId] ?: (searchTerm.isNotBlank() || !byProject || group.key == active)
+            }.mapTo(mutableSetOf()) { it.key }
+        }
+
+    val draftIds: Set<String>
+        get() = drafts.mapNotNullTo(mutableSetOf()) { draft ->
+            if (draft.key.serverId == activeServerId) (draft.key.target as? DraftTarget.Thread)?.id else null
+        }
+
+    val recentProjects: List<ActivityProject>
+        get() = recentFeed.projects.filter { it.path.isNotBlank() }
 
     val searchTerm: String
         get() = filter.searchTerm
@@ -96,32 +156,26 @@ data class HomeUiState(
     val showArchived: Boolean
         get() = filter.showArchived
 
-    val nextCursor: String?
-        get() = visibleFeed.nextCursor
-
-    val recentNextCursor: String?
-        get() = recentFeed.nextCursor
-
     val isLoading: Boolean
         get() = visibleFeed.loadState == ThreadFeedLoadState.LOADING
 
     val isRefreshing: Boolean
         get() = visibleFeed.loadState == ThreadFeedLoadState.REFRESHING
 
-    val isLoadingMore: Boolean
-        get() = visibleFeed.loadState == ThreadFeedLoadState.APPENDING
-
-    val isLoadingMoreRecentProjects: Boolean
-        get() = recentFeed.loadState == ThreadFeedLoadState.APPENDING
-
     val activeServer: ServerProfile?
         get() = servers.singleOrNull { it.id == activeServerId }
 
-    val activeDrafts: List<DraftSummary>
-        get() = drafts.filter {
-            it.key.serverId == activeServerId && (it.key.target is DraftTarget.Thread ||
-                it.key == com.tapmyagent.android.domain.projectDraftKey(it.key.serverId, activeServer?.webSocketUrl.orEmpty(), it.cwd))
+    fun draftProject(draft: DraftSummary): ActivityProject? {
+        val server = activeServer ?: return null
+        if (draft.key.serverId != server.id) return null
+        return recentProjects.singleOrNull {
+            (it.projectId != null || it.path == draft.cwd) &&
+                draft.key.matchesProject(server.webSocketUrl, draft.cwd, it.projectId)
         }
+    }
+
+    val activeDrafts: List<DraftSummary>
+        get() = drafts.filter { it.key.serverId == activeServerId }
 }
 
 sealed interface HomeEvent {
@@ -137,8 +191,10 @@ class HomeViewModel(
     private val mutableEvents = Channel<HomeEvent>(Channel.BUFFERED)
     private var refreshJob: Job? = null
     private var searchJob: Job? = null
-    private var appendJob: Job? = null
-    private var recentProjectsJob: Job? = null
+    private val groupJobs = mutableMapOf<String, Job>()
+    private val pageSlots = Semaphore(4)
+    private var focusJob: Job? = null
+    private var revisionJob: Job? = null
 
     val state: StateFlow<HomeUiState> = mutableState
     val events = mutableEvents.receiveAsFlow()
@@ -165,7 +221,6 @@ class HomeViewModel(
                     it.copy(
                         servers = value.servers,
                         gateways = value.gateways,
-                        activeServerId = value.activeServerId,
                         connectionStatuses = value.connectionStatuses,
                         serverNotices = value.notices,
                         threadAttention = value.threadAttention,
@@ -175,19 +230,28 @@ class HomeViewModel(
         }
         viewModelScope.launch {
             draftRepository.summaries.collect { drafts ->
+                val previous = state.value.draftIds
                 mutableState.update { it.copy(drafts = drafts) }
+                val current = state.value
+                if (current.filter.isRecent && current.draftIds.any { it !in previous } && refreshJob?.isActive != true) {
+                    current.activeServerId?.let { requestLoad(it, refreshIndex = false) }
+                }
             }
         }
         viewModelScope.launch {
             repository.activeServerId.collect { serverId ->
                 refreshJob?.cancel()
                 searchJob?.cancel()
-                appendJob?.cancel()
-                recentProjectsJob?.cancel()
+                cancelGroups()
+                revisionJob?.cancel()
+                focusJob?.cancel()
                 if (serverId == null) {
                     mutableState.update {
                         it.copy(
                             activeServerId = null,
+                            selected = null,
+                            choices = GroupChoices(),
+                            filterChoices = GroupChoices(),
                             filter = ThreadFilter(),
                             recentFeed = ThreadFeed(),
                             filteredFeed = ThreadFeed(),
@@ -198,27 +262,34 @@ class HomeViewModel(
                     mutableState.update {
                         it.copy(
                             activeServerId = serverId,
+                            byProject = repository.activityByProject(serverId),
+                            selected = null,
+                            choices = GroupChoices(
+                                time = repository.activityOverrides(serverId, false),
+                                projects = repository.activityOverrides(serverId, true),
+                            ),
+                            filterChoices = GroupChoices(),
                             filter = ThreadFilter(),
                             recentFeed = ThreadFeed(),
                             filteredFeed = ThreadFeed(),
                             models = emptyList(),
                         )
                     }
+                    revisionJob = viewModelScope.launch {
+                        repository.threadRevisions.revisionsFor(serverId).collectLatest {
+                            delay(450)
+                            requestLoad(serverId)
+                        }
+                    }
                     requestLoad(serverId)
                     loadModels(serverId)
                 }
             }
         }
-        viewModelScope.launch {
-            repository.threadRevisions.collect { revisions ->
-                val serverId = mutableState.value.activeServerId ?: return@collect
-                if (revisions.containsKey(serverId)) requestLoad(serverId)
-            }
-        }
     }
 
     fun selectServer(serverId: String) {
-        mutableState.update { it.copy(filter = ThreadFilter()) }
+        if (serverId == state.value.activeServerId) showRecent()
         viewModelScope.launch {
             runSuspendCatching { repository.selectServer(serverId) }
                 .onFailure(::showError)
@@ -251,135 +322,175 @@ class HomeViewModel(
         mutableState.value.activeServerId?.let(::requestLoad)
     }
 
+    fun reloadIfIdle() {
+        if (refreshJob?.isActive != true && searchJob?.isActive != true &&
+            groupJobs.values.none { it.isActive }) reloadThreads()
+    }
+
     fun refresh() {
         val state = mutableState.value
         val serverId = state.activeServerId ?: return
-        if (state.isLoading || state.isRefreshing || state.isLoadingMore) return
+        if (state.isLoading || state.isRefreshing) return
         requestLoad(serverId, isRefresh = true)
     }
 
-    fun search(term: String) {
-        refreshJob?.cancel()
+    fun enterSearch() = filter(ThreadFilter(searching = true))
+
+    fun search(term: String) = filter(state.value.filter.copy(searchTerm = term, searching = true))
+
+    fun setArchived(show: Boolean) = filter(state.value.filter.copy(showArchived = show, searching = true))
+
+    fun showRecent() = filter(ThreadFilter())
+
+    private fun filter(filter: ThreadFilter) {
+        val old = state.value
+        val server = old.activeServerId ?: return
+        if (old.filter == filter) return
         searchJob?.cancel()
-        appendJob?.cancel()
+        cancelGroups()
+        refreshJob?.cancel()
+        val seedSearch = old.filter.isRecent && filter.searchTerm.isBlank() && !filter.showArchived &&
+            old.recentFeed.projects.isNotEmpty() && old.recentFeed.loadState == ThreadFeedLoadState.IDLE
+        val recent = old.recentFeed.copy(
+            loadState = ThreadFeedLoadState.IDLE,
+            pages = old.recentFeed.pages.mapValues { (_, page) ->
+                if (page.loading) page.copy(loading = false, stale = true) else page
+            },
+        )
         mutableState.update {
-            val filter = it.filter.copy(searchTerm = term)
             it.copy(
                 filter = filter,
-                filteredFeed = if (filter.isRecent) {
-                    it.filteredFeed
-                } else {
-                    ThreadFeed(loadState = ThreadFeedLoadState.LOADING)
+                byProject = if (filter.isRecent) repository.activityByProject(server) else it.byProject,
+                filterChoices = if (filter.searchTerm.isBlank() && !filter.showArchived) it.choices else GroupChoices(),
+                recentFeed = recent,
+                filteredFeed = when {
+                    seedSearch -> recent
+                    filter.isRecent -> ThreadFeed()
+                    else -> ThreadFeed(loadState = ThreadFeedLoadState.LOADING)
                 },
             )
         }
-        if (mutableState.value.filter.isRecent) return
-        val serverId = mutableState.value.activeServerId ?: return
+        if (seedSearch) {
+            loadExpanded()
+            return
+        }
         searchJob = viewModelScope.launch {
-            delay(300)
-            requestLoad(serverId)
+            if (filter.searchTerm.isNotBlank()) delay(250)
+            requestLoad(server, refreshIndex = filter.showArchived != old.showArchived || filter.isRecent)
         }
     }
 
-    fun setArchived(show: Boolean) {
-        refreshJob?.cancel()
-        searchJob?.cancel()
-        appendJob?.cancel()
-        mutableState.update {
-            val filter = it.filter.copy(showArchived = show)
-            it.copy(
-                filter = filter,
-                filteredFeed = if (filter.isRecent) {
-                    it.filteredFeed
-                } else {
-                    ThreadFeed(loadState = ThreadFeedLoadState.LOADING)
-                },
-            )
-        }
-        if (!mutableState.value.filter.isRecent) reloadThreads()
+    fun changeView(byProject: Boolean) {
+        val server = state.value.activeServerId ?: return
+        mutableState.update { it.copy(byProject = byProject) }
+        if (state.value.filter.isRecent) repository.setActivityByProject(server, byProject)
+        loadExpanded()
     }
 
-    fun showRecent() {
-        searchJob?.cancel()
-        refreshJob?.cancel()
-        appendJob?.cancel()
-        mutableState.update {
-            it.copy(filter = ThreadFilter())
-        }
-        mutableState.value.activeServerId?.let(::requestLoad)
+    fun toggleGroup(key: String) {
+        val current = state.value
+        val group = current.groups.firstOrNull { it.key == key } ?: return
+        setGroups(listOf(group), key !in current.expanded)
     }
 
-    fun loadMore() {
-        val state = mutableState.value
-        val serverId = state.activeServerId ?: return
-        val cursor = state.nextCursor ?: return
-        if (state.isLoading || state.isRefreshing || state.isLoadingMore) return
-        val query = ThreadQuery(serverId, state.filter)
-        appendJob = viewModelScope.launch {
-            updateFeed(query) { it.copy(loadState = ThreadFeedLoadState.APPENDING) }
-            mutableState.update { it.copy(errorMessage = null) }
-            try {
+    fun expandAll(expand: Boolean) = setGroups(state.value.groups, expand)
+
+    private fun setGroups(groups: List<ActivityGroup>, expand: Boolean) {
+        val server = state.value.activeServerId ?: return
+        mutableState.update { it.chooseGroups(groups, expand) }
+        val current = state.value
+        if (current.filter.isRecent) {
+            repository.setActivityOverrides(server, current.byProject, current.choices.forView(current.byProject))
+        }
+        if (expand) loadExpanded()
+    }
+
+    private fun loadExpanded(allowRecovery: Boolean = true) {
+        val current = state.value
+        val open = current.expanded
+        current.groups.filter { it.count > 0 && it.key in open }.forEach { loadGroup(it.key, allowRecovery = allowRecovery) }
+    }
+
+    fun focusThread(id: String?) {
+        focusJob?.cancel()
+        mutableState.update { it.copy(selected = id) }
+        val current = state.value
+        val server = current.activeServerId ?: return
+        if (id == null) return
+        val known = current.recentFeed.find(id) ?: current.filteredFeed.find(id)?.takeUnless { current.showArchived }
+        if (known != null) {
+            mutableState.update { it.copy(recentFeed = it.recentFeed.copy(focus = known)) }
+            loadExpanded()
+        } else if (current.recentFeed.loadState == ThreadFeedLoadState.IDLE) {
+            focusJob = viewModelScope.launch {
                 runSuspendCatching {
-                    repository.threadPage(
-                        serverId = serverId,
-                        cursor = cursor,
-                        archived = query.filter.showArchived,
-                        searchTerm = query.filter.searchTerm,
-                    )
-                }.onSuccess { page ->
-                    updateFeed(query) { feed ->
-                        feed.copy(
-                            threads = (feed.threads + page.data).distinctBy(ThreadSummary::id),
-                            nextCursor = page.nextCursor,
-                        )
-                    }
+                    repository.activityPage(server, focusId = id, window = current.recentFeed.window,
+                        snapshotId = current.recentFeed.snapshotId).focus
+                }.onSuccess { thread ->
+                    if (state.value.activeServerId != server || state.value.selected != id ||
+                        state.value.recentFeed.window != current.recentFeed.window ||
+                        state.value.recentFeed.snapshotId != current.recentFeed.snapshotId) return@onSuccess
+                    updateFeed(ThreadQuery(server)) { it.copy(focus = thread) }
+                    loadExpanded()
                 }.onFailure { error ->
-                    if (mutableState.value.isVisible(query)) showError(error)
-                }
-            } finally {
-                updateFeed(query) { feed ->
-                    if (feed.loadState == ThreadFeedLoadState.APPENDING) {
-                        feed.copy(loadState = ThreadFeedLoadState.IDLE)
-                    } else {
-                        feed
+                    if (error is ActivitySnapshotChanged && state.value.selected == id) {
+                        recoverSnapshot(ThreadQuery(server), current.recentFeed.snapshotId)
                     }
                 }
             }
         }
     }
 
-    fun loadMoreRecentProjects() {
-        val state = mutableState.value
-        val serverId = state.activeServerId ?: return
-        val cursor = state.recentNextCursor ?: return
-        if (state.recentFeed.loadState != ThreadFeedLoadState.IDLE) return
-        val query = ThreadQuery(serverId)
-        recentProjectsJob = viewModelScope.launch {
-            updateFeed(query) { it.copy(loadState = ThreadFeedLoadState.APPENDING) }
-            mutableState.update { it.copy(errorMessage = null) }
-            try {
-                runSuspendCatching {
-                    repository.threadPage(serverId = serverId, cursor = cursor)
-                }.onSuccess { page ->
-                    updateFeed(query) { feed ->
-                        if (feed.nextCursor != cursor) return@updateFeed feed
-                        feed.copy(
-                            threads = (feed.threads + page.data).distinctBy(ThreadSummary::id),
-                            nextCursor = page.nextCursor,
-                        )
+    private fun recoverSnapshot(query: ThreadQuery, snapshotId: String?) {
+        val current = state.value
+        if (current.isVisible(query) && current.visibleFeed.snapshotId == snapshotId && refreshJob?.isActive != true) {
+            requestLoad(query.serverId, refreshIndex = false, allowRecovery = false)
+        }
+    }
+
+    private fun cancelGroups() {
+        groupJobs.values.forEach { it.cancel() }
+        groupJobs.clear()
+    }
+
+    fun loadGroup(key: String, more: Boolean = false, allowRecovery: Boolean = true) {
+        val current = state.value
+        val query = ThreadQuery(current.activeServerId ?: return, current.filter)
+        val feed = current.visibleFeed
+        if (current.groups.none { it.key == key && it.count > 0 }) return
+        val old = feed.pages[key]
+        if (old?.loading == true || (!more && old != null && !old.failed && !old.stale)) return
+        if (more && old?.nextCursor == null && old?.failed != true && old?.stale != true) return
+        val previous = old ?: GroupFeed()
+        groupJobs[key]?.cancel()
+        groupJobs[key] = viewModelScope.launch {
+            fun publish(page: GroupFeed) = updateFeed(query) { it.copy(pages = it.pages + (key to page)) }
+            val request = previous.requesting(more)
+            publish(request)
+            runSuspendCatching {
+                val rows = if (previous.stale) mutableListOf() else previous.threads.toMutableList()
+                var cursor = if (previous.stale) null else previous.nextCursor
+                do {
+                    val page = pageSlots.withPermit {
+                        repository.activityPage(query.serverId, cursor, key, query.filter.showArchived,
+                            query.filter.searchTerm, window = feed.window, snapshotId = feed.snapshotId)
                     }
-                }.onFailure { error ->
-                    if (mutableState.value.activeServerId == serverId) showError(error)
-                }
-            } finally {
-                updateFeed(query) { feed ->
-                    if (feed.loadState == ThreadFeedLoadState.APPENDING) {
-                        feed.copy(loadState = ThreadFeedLoadState.IDLE)
-                    } else {
-                        feed
-                    }
-                }
+                    rows += page.data
+                    cursor = page.nextCursor
+                } while (cursor != null && rows.size < request.targetSize)
+                GroupFeed(rows.distinctBy(ThreadSummary::id), cursor)
+            }.onSuccess(::publish).onFailure { error ->
+                val reset = error is ActivitySnapshotChanged
+                publish(request.copy(loading = false, failed = true, stale = reset || request.stale))
+                if (reset && allowRecovery) recoverSnapshot(query, feed.snapshotId)
             }
+        }
+    }
+
+    fun checkCalendar() {
+        val current = state.value
+        if (current.visibleFeed.window != ActivityWindow.local() && refreshJob?.isActive != true) {
+            current.activeServerId?.let { requestLoad(it, refreshIndex = false) }
         }
     }
 
@@ -444,42 +555,36 @@ class HomeViewModel(
         mutableState.update { it.copy(errorMessage = null) }
     }
 
-    private suspend fun loadThreads(query: ThreadQuery, isRefresh: Boolean) {
+    private suspend fun loadThreads(query: ThreadQuery, isRefresh: Boolean, refreshIndex: Boolean, allowRecovery: Boolean) {
+        val current = state.value
+        val window = ActivityWindow.local()
+        val focus = current.selected
+        val drafts = if (query.filter.isRecent) current.draftIds else emptySet()
         updateFeed(query) {
-            it.copy(
-                loadState = if (isRefresh) ThreadFeedLoadState.REFRESHING else ThreadFeedLoadState.LOADING,
-            )
+            it.copy(loadState = when {
+                isRefresh -> ThreadFeedLoadState.REFRESHING
+                it.projects.isEmpty() -> ThreadFeedLoadState.LOADING
+                else -> ThreadFeedLoadState.IDLE
+            })
         }
-        mutableState.update { it.copy(errorMessage = null) }
-        try {
-            runSuspendCatching {
-                repository.threadPage(
-                    serverId = query.serverId,
-                    archived = query.filter.showArchived,
-                    searchTerm = query.filter.searchTerm,
-                )
-            }.onSuccess { page ->
-                updateFeed(query) {
-                    ThreadFeed(
-                        threads = page.data,
-                        nextCursor = page.nextCursor,
-                        loadState = ThreadFeedLoadState.IDLE,
-                    )
-                }
-            }.onFailure { error ->
-                if (mutableState.value.isVisible(query)) showError(error)
-            }
-        } finally {
-            updateFeed(query) { feed ->
-                if (
-                    feed.loadState == ThreadFeedLoadState.LOADING ||
-                    feed.loadState == ThreadFeedLoadState.REFRESHING
-                ) {
-                    feed.copy(loadState = ThreadFeedLoadState.IDLE)
-                } else {
-                    feed
+        runSuspendCatching {
+            repository.activityPage(
+                query.serverId, archived = query.filter.showArchived, searchTerm = query.filter.searchTerm,
+                refresh = refreshIndex, focusId = focus, window = window, draftIds = drafts,
+            )
+        }.onSuccess { catalog ->
+            if (state.value.isVisible(query)) cancelGroups()
+            updateFeed(query) { before -> before.refreshed(catalog, window) }
+            if (state.value.isVisible(query)) {
+                if (focus != state.value.selected) focusThread(state.value.selected)
+                loadExpanded(allowRecovery)
+                if (query.filter.isRecent && state.value.draftIds.any { it !in drafts }) {
+                    requestLoad(query.serverId, refreshIndex = false)
                 }
             }
+        }.onFailure { error ->
+            updateFeed(query) { it.copy(loadState = ThreadFeedLoadState.IDLE) }
+            if (state.value.isVisible(query)) showError(error)
         }
     }
 
@@ -492,14 +597,14 @@ class HomeViewModel(
         }
     }
 
-    private fun requestLoad(serverId: String, isRefresh: Boolean = false) {
+    private fun requestLoad(
+        serverId: String, isRefresh: Boolean = false, refreshIndex: Boolean = true, allowRecovery: Boolean = true,
+    ) {
         val state = mutableState.value
         if (state.activeServerId != serverId) return
         val query = ThreadQuery(serverId, state.filter)
         refreshJob?.cancel()
-        appendJob?.cancel()
-        if (query.filter.isRecent) recentProjectsJob?.cancel()
-        refreshJob = viewModelScope.launch { loadThreads(query, isRefresh) }
+        refreshJob = viewModelScope.launch { loadThreads(query, isRefresh, refreshIndex, allowRecovery) }
     }
 
     private fun updateFeed(query: ThreadQuery, transform: (ThreadFeed) -> ThreadFeed) {

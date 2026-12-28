@@ -12,6 +12,7 @@ class PendingFirstSendTest {
     @Test
     fun retryOnlyMatchesTheOriginalProjectAndOptions() {
         assertTrue(pending.matches(draft, "跑测试"))
+        assertFalse(pending.matches(draft.copy(projectId = "same-root"), "跑测试"))
         assertFalse(pending.matches(draft.copy(cwd = "/projectB"), "跑测试"))
         assertFalse(pending.matches(draft.copy(serverId = "other"), "跑测试"))
         assertFalse(pending.matches(draft.copy(options = ThreadOptions(model = "m2")), "跑测试"))

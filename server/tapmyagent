@@ -75,10 +75,17 @@ def status():
     print("AGY 桌面续聊", "已连接" if (state/"agy-connected").exists() and (state/"agy-enabled").exists() else "只读")
     require(ready(),"进程已加载，TLS 或匿名拒绝检查未通过")
     print(f"网关已运行 · wss://{host}:{port} · 已验证 TLS 与匿名拒绝")
+def check_port(address):
+    # Match the gateway's TCP restart behavior. Recently closed connections
+    # may still be in TIME_WAIT, but a live listener must prevent startup.
+    with socket.socket() as s:
+        s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+        s.bind(address)
+        s.listen(1)
 def start(install=False):
     check()
     if not active():
-        with socket.socket() as s:s.bind((host,port))
+        check_port((host,port))
     dest=auto if install or owned(auto) else manual
     dest.parent.mkdir(exist_ok=True,parents=True)
     if not owned(dest):

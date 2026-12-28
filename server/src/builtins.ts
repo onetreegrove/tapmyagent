@@ -12,7 +12,7 @@ import type { Availability, Change, EngineAdapter } from "./engines";
 
 export function codexEngine():EngineAdapter {
     return {
-        id:"codex",name:"Codex",allowed:device=>device.role==="operator",
+        id:"codex",name:"Codex",nativeProjects:true,allowed:device=>device.role==="operator",
         describe(){
             const path=readlinkSync(join(shared,"server.sock"));
             const s=lstatSync(path);
@@ -63,7 +63,7 @@ export function codexEngine():EngineAdapter {
 export function desktopEngine(service?:DesktopService):EngineAdapter {
     let desktop:DesktopClient | DesktopService | undefined=service;
     return {
-        id:"agy",name:"Antigravity",allowed:()=>true,
+        id:"agy",name:"Antigravity",nativeProjects:true,allowed:()=>true,
         start(){desktop ??= new DesktopClient()},
         async describe(device){
             if(!desktop){
