@@ -55,6 +55,7 @@ fun ServerSelector(
     onRefresh: (String) -> Unit,
     activeServer: ServerProfile?,
     statuses: Map<String, ConnectionStatus>,
+    taskCounts: @Composable (ServerProfile) -> Unit,
     onSelect: (String) -> Unit,
     onReconnect: (String) -> Unit,
     onEdit: (String) -> Unit,
@@ -173,14 +174,17 @@ fun ServerSelector(
                     DropdownMenuItem(
                         enabled = engine.available,
                         text = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(engine.name, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(when {
-                                    gateway.id in unavailable -> "上次记录"
-                                    statuses[target.id] is ConnectionStatus.Failed -> "连接失败"
-                                    engine.available && !engine.capabilities.runtimeTools && !engine.capabilities.submit -> "只读"
-                                    else -> engine.statusLabel
-                                }, style = MaterialTheme.typography.bodySmall)
+                            Column {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(engine.name, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(when {
+                                        gateway.id in unavailable -> "上次记录"
+                                        statuses[target.id] is ConnectionStatus.Failed -> "连接失败"
+                                        engine.available && !engine.capabilities.runtimeTools && !engine.capabilities.submit -> "只读"
+                                        else -> engine.statusLabel
+                                    }, style = MaterialTheme.typography.bodySmall)
+                                }
+                                if (expanded) taskCounts(target)
                             }
                         },
                         leadingIcon = {

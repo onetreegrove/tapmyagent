@@ -46,6 +46,7 @@ class StableRpcMethodTest {
             "skills/list",
             "hooks/list",
             "app/list",
+            "app/installed",
             "plugin/list",
             "plugin/installed",
             "plugin/share/updateTargets",

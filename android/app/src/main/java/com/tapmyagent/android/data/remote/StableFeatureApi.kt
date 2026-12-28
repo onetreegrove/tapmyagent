@@ -537,19 +537,45 @@ class StableFeatureApi(
         return FeatureCatalog(entries)
     }
 
-    private suspend fun plugins(cwd: String?): FeatureCatalog {
-        val params = buildJsonObject {
-            cwd?.takeIf(String::isNotBlank)?.let {
-                put("cwds", buildJsonArray { add(JsonPrimitive(it)) })
-            }
+    internal suspend fun installedApps(threadId: String?): List<FeatureEntry> {
+        val result = api.request(StableRpcMethod.APP_INSTALLED, buildJsonObject {
+            threadId?.let { put("threadId", it) }
+        }).jsonObject
+        return result.requiredArray("apps").map { element ->
+            val app = element.jsonObject
+            val id = app.requiredString("id")
+            FeatureEntry(
+                kind = FeatureKind.APP,
+                id = id,
+                title = app.optionalString("runtimeName")?.takeIf(String::isNotBlank) ?: id,
+                description = "",
+                enabled = app.requiredBoolean("enabled"),
+                metadata = mapOf(
+                    "accessible" to app.requiredBoolean("callable").toString(),
+                    "mentionPath" to "app://$id",
+                ),
+                rawJson = app.toString(),
+            )
         }
+    }
+
+    private fun pluginParams(cwd: String?) = buildJsonObject {
+        cwd?.takeIf(String::isNotBlank)?.let {
+            put("cwds", buildJsonArray { add(JsonPrimitive(it)) })
+        }
+    }
+
+    internal suspend fun installedPlugins(cwd: String?): FeatureCatalog =
+        api.request(StableRpcMethod.PLUGIN_INSTALLED, pluginParams(cwd)).jsonObject.toPluginCatalog()
+
+    private suspend fun plugins(cwd: String?): FeatureCatalog {
+        val params = pluginParams(cwd)
         val catalogResponse = api.request(
             StableRpcMethod.PLUGIN_LIST,
             params,
         ).jsonObject
-        val installedResponse = api.request(StableRpcMethod.PLUGIN_INSTALLED, params).jsonObject
         val catalog = catalogResponse.toPluginCatalog()
-        val installed = installedResponse.toPluginCatalog()
+        val installed = installedPlugins(cwd)
         return FeatureCatalog(
             entries = (catalog.entries + installed.entries).distinctBy { "${it.kind}:${it.id}" },
             warnings = (catalog.warnings + installed.warnings).distinct(),

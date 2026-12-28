@@ -269,7 +269,15 @@ fun main(args: Array<String>)=runBlocking {
     try {
         codex.connect()
         codex.verifyEngine(catalog.single { it.id=="codex" })
-        checkViews(codex,"Codex")
+        val sample = checkViews(codex,"Codex").first()
+        val features = StableFeatureApi(AppServerApi(codex))
+        for (thread in listOf(null, sample.id)) {
+            val mentions = features.inputResources('@', sample.cwd, thread)
+            check(mentions.failed.isEmpty()) { "Mention sources failed: " + mentions.failed }
+            check(mentions.entries.all { it.kind == FeatureKind.APP || it.kind == FeatureKind.PLUGIN })
+            check(codex.status.value is ConnectionStatus.Connected)
+            println("Codex installed mentions OK, count=" + mentions.entries.size)
+        }
         val data=AppServerApi(codex).listThreads(limit=2).requiredArray("data")
         data.forEach {ProtocolMapper.threadSummary(it.jsonObject)}
         println("Codex 8391 existing shared connection OK, page size "+data.size)

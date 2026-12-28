@@ -6,6 +6,7 @@ import android.util.Base64
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -198,7 +199,6 @@ internal fun composerPaletteEntries(
                     },
                 )
             }
-            .take(PALETTE_RESULT_LIMIT)
             .toList()
 
         else -> emptyList()
@@ -218,47 +218,51 @@ internal fun ComposerPalette(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         shadowElevation = 3.dp,
     ) {
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 240.dp)) {
-            if (isLoading && entries.isEmpty()) {
-                item("loading") {
-                    Box(
-                        Modifier.fillMaxWidth().padding(18.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                    }
-                }
-            }
-            items(entries, key = ComposerPaletteEntry::key) { entry ->
-                Surface(onClick = { onSelect(entry) }, color = MaterialTheme.colorScheme.surfaceContainer) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            when (entry) {
-                                is ComposerPaletteEntry.Command -> Icons.Rounded.Description
-                                is ComposerPaletteEntry.Resource -> when (entry.input) {
-                                    is UserInputPart.Skill -> Icons.Rounded.AutoAwesome
-                                    else -> Icons.Rounded.Apps
-                                }
-                            },
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                            Text(entry.title, style = MaterialTheme.typography.labelLarge)
-                            Text(
-                                entry.description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+        // Reserve space for the editor when the IME leaves little vertical room.
+        BoxWithConstraints {
+            val limit = minOf(240.dp, maxHeight * 0.4f)
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = limit)) {
+                if (isLoading && entries.isEmpty()) {
+                    item("loading") {
+                        Box(
+                            Modifier.fillMaxWidth().padding(18.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
                         }
                     }
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                items(entries, key = ComposerPaletteEntry::key) { entry ->
+                    Surface(onClick = { onSelect(entry) }, color = MaterialTheme.colorScheme.surfaceContainer) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                when (entry) {
+                                    is ComposerPaletteEntry.Command -> Icons.Rounded.Description
+                                    is ComposerPaletteEntry.Resource -> when (entry.input) {
+                                        is UserInputPart.Skill -> Icons.Rounded.AutoAwesome
+                                        else -> Icons.Rounded.Apps
+                                    }
+                                },
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                                Text(entry.title, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    entry.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
             }
         }
     }

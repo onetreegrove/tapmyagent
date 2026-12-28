@@ -27,7 +27,7 @@ import com.tapmyagent.android.domain.TurnOptions
 import com.tapmyagent.android.domain.TurnDetailsState
 import com.tapmyagent.android.domain.UserInputPart
 import com.tapmyagent.android.domain.quickPhraseInput
-import com.tapmyagent.android.domain.loadInputResources
+import com.tapmyagent.android.domain.InputResourceLoadResult
 import com.tapmyagent.android.util.runSuspendCatching
 import com.tapmyagent.android.util.toUserFacingError
 import kotlinx.coroutines.CancellationException
@@ -653,27 +653,10 @@ class ChatViewModel(
         }
     }
 
-    fun loadInputResources(forceRefresh: Boolean = false) {
-        if (capabilities?.runtimeTools != true) return
-        val conversation = mutableState.value.conversation ?: return
-        if (mutableState.value.isLoadingResources) return
-        viewModelScope.launch {
-            mutableState.update { it.copy(isLoadingResources = true) }
-            val result = loadInputResources(
-                repository = repository,
-                serverId = serverId,
-                cwd = conversation.cwd,
-                threadId = threadId,
-                forceRefresh = forceRefresh,
-            )
-            mutableState.update {
-                it.copy(
-                    inputResources = result.entries,
-                    isLoadingResources = false,
-                    screenError = result.failure?.toUserFacingError("无法加载输入资源"),
-                )
-            }
-        }
+    internal suspend fun loadInputResources(trigger: Char): InputResourceLoadResult {
+        val conversation = state.value.conversation ?: return InputResourceLoadResult()
+        if (capabilities?.runtimeTools != true || state.value.fromCache) return InputResourceLoadResult()
+        return repository.inputResources(serverId, trigger, conversation.cwd, threadId)
     }
 
     fun loadModels(forceRefresh: Boolean = false) {

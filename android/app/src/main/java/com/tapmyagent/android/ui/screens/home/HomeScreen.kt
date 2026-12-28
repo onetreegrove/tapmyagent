@@ -75,7 +75,7 @@ import com.tapmyagent.android.domain.ApprovalPolicy
 import com.tapmyagent.android.domain.ApprovalReviewer
 import com.tapmyagent.android.domain.ConnectionStatus
 import com.tapmyagent.android.domain.DraftAttachment
-import com.tapmyagent.android.domain.FeatureEntry
+import com.tapmyagent.android.domain.InputResourceLoadResult
 import com.tapmyagent.android.domain.ModelOption
 import com.tapmyagent.android.domain.Personality
 import com.tapmyagent.android.domain.ActivityProject
@@ -294,11 +294,9 @@ fun HomeScreen(
                 projectSelectionKey = activeServer.id,
                 draftKey = com.tapmyagent.android.domain.projectDraftKey(activeServer.id, activeServer.webSocketUrl,
                     newTaskState.cwd, newTaskState.projectId),
-                resources = newTaskState.inputResources,
                 quickPhrases = quickPhraseState.phrases,
                 connectionStatus = state.connectionStatuses[state.activeServerId]
                     ?: ConnectionStatus.Disconnected,
-                isLoadingResources = newTaskState.isLoadingResources,
                 isCreating = newTaskState.restoring || newTaskState.serverId != activeServer.id || newTaskState.isCreatingConversation,
                 projectMenuExpanded = showProjectMenu,
                 onLoadResources = newTaskViewModel::loadInputResources,
@@ -376,13 +374,11 @@ private fun NewTaskContent(
     projects: List<ActivityProject>,
     projectSelectionKey: String,
     draftKey: com.tapmyagent.android.domain.DraftKey,
-    resources: List<FeatureEntry>,
     quickPhrases: List<QuickPhrase>,
     connectionStatus: ConnectionStatus,
-    isLoadingResources: Boolean,
     isCreating: Boolean,
     projectMenuExpanded: Boolean,
-    onLoadResources: (Boolean) -> Unit,
+    onLoadResources: suspend (Char) -> InputResourceLoadResult,
     onMessageChange: (String) -> Unit,
     onAddAttachment: (UserInputPart, String?) -> Unit,
     onRemoveAttachment: (String) -> Unit,
@@ -462,9 +458,7 @@ private fun NewTaskContent(
                 message = message,
                 attachments = attachments,
                 modelLabel = modelLabel,
-                resources = resources,
                 quickPhrases = quickPhrases,
-                isLoadingResources = isLoadingResources,
                 isSending = isCreating,
                 sendEnabled = cwd.isNotBlank() && connectionStatus is ConnectionStatus.Connected,
                 placeholder = if (connectionStatus is ConnectionStatus.Connected) {

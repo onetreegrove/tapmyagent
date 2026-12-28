@@ -1059,6 +1059,12 @@ class AgentRepository internal constructor(
     suspend fun modelProviderCapabilities(serverId: String): FeatureActionResult =
         StableFeatureApi(api(serverId)).modelProviderCapabilities()
 
+    internal suspend fun inputResources(
+        serverId: String, trigger: Char, cwd: String?, threadId: String? = null,
+    ): InputResourceLoadResult = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        StableFeatureApi(api(serverId)).inputResources(trigger, cwd, threadId)
+    }
+
     suspend fun featureCatalog(
         serverId: String,
         area: FeatureArea,

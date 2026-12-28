@@ -81,7 +81,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import com.tapmyagent.android.domain.DraftAttachment
-import com.tapmyagent.android.domain.FeatureEntry
+import com.tapmyagent.android.domain.FeatureArea
+import com.tapmyagent.android.domain.InputResourceLoadResult
+import com.tapmyagent.android.util.runSuspendCatching
 import com.tapmyagent.android.domain.ModelOption
 import com.tapmyagent.android.domain.PlanStepStatus
 import com.tapmyagent.android.domain.QuickPhrase
@@ -114,14 +116,12 @@ internal fun ConversationComposer(
     message: String,
     attachments: List<DraftAttachment>,
     modelLabel: String,
-    resources: List<FeatureEntry>,
     quickPhrases: List<QuickPhrase>,
-    isLoadingResources: Boolean,
     isSending: Boolean,
     sendEnabled: Boolean,
     placeholder: String,
     commands: List<ComposerCommand>,
-    onLoadResources: (Boolean) -> Unit,
+    onLoadResources: suspend (Char) -> InputResourceLoadResult,
     onAddQuickPhrase: (String) -> Unit,
     onUpdateQuickPhrase: (String, String) -> Unit,
     onDeleteQuickPhrase: (String) -> Unit,
@@ -174,11 +174,21 @@ internal fun ConversationComposer(
             limitedRuntime && (token.trigger == '$' || token.trigger == '@')
         }
     }
-    val paletteEntries = remember(activeToken, resources, commands) {
-        composerPaletteEntries(activeToken, resources, commands)
+    val trigger = activeToken?.trigger?.takeIf { !isSending && (it == '@' || it == '$') }
+    // Changing the query filters locally. Switching tokens or projects discards
+    // the previous request and prevents a late result from replacing the new list.
+    var attempt by remember(draftKey, trigger) { mutableStateOf(0) }
+    var result by remember(draftKey, project, trigger, attempt) { mutableStateOf<InputResourceLoadResult?>(null) }
+    var failed by remember(draftKey, project, trigger, attempt) { mutableStateOf(false) }
+    LaunchedEffect(draftKey, project, trigger, attempt) {
+        if (trigger == null) return@LaunchedEffect
+        runSuspendCatching { onLoadResources(trigger) }
+            .onSuccess { result = it }
+            .onFailure { failed = true }
     }
-    LaunchedEffect(activeToken?.trigger) {
-        if (activeToken?.trigger == '$' || activeToken?.trigger == '@') onLoadResources(false)
+    val isLoadingResources = trigger != null && result == null && !failed
+    val paletteEntries = remember(activeToken, result, commands) {
+        composerPaletteEntries(activeToken, result?.entries.orEmpty(), commands)
     }
     val hasInput = composerValue.text.isNotBlank() || attachments.isNotEmpty()
     val isShellMode = shellTarget != null && isShellCommandInput(composerValue.text)
@@ -210,6 +220,19 @@ internal fun ConversationComposer(
     Column(
         Modifier.fillMaxWidth().padding(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 12.dp),
     ) {
+        if (trigger != null && (failed || !result?.failed.isNullOrEmpty())) {
+            val label = if (failed) "连接不可用" else result?.failed.orEmpty().joinToString("和") {
+                when (it) {
+                    FeatureArea.APPS -> "应用"
+                    FeatureArea.PLUGINS -> "插件"
+                    else -> "技能"
+                }
+            } + "加载失败"
+            TextButton(onClick = { attempt++ }) { Text("$label，点击重试") }
+        } else if (trigger != null && !isLoadingResources && paletteEntries.isEmpty() && activeToken.query.isBlank()) {
+            Text(if (trigger == '@') "暂无可用的应用或插件" else "暂无可用技能",
+                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(8.dp))
+        }
         if (!isSending && activeToken != null && (paletteEntries.isNotEmpty() || isLoadingResources)) {
             ComposerPalette(
                 entries = paletteEntries,

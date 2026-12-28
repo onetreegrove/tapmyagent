@@ -1,6 +1,9 @@
 package com.tapmyagent.android.data.remote
 
 import com.tapmyagent.android.domain.ConnectionStatus
+import com.tapmyagent.android.domain.FeatureArea
+import com.tapmyagent.android.domain.FeatureKind
+import com.tapmyagent.android.domain.inputResources
 import com.tapmyagent.android.util.runSuspendCatching
 import java.net.SocketTimeoutException
 import java.io.IOException
@@ -42,6 +45,101 @@ internal suspend fun AppServerConnection.connectTestRuntime() {
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AppServerConnectionTest {
+    @Test
+    fun mentionsRequestOnlyInstalledResourcesAndKeepProjectAndThreadScope() = runTest {
+        val fixture = ConnectionFixture(coroutineContext)
+        try {
+            fixture.connection.connectTestRuntime()
+            val api = StableFeatureApi(AppServerApi(fixture.connection))
+            val result = async { api.inputResources('@', "/workspace/project", "thread-1") }
+            runCurrent()
+            val requests = fixture.socket.requests.associateBy { it.requiredString("method") }
+            assertEquals(setOf("app/installed", "plugin/installed"), requests.keys)
+            assertEquals(2, fixture.socket.requests.size)
+            val apps = requests.getValue("app/installed")
+            val plugins = requests.getValue("plugin/installed")
+            assertEquals(buildJsonObject { put("threadId", "thread-1") }, apps["params"])
+            assertEquals(Json.parseToJsonElement("""{"cwds":["/workspace/project"]}"""), plugins["params"])
+            fixture.socket.respond(plugins, Json.parseToJsonElement("""
+                {"marketplaces":[{"name":"market","plugins":[
+                    {"id":"p","name":"tools","enabled":true,"installed":true},
+                    {"id":"off","name":"hidden","enabled":false,"installed":true},
+                    {"id":"missing","name":"available","enabled":true,"installed":false}
+                ]}]}
+            """))
+            fixture.socket.respond(apps, Json.parseToJsonElement("""
+                {"apps":[
+                    {"id":"a","runtimeName":"Notes","enabled":true,"callable":true},
+                    {"id":"a","runtimeName":"Notes","enabled":true,"callable":true},
+                    {"id":"b","runtimeName":null,"enabled":true,"callable":true},
+                    {"id":"c","enabled":true,"callable":false},
+                    {"id":"d","enabled":false,"callable":true}
+                ]}
+            """))
+            val loaded = result.await()
+            assertTrue(loaded.failed.isEmpty())
+            assertEquals(listOf("Notes", "b", "tools"), loaded.entries.map { it.title })
+            assertEquals(listOf("app://a", "app://b", "plugin://tools@market"),
+                loaded.entries.map { it.metadata["mentionPath"] })
+            assertEquals(ConnectionStatus.Connected, fixture.connection.status.value)
+        } finally {
+            fixture.connection.close()
+        }
+    }
+
+    @Test
+    fun newTaskMentionsKeepAppsWhenPluginDiscoveryFails() = runTest {
+        val fixture = ConnectionFixture(coroutineContext)
+        try {
+            fixture.connection.connectTestRuntime()
+            val api = StableFeatureApi(AppServerApi(fixture.connection))
+            val result = async { api.inputResources('@', null) }
+            runCurrent()
+            val requests = fixture.socket.requests.associateBy { it.requiredString("method") }
+            assertTrue(requests.values.all { it.requiredObject("params").isEmpty() })
+            fixture.socket.respond(requests.getValue("app/installed"), Json.parseToJsonElement(
+                """{"apps":[{"id":"one","enabled":true,"callable":true}]}"""))
+            val id = requests.getValue("plugin/installed")["id"]
+            fixture.socket.receive("""{"id":$id,"error":{"code":-32601,"message":"unsupported"}}""")
+            val loaded = result.await()
+            assertEquals(setOf(FeatureArea.PLUGINS), loaded.failed)
+            assertEquals(FeatureKind.APP, loaded.entries.single().kind)
+            assertEquals(ConnectionStatus.Connected, fixture.connection.status.value)
+        } finally {
+            fixture.connection.close()
+        }
+    }
+
+    @Test
+    fun switchingFromMentionToSkillCancelsOldResultsAndNeverLoadsMarketplace() = runTest {
+        val fixture = ConnectionFixture(coroutineContext)
+        try {
+            fixture.connection.connectTestRuntime()
+            val api = StableFeatureApi(AppServerApi(fixture.connection))
+            val old = async { api.inputResources('@', "/project") }
+            runCurrent()
+            val late = fixture.socket.requests.toList()
+            old.cancelAndJoin()
+            val skill = async { api.inputResources('$', "/project") }
+            runCurrent()
+            assertEquals(3, fixture.socket.requests.size)
+            val request = fixture.socket.requests.last()
+            assertEquals("skills/list", request.requiredString("method"))
+            late.forEach { fixture.socket.respond(it, buildJsonObject {}) }
+            fixture.socket.respond(request, Json.parseToJsonElement("""
+                {"data":[{"cwd":"/project","skills":[
+                    {"name":"build","path":"/project/build","enabled":true,"description":"Build"}
+                ]}]}
+            """))
+            assertEquals("build", skill.await().entries.single().title)
+            assertTrue(api.inputResources('/', null).entries.isEmpty())
+            assertEquals(3, fixture.socket.requests.size)
+            assertEquals(ConnectionStatus.Connected, fixture.connection.status.value)
+        } finally {
+            fixture.connection.close()
+        }
+    }
+
     @Test
     fun healthyConnectionAndClientClosureAreSilentEvenWithManyEvents() = runTest {
         val fixture = ConnectionFixture(coroutineContext)

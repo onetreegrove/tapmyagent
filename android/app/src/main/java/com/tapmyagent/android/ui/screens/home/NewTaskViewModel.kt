@@ -16,7 +16,6 @@ import com.tapmyagent.android.domain.projectDraftKey
 import com.tapmyagent.android.domain.PermissionMode
 import com.tapmyagent.android.domain.permissionLabel
 import com.tapmyagent.android.domain.DraftRepository
-import com.tapmyagent.android.domain.FeatureEntry
 import com.tapmyagent.android.domain.PermissionPreferences
 import com.tapmyagent.android.domain.PermissionSelection
 import com.tapmyagent.android.domain.withMode
@@ -27,7 +26,7 @@ import com.tapmyagent.android.domain.UserInputPart
 import com.tapmyagent.android.domain.UserFacingError
 import com.tapmyagent.android.domain.newDraftRevision
 import com.tapmyagent.android.domain.quickPhraseInput
-import com.tapmyagent.android.domain.loadInputResources
+import com.tapmyagent.android.domain.InputResourceLoadResult
 import com.tapmyagent.android.ui.screens.chat.isShellCommandInput
 import com.tapmyagent.android.ui.screens.chat.shellCommandBlockReason
 import com.tapmyagent.android.ui.screens.chat.shellCommandFromInput
@@ -56,8 +55,6 @@ data class NewTaskUiState(
     val options: ThreadOptions = ThreadOptions(),
     val permissions: PermissionPreferences = PermissionPreferences(),
     val attachments: List<DraftAttachment> = emptyList(),
-    val inputResources: List<FeatureEntry> = emptyList(),
-    val isLoadingResources: Boolean = false,
     val isCreatingConversation: Boolean = false,
     val errorMessage: UserFacingError? = null,
 )
@@ -208,7 +205,7 @@ class NewTaskViewModel(
                 }
                 unassigned -> {
                     val moved = old.copy(cwd = cwd, projectId = projectId, originalDraftCwd = null,
-                        inputResources = emptyList(), restoring = false)
+                        restoring = false)
                     val source = draftKey?.let { draftRepository.load(it) }
                     draftRepository.save(moved.storedProjectDraft(key))
                     if (source != null && source.key != key) draftRepository.deleteIfRevision(source.key, source.revision)
@@ -284,29 +281,11 @@ class NewTaskViewModel(
         return repository.readRemoteFilePreview(serverId, path)
     }
 
-    fun loadInputResources(forceRefresh: Boolean = false) {
-        if (state.value.limitedRuntime) return
-        val current = mutableState.value
-        val serverId = current.serverId ?: return
-        if (current.isLoadingResources) return
-        viewModelScope.launch {
-            mutableState.update { it.copy(isLoadingResources = true) }
-            val cwd = current.cwd.takeIf(String::isNotBlank)
-            val result = loadInputResources(
-                repository = repository,
-                serverId = serverId,
-                cwd = cwd,
-                forceRefresh = forceRefresh,
-            )
-            if (mutableState.value.cwd != current.cwd) return@launch
-            mutableState.update {
-                it.copy(
-                    inputResources = result.entries,
-                    isLoadingResources = false,
-                    errorMessage = result.failure?.toUserFacingError("无法加载输入资源"),
-                )
-            }
-        }
+    internal suspend fun loadInputResources(trigger: Char): InputResourceLoadResult {
+        val current = state.value
+        val serverId = current.serverId ?: return InputResourceLoadResult()
+        if (current.limitedRuntime || current.restoring) return InputResourceLoadResult()
+        return repository.inputResources(serverId, trigger, current.cwd.takeIf(String::isNotBlank))
     }
 
     fun applyDefaultModel(model: ModelOption) {

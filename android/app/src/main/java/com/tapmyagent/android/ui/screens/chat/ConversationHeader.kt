@@ -142,41 +142,48 @@ internal fun ConversationFloatingHeader(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable(role = Role.Button, onClickLabel = if (onDirectory != null) "会话目录与搜索" else null, onClick = onDirectory ?: onToggleNavigation)
-                            .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    IconButton(
+                        onClick = onToggleNavigation,
+                        modifier = Modifier.size(ConversationHeaderItemMinHeight),
                     ) {
                         NavigationMenuIcon(navigationOpen)
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = if (onDirectory != null) "会话目录与搜索" else null,
+                                onClick = onDirectory ?: onToggleNavigation,
+                            )
+                            .heightIn(min = ConversationHeaderItemMinHeight)
+                            .padding(end = 8.dp, top = 6.dp, bottom = 6.dp),
+                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+                    ) {
+                        Text(
+                            headerTitle,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (permission != null) {
+                                Text(
+                                    permission.text,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (permission.danger) MaterialTheme.colorScheme.error
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.width(6.dp))
+                            }
                             Text(
-                                headerTitle,
-                                style = MaterialTheme.typography.titleSmall,
+                                headerSubtitle.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (permission != null) {
-                                    Text(
-                                        permission.text,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (permission.danger) MaterialTheme.colorScheme.error
-                                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                }
-                                Text(
-                                    headerSubtitle.orEmpty(),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
                         }
                     }
                     navigationAttention?.let { attention ->

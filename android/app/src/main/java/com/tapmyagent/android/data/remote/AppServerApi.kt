@@ -55,6 +55,7 @@ enum class StableRpcMethod(val wireName: String) {
     PLUGIN_INSTALL("plugin/install"),
     PLUGIN_UNINSTALL("plugin/uninstall"),
     APP_LIST("app/list"),
+    APP_INSTALLED("app/installed"),
     FS_GET_METADATA("fs/getMetadata"),
     FS_READ_FILE("fs/readFile"),
     REVIEW_START("review/start"),

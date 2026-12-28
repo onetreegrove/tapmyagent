@@ -103,6 +103,18 @@ class ComposerPaletteTest {
         assertEquals(ComposerCommand.SHELL, (entries.single() as ComposerPaletteEntry.Command).command)
     }
 
+    @Test
+    fun mentionPaletteCanReachPluginsAfterFirstEightApps() {
+        val resources = (1..12).map { entry(FeatureKind.APP, "app-$it") } +
+            entry(FeatureKind.PLUGIN, "tools").copy(metadata = mapOf("mentionPath" to "plugin://tools@market"))
+        val all = composerPaletteEntries(activeComposerToken("@"), resources)
+        assertEquals(13, all.size)
+        val matched = composerPaletteEntries(activeComposerToken("@tools"), resources)
+        assertEquals(all.last(), matched.single())
+        assertEquals(UserInputPart.Mention("tools", "plugin://tools@market"),
+            (matched.single() as ComposerPaletteEntry.Resource).input)
+    }
+
     private fun entry(kind: FeatureKind, title: String) = FeatureEntry(
         kind = kind,
         id = title,

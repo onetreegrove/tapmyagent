@@ -24,6 +24,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        PreviewCrash.showIfPresent(this)
         enableEdgeToEdge()
         if (savedInstanceState == null) intent.conversationTarget()?.let(notificationTargets::trySend)
         val container = (application as TapMyAgentApplication).container

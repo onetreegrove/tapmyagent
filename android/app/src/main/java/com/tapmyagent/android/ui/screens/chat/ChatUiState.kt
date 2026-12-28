@@ -2,7 +2,6 @@ package com.tapmyagent.android.ui.screens.chat
 
 import com.tapmyagent.android.domain.ConnectionStatus
 import com.tapmyagent.android.domain.ConversationState
-import com.tapmyagent.android.domain.FeatureEntry
 import com.tapmyagent.android.domain.PermissionPreferences
 import com.tapmyagent.android.domain.ModelOption
 import com.tapmyagent.android.domain.SubAgentsState
@@ -26,14 +25,12 @@ data class ChatUiState(
     val permissions: PermissionPreferences = PermissionPreferences(),
     val subAgents: SubAgentsState = SubAgentsState(),
     val modelListState: ModelListState = ModelListState.Idle,
-    val inputResources: List<FeatureEntry> = emptyList(),
     val goal: ThreadGoal? = null,
     val draft: ChatDraft = ChatDraft(),
     val connectionStatus: ConnectionStatus = ConnectionStatus.Disconnected,
     val isLoading: Boolean = true,
     val fromCache: Boolean = false,
     val retryingWriter: Boolean = false,
-    val isLoadingResources: Boolean = false,
     val isSendingDraft: Boolean = false,
     val receiptPending: Boolean = false,
     val isPreparingAttachment: Boolean = false,

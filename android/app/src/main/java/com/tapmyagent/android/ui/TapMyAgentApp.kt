@@ -327,7 +327,6 @@ fun TapMyAgentApp(
                     openConversation(host, thread, focusRequest = pending)
                 },
                 state = homeState,
-                drawerVisible = drawerVisible,
                 viewModel = homeViewModel,
                 unavailable = unavailable,
                 activeTarget = activeDrawerTarget,
