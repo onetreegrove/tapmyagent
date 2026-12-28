@@ -6,18 +6,18 @@
 
 ## 用现有网关配对
 
-本机原有网关的命令是 `~/.local/bin/ai-server`。如果已经安装新版，以下步骤改用 `~/.local/bin/tapmyagent`。两者默认都使用 `8393` 端口，同一地址上只启动一套。
+在 Mac 上用 `~/.local/bin/tapmyagent` 管理网关。尚未安装时，请先按[首次安装](#首次安装新版网关)准备服务端。从旧网关迁移时，先看[切换与回退](#切换与回退)。
 
 ### 1. 确认网关状态
 
 ```sh
-~/.local/bin/ai-server status
+~/.local/bin/tapmyagent status
 ```
 
 若提示「网关已停止」，执行下面的启动命令。若已显示「网关已运行」，直接进行配对。断开 SSH 不会停止已启动的网关。
 
 ```sh
-~/.local/bin/ai-server start
+~/.local/bin/tapmyagent start
 ```
 
 ### 2. 选择手机权限
@@ -26,8 +26,8 @@
 
 | 需求 | 生成配对码的命令 | 授权范围 |
 | --- | --- | --- |
-| 自己的手机 | `~/.local/bin/ai-server pair` | `operator` 可完整操作 Codex，启用扩展后还能续聊 AGY |
-| 只查看 Antigravity | `~/.local/bin/ai-server pair --read-only` | `viewer` 只能查看 AGY，不能发消息或访问 Codex |
+| 自己的手机 | `~/.local/bin/tapmyagent pair` | `operator` 可完整操作 Codex，启用扩展后还能续聊 AGY |
+| 只查看 Antigravity | `~/.local/bin/tapmyagent pair --read-only` | `viewer` 只能查看 AGY，不能发消息或访问 Codex |
 
 ### 3. 在手机上连接
 
@@ -43,15 +43,15 @@
 在 Mac 上打开并登录 Antigravity（AGY）`2.43.1`，确认需要让**所有已授权的 operator 设备**在桌面会话中发送文本，再执行以下命令。只用 Codex 或只看 AGY 历史时可跳过。
 
 ```sh
-~/.local/bin/ai-server agy-enable
-~/.local/bin/ai-server status
+~/.local/bin/tapmyagent agy-enable
+~/.local/bin/tapmyagent status
 ```
 
 看到「AGY 桌面续聊 已连接」后，在手机打开未归档的普通项目原会话。等待历史同步、桌面空闲且上一轮已有可见回复，再发送纯文本。每条最多 8192 个 UTF-8 字节。续聊沿用桌面模型和工具权限，可能消耗模型用量并在 Mac 上执行操作。
 
 ## 命令速查
 
-下表使用新版命令。旧网关将命令开头的 `tapmyagent` 换成 `ai-server`。如提示找不到命令，可直接写完整路径，或在当前终端执行一次以下命令。
+下表将 `~/.local/bin/tapmyagent` 简写为 `tapmyagent`。如果终端找不到命令，可使用完整路径，或在当前终端将安装目录加入 `PATH`。
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
@@ -93,10 +93,9 @@ export PATH="$HOME/.local/bin:$PATH"
 
 | 场景 | 文件和生效方式 |
 | --- | --- |
-| 仓库默认值 | [server/config.json](../server/config.json)，由新版网关和 Android 预览构建共同读取。 |
+| 仓库默认值 | [server/config.json](../server/config.json)，由 TapMyAgent 网关和 Android 预览构建共同读取。 |
 | 本机覆盖 | 在仓库创建 `server/config.local.json`，只写需要变更的字段。该文件已被 Git 忽略。 |
-| 已安装的新版网关 | 读取 `~/Library/Application Support/TapMyAgent/server/` 下的同名配置文件。安装脚本只复制一次，修改仓库不会自动同步。 |
-| 旧版 test.9 网关 | 旧版入口 `ai-server` 使用内置地址和路径，不读取新版仓库的覆盖文件。 |
+| 已安装的网关 | 读取 `~/Library/Application Support/TapMyAgent/server/` 下的同名配置文件。安装脚本只复制一次，修改仓库不会自动同步。 |
 
 例如，要在另一台 Mac 使用内网地址 `192.168.1.50`，在安装和构建前按实际地址填写。若已有覆盖文件，只合并所需字段。
 
@@ -124,7 +123,7 @@ export PATH="$HOME/.local/bin:$PATH"
 
 ### 改动后如何生效
 
-例如，新版网关安装后，可在 Mac 打开下面的文件编辑本机覆盖项。保存时保留其他已有字段，文件内容必须是合法 JSON。
+网关安装后，可在 Mac 打开下面的文件编辑本机覆盖项。保存时保留其他已有字段，文件内容必须是合法 JSON。
 
 ```sh
 nano "$HOME/Library/Application Support/TapMyAgent/server/config.local.json"
@@ -169,19 +168,13 @@ python3.13 -I scripts/setup-server.py
 
 ## 切换与回退
 
-| 项目 | 旧版网关 | 新版网关 |
-| --- | --- | --- |
-| 命令 | `~/.local/bin/ai-server` | `~/.local/bin/tapmyagent` |
-| 数据目录（位于 `~/Library/Application Support/`） | `MacAIServer/` | `TapMyAgent/` |
-| 登录项标识 | `com.local.mac-ai-server` | `com.tapmyagent.server` |
-| AGY 扩展标识 | `mac-ai-continuation` | `tapmyagent-continuation` |
+两套网关默认使用端口 `8393`，同一地址上只能启动一套。它们在 `~/Library/Application Support/` 下的 `MacAIServer/` 和 `TapMyAgent/` 目录分别保存 `devices.sqlite` 和 `gateway.log`。设备授权与待核对回执不会自动迁移。
 
-两套网关各自维护 `devices.sqlite` 和 `gateway.log`。设备授权与待核对回执不会自动迁移。切换时不要同时对同一桌面会话发送消息。
+1. 核对旧网关的待处理消息，确认没有在途请求。停用旧桌面扩展，停止旧网关，并检查旧登录项，避免下次登录时占用端口。需要保留原设备授权时不要卸载旧网关。
+2. 若尚未安装 TapMyAgent，先[准备环境和安装文件](#准备环境和安装文件)。在 Mac 上执行 `tapmyagent doctor`、`tapmyagent start` 和 `tapmyagent status`。需要登录自启时，用 `tapmyagent install` 代替 `tapmyagent start`。
+3. 按[手机配对](#用现有网关配对)选择权限。需要续聊时，执行 `tapmyagent agy-enable`。TapMyAgent 的登录项标识为 `com.tapmyagent.server`，扩展标识为 `tapmyagent-continuation`。
 
-1. 在原网关执行 `status` 和 `agy-pending`，确认没有未处理或在途消息，记下登录自启、扩展状态。
-2. 原网关已启用续聊时先执行 `agy-disable`，然后执行 `stop`。该操作保留原设备授权。旧登录项若仍开启，下次登录可能再次占用端口。
-3. 在目标网关执行 `doctor`、`start`、`status`，需要续聊再执行 `agy-enable`。按需用 `pair` 或 `pair --read-only` 生成新码，按手机提示完成配对。
-4. 回退时交换原网关和目标网关，按相同顺序处理。旧手机入口和旧授权都保留时可直接使用，否则重新配对。
+**回退到旧网关时**，先用 `tapmyagent agy-pending` 核对消息，确认没有在途请求。若已启用扩展，执行 `tapmyagent agy-disable`。随后用 `tapmyagent stop` 停止网关。停服会保留登录自启设置，请检查登录项，避免端口冲突。恢复旧网关后，若原手机入口和设备授权都还在，可直接使用。
 
 ## 核对续聊回执
 
@@ -199,8 +192,8 @@ python3.13 -I scripts/setup-server.py
 
 | 现象 | 优先检查 |
 | --- | --- |
-| 终端找不到 `tapmyagent` 命令 | 配对命令在 Mac 上执行。若只安装了旧网关，用 `~/.local/bin/ai-server pair`。 |
-| 地址不可用或端口占用 | 确认 Mac 的 VPN 地址，再看两套网关的 `status`。可在 Mac 执行 `lsof -nP -iTCP:8393 -sTCP:LISTEN` 查看监听者。 |
+| 终端找不到 `tapmyagent` 命令 | 在 Mac 上运行 `~/.local/bin/tapmyagent status`。若能运行，按[命令速查](#命令速查)设置 `PATH`。若尚未安装，参见[首次安装](#首次安装新版网关)。 |
+| 地址不可用或端口占用 | 确认 Mac 的 VPN 地址，运行 `tapmyagent status` 查看网关状态。可用 `lsof -nP -iTCP:8393 -sTCP:LISTEN` 查看默认端口的监听进程。 |
 | 手机连不上或证书不匹配 | 核对 VPN、手机预填地址、端口和证书。换过地址或证书时确认安装的是重新构建的 APK。 |
 | 配对码无效或已添加此主机 | 使用最新生成的码，核对 5 分钟时限。若主机重复，先核对本机是否已配对，确需重新配对时再删除两个旧入口。 |
 | 看不到 Codex | 先看 `devices` 是否为 `viewer`。若为 `operator`，用 `doctor` 检查共享实例和 `server.sock`。 |

@@ -22,6 +22,8 @@ TapMyAgent 让你从 Android 手机上查看和操作 Mac 上的 AI 编程助手
 
 网关与 Android 使用同一份 [server/config.json](server/config.json)。开发机可创建未纳入版本管理的 `server/config.local.json`，只写需要覆盖的字段。修改主机或端口后，重新构建预览版，并确保 Mac 的 TLS 证书覆盖该主机名或 IP。首次部署参见[安装说明](server/README.md#从源码首次安装)。
 
+安装后，在 Mac 上用 `~/.local/bin/tapmyagent status` 查看状态。用 `~/.local/bin/tapmyagent start` 启动网关，或用 `~/.local/bin/tapmyagent install` 启动并启用登录自启。连接手机时，按[配对说明](docs/server-guide.md#用现有网关配对)选择操作或只读权限。
+
 [持续集成](.github/workflows/ci.yml)分别检查 Android 与服务端，不使用真实桌面或设备凭据。`legacy/` 仅供查阅，已从 Git 归档、安装和 CI 触发路径中排除。
 
 ## 本机开发
@@ -43,7 +45,7 @@ TapMyAgent 让你从 Android 手机上查看和操作 Mac 上的 AI 编程助手
 
 - 本机使用 JDK 21、Android SDK 37、Gradle 9.6.1。离线工具链默认位于 `~/Library/Developer/TapMyAgent`，包括 SDK、Gradle、依赖缓存和 `android-home` 下的预览版签名。若目录不存在，脚本可沿用原有的 `~/Library/Developer/MobileAgentProxy`。可用 `TAPMYAGENT_DEV_HOME` 显式指定工具链目录，用 `TAPMYAGENT_GRADLE` 指定 Gradle 可执行文件。缺少本机 Gradle 时会使用工程内的 Wrapper。
 - 其他开发机需准备 JDK 和 SDK，先执行 `./scripts/android.sh :app:testDebugUnitTest :app:assemblePreview` 获取依赖，并在 `server/` 执行 `bun install --frozen-lockfile`。覆盖安装必须使用相同签名。
-- 新网关由 `~/.local/bin/tapmyagent` 管理。运行文件与设备授权保存在 `~/Library/Application Support/TapMyAgent`。查看状态用 `~/.local/bin/tapmyagent status`。改动源码不会自动替换已安装的服务，旧版用户请先阅读[切换说明](server/README.md#从旧网关切换)。
+- 网关的运行文件与设备授权保存在 `~/Library/Application Support/TapMyAgent`。改动源码不会自动替换已安装的服务，旧版用户请先阅读[切换说明](server/README.md#从旧网关切换)。
 - 私钥、签名库、真实数据库和登录配置保留在项目外。不要把项目目录作为公开站点发布。
 
 ## 致谢

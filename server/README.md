@@ -19,26 +19,28 @@ python3.13 -I scripts/setup-server.py
 
 ## 从旧网关切换
 
-新网关使用独立的设备数据库、登录项 `com.tapmyagent.server` 和桌面扩展 `tapmyagent-continuation`。旧网关仍由 `~/.local/bin/ai-server` 管理。只更换 Android 客户端时，可以在原网关上用原命令生成新配对码。
+两套网关默认使用同一端口 `8393`。切换前先核对旧网关的待处理消息，停用旧桌面扩展并停止旧网关，确认旧登录项不会在下次登录时占用端口。若需保留旧设备授权，请勿卸载旧网关。
 
-两套网关默认使用同一端口。切换前先核对旧网关中的待处理消息，停用旧桌面扩展并停止旧网关，同时留意旧登录项可能在重新登录时启动。旧版的 `uninstall` 会清除原设备授权。新网关不自动迁移配对和续聊回执。
+用 `~/.local/bin/tapmyagent` 管理 TapMyAgent 网关。它使用独立的设备数据库、登录项 `com.tapmyagent.server` 和桌面扩展 `tapmyagent-continuation`。设备授权和续聊回执不会自动迁移，切换后需重新配对。详见[切换与回退](../docs/server-guide.md#切换与回退)。
 
 ## 手机连接
 
 在仓库根目录运行 `./scripts/android.sh --offline :app:assemblePreview`，把 `android/app/build/outputs/apk/preview/app-preview.apk` 安装到手机。应用显示为「TapMyAgent 测试」。它有独立的应用 ID，需要首次配对。以下操作用已登录 Mac 桌面的普通用户通过 SSH 完成，无需 sudo。
 
-先检查依赖并临时启动。服务通过 launchd 运行，断开 SSH 后仍然有效。
+先检查依赖并启动网关。若希望登录 Mac 时自动启动，将下面的 `~/.local/bin/tapmyagent start` 换成 `~/.local/bin/tapmyagent install`。服务通过 launchd 运行，断开 SSH 后仍然有效。
 
 ```sh
 ~/.local/bin/tapmyagent doctor
 ~/.local/bin/tapmyagent start
-~/.local/bin/tapmyagent agy-enable
-~/.local/bin/tapmyagent pair
+~/.local/bin/tapmyagent status
 ```
 
-首次使用先打开并登录 Mac 上的 Antigravity 2.43.1。`agy-enable` 注册本机桌面扩展，可能产生一个扩展专属项目。扩展通过同一桌面实例操作普通项目，所有 operator 设备都获得续聊权限。若仅查看，跳过启用扩展。已有该网关的操作设备可跳过配对。
+需要 AGY 续聊时，先打开并登录 Mac 上的 Antigravity 2.43.1，再运行 `~/.local/bin/tapmyagent agy-enable` 注册桌面扩展。扩展可能产生一个专属项目，所有 `operator` 设备都能在普通项目中续聊。若仅查看，跳过此步。
 
-最后一条输出 32 位一次性配对码。仅在自己的私密终端执行，不转发、不录屏。新码覆盖前一个未使用的码，5 分钟有效，仅成功兑换一次。默认设备权限包括现有 Codex 实例的完整控制权，可能执行操作。只想查看 AGY 时使用 `~/.local/bin/tapmyagent pair --read-only`，该授权不能访问 Codex。
+已与该网关配对的手机可跳过配对。新设备按需选择一条命令，在自己的私密终端生成 32 位一次性配对码。新码覆盖前一个未使用的码，5 分钟有效。请勿转发或录屏。
+
+- `~/.local/bin/tapmyagent pair` 授予现有 Codex 实例的完整控制权，启用扩展后还可续聊 AGY。
+- `~/.local/bin/tapmyagent pair --read-only` 仅允许查看 AGY，不能访问 Codex。
 
 打开侧边栏 → 添加服务器 → Mac 双引擎，检查预填地址 `wss://10.130.0.141:8393`，粘贴配对码，点「配对并保存」。默认配对会原子写入两个独立入口「我的 Mac · Codex」和「我的 Mac · AGY 桌面」。使用选择器切换。旧 8391 入口保留，避免同时从新旧入口向同一会话发送内容。旧 8392 不再使用。
 
