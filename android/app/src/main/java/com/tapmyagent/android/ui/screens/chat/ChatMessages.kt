@@ -30,6 +30,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +58,7 @@ import com.mikepenz.markdown.compose.elements.MarkdownCodeFence
 import com.mikepenz.markdown.compose.elements.MarkdownHighlightedCode
 import com.mikepenz.markdown.m3.Markdown
 import com.mikepenz.markdown.model.ImageWidth
+import com.mikepenz.markdown.model.State as MarkdownParseState
 import com.mikepenz.markdown.model.rememberMarkdownState
 import com.tapmyagent.android.domain.ActivityStatus
 import com.tapmyagent.android.domain.AgentMessagePhase
@@ -251,6 +254,13 @@ internal fun ChatMarkdown(
     shellCommandDisabled: Boolean = false,
 ) {
     val markdownState = rememberMarkdownState(content = content, retainState = true)
+    val openingPage = LocalChatOpeningPage.current
+    if (openingPage != null && markdownState.state.collectAsState().value is MarkdownParseState.Loading) {
+        DisposableEffect(openingPage) {
+            openingPage.startMarkdown()
+            onDispose { openingPage.finishMarkdown() }
+        }
+    }
     val imageLoader = LocalChatImageLoader.current
     val imageTransformer = remember(imageLoader, cwd) { ChatMarkdownImageTransformer(imageLoader, cwd) }
     var imagePreviewSource by remember(imageLoader, cwd) { mutableStateOf<ChatImageSource?>(null) }

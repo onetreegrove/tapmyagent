@@ -1,5 +1,9 @@
 package com.tapmyagent.android.ui.screens.chat
 
+// The list ends with a spacer after the messages and optional history control.
+internal fun chatLiveEdgeIndex(rowCount: Int, hasHistoryPaging: Boolean): Int =
+    rowCount + if (hasHistoryPaging) 1 else 0
+
 internal data class ChatPagingPosition(
     val liveEdgeIndex: Int,
     val liveEdgeOffset: Int?,

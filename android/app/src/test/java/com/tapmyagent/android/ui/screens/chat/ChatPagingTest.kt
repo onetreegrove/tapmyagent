@@ -1,11 +1,48 @@
 package com.tapmyagent.android.ui.screens.chat
 
+import androidx.compose.runtime.snapshots.Snapshot
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatPagingTest {
+    @Test
+    fun `首次布局锚定末尾占位项并计入加载历史按钮`() {
+        assertEquals(0, chatLiveEdgeIndex(0, false))
+        assertEquals(1, chatLiveEdgeIndex(0, true))
+        assertEquals(1_000, chatLiveEdgeIndex(1_000, false))
+        assertEquals(1_001, chatLiveEdgeIndex(1_000, true))
+    }
+
+    @Test
+    fun `首屏等待所有可见回复排版并识别测量期间新增的回复`() = runTest {
+        val page = ChatOpeningPage()
+        assertFalse(page.needsMeasurement)
+        page.startMarkdown()
+        page.startMarkdown()
+        val parsed = async(start = CoroutineStart.UNDISPATCHED) { page.awaitMarkdown() }
+        page.finishMarkdown()
+        Snapshot.sendApplyNotifications()
+        testScheduler.runCurrent()
+        assertFalse(parsed.isCompleted)
+        page.finishMarkdown()
+        Snapshot.sendApplyNotifications()
+        testScheduler.runCurrent()
+        assertTrue(parsed.isCompleted)
+        assertFalse(page.needsMeasurement)
+
+        // A new block can enter and leave composition in the same measure.
+        page.startMarkdown()
+        page.finishMarkdown()
+        assertTrue(page.needsMeasurement)
+        page.awaitMarkdown()
+        assertFalse(page.needsMeasurement)
+    }
+
     @Test
     fun `当前输出尚未越过窗口底部时不翻页`() {
         assertFalse(shouldAdvanceChatPage(position(liveEdgeOffset = 600)))

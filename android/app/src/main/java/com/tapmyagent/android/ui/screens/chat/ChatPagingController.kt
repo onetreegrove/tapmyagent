@@ -8,7 +8,9 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,20 +24,40 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 
+// Only Markdown blocks composed for the opening viewport participate. A block
+// leaving composition releases its slot even when its parse was cancelled.
+internal class ChatOpeningPage {
+    private var pending by mutableIntStateOf(0)
+    var needsMeasurement = false
+        private set
+
+    fun startMarkdown() {
+        pending++
+        needsMeasurement = true
+    }
+
+    fun finishMarkdown() {
+        pending--
+    }
+
+    suspend fun awaitMarkdown() {
+        snapshotFlow { pending }.first { it == 0 }
+        needsMeasurement = false
+    }
+}
+
+internal val LocalChatOpeningPage = compositionLocalOf<ChatOpeningPage?> { null }
+
 internal class ChatPagingController(
+    val openingPage: ChatOpeningPage?,
     val listState: LazyListState,
     val userScrollConnection: NestedScrollConnection,
     val pageRunwayHeightPx: Int,
     val showReturnToOutput: Boolean,
-    private val updateViewportHeight: (Int) -> Unit,
     private val prepareSubmission: () -> Unit,
     private val requestCurrentOutput: () -> Unit,
     private val stopFollowing: () -> Unit,
 ) {
-    fun onViewportHeightChanged(heightPx: Int) {
-        updateViewportHeight(heightPx)
-    }
-
     fun onSubmission() {
         prepareSubmission()
     }
@@ -52,29 +74,34 @@ internal class ChatPagingController(
 
 @Composable
 internal fun rememberChatPagingController(
+    serverId: String?,
     conversationId: String?,
     isRunning: Boolean,
-    liveEdgeIndex: Int,
+    rowCount: Int,
+    hasHistoryPaging: Boolean,
     pageOverlapPx: Int,
     liveEdgeHeightPx: Int,
-): ChatPagingController {
-    val listState = rememberLazyListState()
-    var autoFollow by rememberSaveable(conversationId) { mutableStateOf(true) }
-    var initialListPositioned by remember(conversationId) { mutableStateOf(false) }
-    var wasRunning by remember(conversationId) { mutableStateOf(isRunning) }
-    var showReturnToOutput by remember(conversationId) { mutableStateOf(false) }
-    var listViewportHeightPx by remember { mutableIntStateOf(0) }
-    var pageRunwayHeightPx by remember(conversationId) { mutableIntStateOf(0) }
-    var pageAnchor by remember(conversationId) { mutableStateOf<ChatPageAnchor?>(null) }
-    var pageAdvanceInProgress by remember(conversationId) { mutableStateOf(false) }
-    var currentOutputRequest by remember(conversationId) { mutableIntStateOf(0) }
-    var handledCurrentOutputRequest by remember(conversationId) { mutableIntStateOf(0) }
-    var completionDockRequest by remember(conversationId) { mutableIntStateOf(0) }
-    var handledCompletionDockRequest by remember(conversationId) { mutableIntStateOf(0) }
-    var runningOutputEndVisible by remember(conversationId) { mutableStateOf(false) }
-    var completionDockInProgress by remember(conversationId) { mutableStateOf(false) }
+): ChatPagingController = key(serverId, conversationId, rowCount > 0) {
+    // Loading and empty snapshots must not seed a populated list at index zero.
+    // Later appends and history prepends keep the same state and reading anchor.
+    val liveEdgeIndex = chatLiveEdgeIndex(rowCount, hasHistoryPaging)
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = liveEdgeIndex)
+    var autoFollow by rememberSaveable { mutableStateOf(true) }
+    val openingPage = remember { ChatOpeningPage() }
+    var initialListPositioned by remember { mutableStateOf(false) }
+    var wasRunning by remember { mutableStateOf(isRunning) }
+    var showReturnToOutput by remember { mutableStateOf(false) }
+    var pageRunwayHeightPx by remember { mutableIntStateOf(0) }
+    var pageAnchor by remember { mutableStateOf<ChatPageAnchor?>(null) }
+    var pageAdvanceInProgress by remember { mutableStateOf(false) }
+    var currentOutputRequest by remember { mutableIntStateOf(0) }
+    var handledCurrentOutputRequest by remember { mutableIntStateOf(0) }
+    var completionDockRequest by remember { mutableIntStateOf(0) }
+    var handledCompletionDockRequest by remember { mutableIntStateOf(0) }
+    var runningOutputEndVisible by remember { mutableStateOf(false) }
+    var completionDockInProgress by remember { mutableStateOf(false) }
 
-    LaunchedEffect(conversationId, isRunning) {
+    LaunchedEffect(isRunning) {
         val shouldDock = shouldDockCompletedChatOutput(
             wasRunning = wasRunning,
             isRunning = isRunning,
@@ -93,21 +120,27 @@ internal fun rememberChatPagingController(
         }
         wasRunning = isRunning
     }
-    LaunchedEffect(conversationId, isRunning, initialListPositioned, liveEdgeIndex) {
+    LaunchedEffect(isRunning, initialListPositioned, liveEdgeIndex) {
         if (!isRunning || !initialListPositioned) return@LaunchedEffect
         snapshotFlow {
             isChatOutputEndVisible(listState.layoutInfo.chatPagingPosition(liveEdgeIndex))
         }.collect { runningOutputEndVisible = it }
     }
-    LaunchedEffect(
-        conversationId,
-        initialListPositioned,
-        listViewportHeightPx,
-        liveEdgeIndex,
-    ) {
-        if (initialListPositioned || listViewportHeightPx <= 0) return@LaunchedEffect
-        snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > liveEdgeIndex }
-        listState.scrollToItem(liveEdgeIndex)
+    LaunchedEffect(initialListPositioned, liveEdgeIndex) {
+        if (initialListPositioned) return@LaunchedEffect
+        snapshotFlow { listState.layoutInfo }.first {
+            it.totalItemsCount == liveEdgeIndex + 1 && it.viewportSize.height > 0
+        }
+        // The parser can finish before the text is measured. Anchor the next
+        // measure at the end and wait for its result, not a fixed frame delay.
+        if (autoFollow && (openingPage.needsMeasurement || listState.canScrollForward)) {
+            do {
+                openingPage.awaitMarkdown()
+                val previous = listState.layoutInfo
+                listState.requestScrollToItem(liveEdgeIndex)
+                snapshotFlow { listState.layoutInfo }.first { it !== previous }
+            } while (openingPage.needsMeasurement)
+        }
         initialListPositioned = true
     }
     LaunchedEffect(
@@ -257,7 +290,7 @@ internal fun rememberChatPagingController(
             }
         }
     }
-    val userScrollConnection = remember(conversationId) {
+    val userScrollConnection = remember {
         object : NestedScrollConnection {
             override fun onPostScroll(
                 consumed: Offset,
@@ -269,12 +302,12 @@ internal fun rememberChatPagingController(
             }
         }
     }
-    return ChatPagingController(
+    ChatPagingController(
+        openingPage = openingPage.takeUnless { initialListPositioned },
         listState = listState,
         userScrollConnection = userScrollConnection,
         pageRunwayHeightPx = pageRunwayHeightPx,
         showReturnToOutput = showReturnToOutput,
-        updateViewportHeight = { listViewportHeightPx = it },
         prepareSubmission = {
             if (!autoFollow) currentOutputRequest++
         },

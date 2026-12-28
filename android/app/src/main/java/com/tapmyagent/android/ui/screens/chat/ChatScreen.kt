@@ -54,6 +54,7 @@ import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -65,6 +66,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -143,7 +145,7 @@ fun ChatScreen(
     val forkTurnsById = remember(forkTurns) { forkTurns.associateBy(ForkTurn::turnId) }
     val hazeState = rememberHazeState()
     val scrollScope = rememberCoroutineScope()
-    var bottomControlsHeightPx by remember { mutableStateOf(0) }
+    var bottomControlsHeightPx by remember { mutableStateOf<Int?>(null) }
     var dialog by remember { mutableStateOf<ChatDialog?>(null) }
     var showTurnOptions by remember { mutableStateOf(false) }
     val capabilities = com.tapmyagent.android.ui.LocalEngine.current
@@ -250,7 +252,7 @@ fun ChatScreen(
         WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
         WindowInsets.ime.asPaddingValues().calculateBottomPadding(),
     )
-    val bottomControlsHeight = with(density) { bottomControlsHeightPx.toDp() }
+    val bottomControlsHeight = with(density) { (bottomControlsHeightPx ?: 0).toDp() }
     val topContentPadding = ChatHeaderContentSpacing
     val bottomContentPadding = if (conversation == null) {
         bottomSystemPadding + 16.dp
@@ -291,14 +293,16 @@ fun ChatScreen(
     val historyPaging = history?.takeIf {
         it.olderTurnsCursor != null || it.isLoadingOlderTurns || it.olderTurnsError != null
     }
-    val liveEdgeIndex = conversationRows.size + if (historyPaging != null) 1 else 0
     val pagingController = rememberChatPagingController(
+        serverId = conversation?.serverId,
         conversationId = conversation?.threadId,
         isRunning = conversation?.isRunning == true,
-        liveEdgeIndex = liveEdgeIndex,
+        rowCount = conversationRows.size,
+        hasHistoryPaging = historyPaging != null,
         pageOverlapPx = pageOverlapPx,
         liveEdgeHeightPx = liveEdgeHeightPx,
     )
+    val showMessages = pagingController.openingPage == null
     val listEndHeight = with(density) { (liveEdgeHeightPx + pagingController.pageRunwayHeightPx).toDp() }
     LaunchedEffect(
         conversation?.threadId,
@@ -350,13 +354,8 @@ fun ChatScreen(
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
             when {
-                state.isLoading -> Box(
-                    Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CircularProgressIndicator()
-                }
-
+                // Measure the overlaid composer before laying out the last page.
+                state.isLoading || (conversation != null && bottomControlsHeightPx == null) -> Unit
                 conversation == null -> Box(
                     Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
@@ -369,69 +368,76 @@ fun ChatScreen(
                     }
                 }
 
-                else -> LazyColumn(
-                    state = pagingController.listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .hazeSource(hazeState)
-                        .onSizeChanged { pagingController.onViewportHeightChanged(it.height) }
-                        .nestedScroll(pagingController.userScrollConnection),
-                    contentPadding = PaddingValues(
-                        start = 16.dp,
-                        top = topContentPadding,
-                        end = 16.dp,
-                        bottom = bottomContentPadding,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    if (historyPaging != null) {
-                        item(CHAT_HISTORY_PAGING_KEY) {
-                            HistoryPagingControl(
-                                isLoading = historyPaging.isLoadingOlderTurns,
-                                error = historyPaging.olderTurnsError,
-                                onLoad = viewModel::loadOlderTurns,
-                                onRetry = viewModel::retryOlderTurns,
-                            )
-                        }
-                    }
-                    itemsIndexed(conversationRows, key = { _, row -> row.key }) { index, row ->
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            when (row) {
-                                is ConversationRow.Item -> ConversationItemView(
-                                    item = row.item,
-                                    imageLoader = imageLoader,
-                                    onPreviewImage = previewImage,
-                                    serverName = conversation.serverName,
-                                    cwd = conversation.cwd,
-                                    onOpenRemoteFile = { remoteFileTarget = it },
-                                    onLinkError = showLinkError,
-                                    shellCommandDisabled = conversation.isRunning || conversation.isViewOnly ||
-                                        state.connectionStatus !is ConnectionStatus.Connected,
-                                    onRunShellCommand = viewModel::runShellCommand,
-                                    asyncReplyEnabled = !conversation.isViewOnly && !state.isSendingDraft &&
-                                        state.connectionStatus is ConnectionStatus.Connected,
-                                    onAsyncReply = viewModel::replyToAsyncQuestion,
-                                )
-                                is ConversationRow.TurnActivity -> TurnActivityCard(
-                                    onOpenDetails = {
-                                        activityDetailsTurnId = row.turnId
-                                    },
-                                )
-                            }
-                            val turn = forkTurnsById[row.turnId]
-                            if (capabilities.newThreads && turn != null && conversationRows.getOrNull(index + 1)?.turnId != row.turnId) {
-                                ForkFromTurnAction(
-                                    turn = turn,
-                                    forkRequest = state.forkRequest,
-                                    onFork = viewModel::fork,
+                else -> CompositionLocalProvider(LocalChatOpeningPage provides pagingController.openingPage) {
+                    LazyColumn(
+                        state = pagingController.listState,
+                        userScrollEnabled = showMessages,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .drawWithContent { if (showMessages) drawContent() }
+                            .hazeSource(hazeState)
+                            .nestedScroll(pagingController.userScrollConnection),
+                        contentPadding = PaddingValues(
+                            start = 16.dp,
+                            top = topContentPadding,
+                            end = 16.dp,
+                            bottom = bottomContentPadding,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        if (historyPaging != null) {
+                            item(CHAT_HISTORY_PAGING_KEY) {
+                                HistoryPagingControl(
+                                    isLoading = historyPaging.isLoadingOlderTurns,
+                                    error = historyPaging.olderTurnsError,
+                                    onLoad = viewModel::loadOlderTurns,
+                                    onRetry = viewModel::retryOlderTurns,
                                 )
                             }
                         }
-                    }
-                    item(CHAT_LIST_END_KEY) {
-                        Spacer(Modifier.height(listEndHeight))
+                        itemsIndexed(conversationRows, key = { _, row -> row.key }) { index, row ->
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                when (row) {
+                                    is ConversationRow.Item -> ConversationItemView(
+                                        item = row.item,
+                                        imageLoader = imageLoader,
+                                        onPreviewImage = previewImage,
+                                        serverName = conversation.serverName,
+                                        cwd = conversation.cwd,
+                                        onOpenRemoteFile = { remoteFileTarget = it },
+                                        onLinkError = showLinkError,
+                                        shellCommandDisabled = conversation.isRunning || conversation.isViewOnly ||
+                                            state.connectionStatus !is ConnectionStatus.Connected,
+                                        onRunShellCommand = viewModel::runShellCommand,
+                                        asyncReplyEnabled = !conversation.isViewOnly && !state.isSendingDraft &&
+                                            state.connectionStatus is ConnectionStatus.Connected,
+                                        onAsyncReply = viewModel::replyToAsyncQuestion,
+                                    )
+                                    is ConversationRow.TurnActivity -> TurnActivityCard(
+                                        onOpenDetails = {
+                                            activityDetailsTurnId = row.turnId
+                                        },
+                                    )
+                                }
+                                val turn = forkTurnsById[row.turnId]
+                                if (capabilities.newThreads && turn != null && conversationRows.getOrNull(index + 1)?.turnId != row.turnId) {
+                                    ForkFromTurnAction(
+                                        turn = turn,
+                                        forkRequest = state.forkRequest,
+                                        onFork = viewModel::fork,
+                                    )
+                                }
+                            }
+                        }
+                        item(CHAT_LIST_END_KEY) {
+                            Spacer(Modifier.height(listEndHeight))
+                        }
                     }
                 }
+            }
+
+            if (state.isLoading || (conversation != null && !showMessages)) {
+                CircularProgressIndicator(Modifier.align(Alignment.Center))
             }
 
             if (conversation != null) {
@@ -446,7 +452,7 @@ fun ChatScreen(
                 )
             }
 
-            if (conversation != null && bottomControlsHeightPx > 0) {
+            if (conversation != null && (bottomControlsHeightPx ?: 0) > 0) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
