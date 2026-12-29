@@ -67,6 +67,12 @@ struct IdleRevision {
     project: Value,
     revision: String,
 }
+struct CatalogCache {
+    loaded: Instant,
+    checked: Instant,
+    stamp: Option<[u8; 32]>,
+    data: Arc<Value>,
+}
 struct Inner {
     idle: Mutex<HashMap<(bool, String), IdleRevision>>,
     desktop: Desktop,
@@ -76,7 +82,7 @@ struct Inner {
     changed: tokio::sync::Notify,
     sessions: Mutex<HashMap<u64, Session>>,
     live: Mutex<live::Live>,
-    cache: Mutex<Option<(Instant, Arc<Value>)>>,
+    cache: Mutex<Option<CatalogCache>>,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 #[derive(Clone)]
@@ -134,13 +140,29 @@ impl Agy {
     }
     fn catalog(&self) -> Result<Arc<Value>> {
         let mut cache = self.0.cache.lock().unwrap();
-        if let Some((stamp, data)) = &*cache
-            && stamp.elapsed() < Duration::from_millis(700)
+        if let Some(entry) = cache.as_ref()
+            && entry.checked.elapsed() < Duration::from_millis(700)
         {
-            return Ok(data.clone());
+            return Ok(entry.data.clone());
+        }
+        let stamp = self.0.desktop.catalog_stamp();
+        if let Some(entry) = cache.as_mut()
+            && entry.loaded.elapsed() < Duration::from_secs(30)
+            && stamp.is_some()
+            && entry.stamp == stamp
+        {
+            entry.checked = Instant::now();
+            return Ok(entry.data.clone());
         }
         let data = Arc::new(self.0.desktop.catalog()?);
-        *cache = Some((Instant::now(), data.clone()));
+        let now = Instant::now();
+        let stamp = stamp.filter(|s| Some(*s) == self.0.desktop.catalog_stamp());
+        *cache = Some(CatalogCache {
+            loaded: now,
+            checked: now,
+            stamp,
+            data: data.clone(),
+        });
         Ok(data)
     }
     pub async fn describe(&self, operator: bool) -> Result<Value> {

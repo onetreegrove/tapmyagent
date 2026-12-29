@@ -301,6 +301,29 @@ async function run(kind, count) {
       }
     }
     c.close();
+    if (process.env.TMA_RECONNECT === '1') {
+      const durations = [];
+      for (let i = 0; i < 24; i++) {
+        await sleep(850);
+        const begin = ms();
+        const client = await open();
+        durations.push(ms() - begin);
+        client.close();
+      }
+      durations.sort((a, b) => a - b);
+      result.spacedConnect = [round(durations[12]), round(durations[22])];
+      const client = await open();
+      try {
+        const file = home + '/config/projects/p1.json';
+        const project = JSON.parse(readFileSync(file, 'utf8'));
+        writeFileSync(file, JSON.stringify({ ...project, name: 'Renamed' }));
+        await sleep(900);
+        const page = await client.rpc('project/list', {});
+        assert.equal(page.data.find((p) => p.id === 'p1').name, 'Renamed');
+      } finally {
+        client.close();
+      }
+    }
     console.log(JSON.stringify(result));
   } finally {
     if (child?.pid && child.exitCode === null && child.signalCode === null) {

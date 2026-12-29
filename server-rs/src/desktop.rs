@@ -391,18 +391,38 @@ impl Desktop {
         catalog["projects"] = Value::Array(projects);
         Ok(catalog)
     }
+    // Only extend read-only catalog reuse when all source files are unchanged.
+    pub fn catalog_stamp(&self) -> Option<[u8; 32]> {
+        self.check(false).ok()?;
+        let db = self.index();
+        let mut paths = vec![db.clone(), db.with_extension("db-wal"), self.plist.clone()];
+        for entry in fs::read_dir(self.base.join("config/projects")).ok()? {
+            let path = entry.ok()?.path();
+            if path.extension().is_some_and(|ext| ext == "json") {
+                paths.push(path)
+            }
+        }
+        paths.sort();
+        self.file_stamp(paths)
+    }
     // Poll hint only. Never reuse this for delivery or input authorization.
     pub fn idle_stamp(&self, id: &str) -> Option<[u8; 32]> {
-        let mut digest = Sha256::new();
         let db = self.index();
         let steps = self.steps(id).ok()?;
-        for path in [
+        self.file_stamp([
             db.clone(),
             db.with_extension("db-wal"),
             steps.clone(),
             steps.with_extension("db-wal"),
             self.state.join(format!("agy-stop-{id}.json")),
-        ] {
+        ])
+    }
+    fn file_stamp(&self, paths: impl IntoIterator<Item = PathBuf>) -> Option<[u8; 32]> {
+        let db = self.index();
+        let mut digest = Sha256::new();
+        for path in paths {
+            digest.update(path.as_os_str().as_encoded_bytes());
+            digest.update([0]);
             match path.symlink_metadata() {
                 Ok(m) if m.is_file() => {
                     digest.update([1]);

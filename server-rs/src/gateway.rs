@@ -203,6 +203,7 @@ async fn handshake(
     state: &State,
     slots: &Arc<Semaphore>,
 ) -> Result<(Client, Session, tokio::sync::OwnedSemaphorePermit)> {
+    tcp.set_nodelay(true)?;
     let tls = state.tls.accept(tcp).await?;
     let mut accepted = None;
     let config = WebSocketConfig {
