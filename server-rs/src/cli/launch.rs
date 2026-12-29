@@ -102,16 +102,20 @@ impl Config {
         Ok(pem)
     }
     pub(super) fn check_certificate(&self) -> Result<()> {
+        self.validate_certificate(&self.pin()?)
+    }
+    pub(super) fn validate_certificate(&self, pin: &[u8]) -> Result<()> {
+        ensure!(
+            !pin.is_empty() && !String::from_utf8_lossy(pin).contains("PRIVATE KEY"),
+            "公钥证书格式无效"
+        );
         let cert = self.tls.join("tls.pem");
         let key = self.tls.join("tls.key");
         private(&cert, false)?;
         private(&key, false)?;
-        ensure!(
-            fs::read(&cert)? == self.pin()?,
-            "Android 公钥证书与网关证书不一致"
-        );
+        ensure!(fs::read(&cert)? == pin, "固定的公钥证书与网关证书不一致");
         let chain =
-            CertificateDer::pem_file_iter(cert)?.collect::<std::result::Result<Vec<_>, _>>()?;
+            CertificateDer::pem_slice_iter(pin).collect::<std::result::Result<Vec<_>, _>>()?;
         ServerConfig::builder_with_provider(Arc::new(default_provider()))
             .with_safe_default_protocol_versions()?
             .with_no_client_auth()
@@ -135,7 +139,11 @@ impl Config {
         let pem = self.pin()?;
         let leaf = CertificateDer::from_pem_slice(&pem)?;
         let mut roots = RootCertStore::empty();
-        roots.add(leaf.clone())?;
+        // Trust only the pinned chain for this local probe and still compare the exact leaf.
+        let anchor = CertificateDer::pem_slice_iter(&pem)
+            .last()
+            .context("缺少证书")??;
+        roots.add(anchor)?;
         let config = ClientConfig::builder_with_provider(Arc::new(default_provider()))
             .with_safe_default_protocol_versions()?
             .with_root_certificates(roots)

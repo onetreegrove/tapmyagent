@@ -20,7 +20,10 @@ use std::{
     time::Duration,
 };
 
-const DEFAULTS: &str = include_str!("../../server/config.json");
+const DEFAULTS: &str = include_str!(concat!(env!("OUT_DIR"), "/defaults.json"));
+#[cfg(all(feature = "distribution", not(test)))]
+const PIN: &[u8] = &[];
+#[cfg(any(not(feature = "distribution"), test))]
 const PIN: &[u8] = include_bytes!("../../android/app/src/preview/res/raw/codex_share.pem");
 const LABEL: &str = "com.tapmyagent.server";
 const HELP: &str = "tapmyagent setup [config.local.json] | migrate | rust-backout | upgrade /path/to/tapmyagent | rollback | doctor | engines | start | install | status | pair [--read-only] | devices | revoke ID | restart | stop | uninstall | logs | agy-enable | agy-disable | agy-hooks-enable | agy-hooks-disable | agy-pending | agy-resolve ID confirmed|cancelled";

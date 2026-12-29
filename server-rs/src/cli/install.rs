@@ -40,8 +40,19 @@ impl Config {
     pub(super) fn setup(&self, source: &Path, local: Option<&[u8]>) -> Result<()> {
         ensure!(cfg!(target_os = "macos"), "请在 Mac 上安装");
         self.available()?;
-        self.check_certificate()?;
-        self.place(source, local, PIN)?;
+        let pin = if cfg!(feature = "distribution") {
+            let settings: Value =
+                serde_json::from_slice(local.context("安装包需要指定 config.local.json")?)?;
+            ensure!(
+                settings["host"].is_string() && settings["tlsDirectory"].is_string(),
+                "请明确指定 host 和 tlsDirectory"
+            );
+            load(&self.tls.join("tls.pem"))?.context("缺少 tls.pem")?
+        } else {
+            PIN.to_vec()
+        };
+        self.validate_certificate(&pin)?;
+        self.place(source, local, &pin)?;
         println!(
             "安装完成，服务尚未启动。检查环境请运行 {} doctor",
             self.link().display()

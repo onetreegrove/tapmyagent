@@ -1,6 +1,6 @@
 [package]
 name = "tapmyagent"
-version = "0.2.0-alpha.2"
+version = "0.2.0-alpha.3"
 edition = "2024"
 publish = false
 
@@ -24,3 +24,9 @@ serde_yaml = "0.9"
 regex = "1"
 uuid = { version = "1", features = ["v4"] }
 plist = "1"
+
+[features]
+distribution = []
+
+[build-dependencies]
+serde_json = "1"

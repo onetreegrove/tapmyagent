@@ -1,0 +1,87 @@
+"""Exercise a packaged Mac CLI without installing a launch agent or touching user state."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import socket
+import ssl
+import sys
+import time
+import tempfile
+
+binary = Path(sys.argv[1]).resolve()
+repo = Path(__file__).resolve().parents[1]
+payload = binary.read_bytes()
+for marker in (str(Path.home()), str(repo), json.loads((repo / 'server/config.json').read_text())['host'],
+               '-----BEGIN PRIVATE KEY-----', '-----BEGIN CERTIFICATE-----'):
+    if marker.encode() in payload:
+        raise SystemExit("Distribution contains local paths, credentials or preview defaults")
+
+with tempfile.TemporaryDirectory(prefix='tma-setup-') as tmp:
+    home = Path(tmp).resolve()
+    tls = home / 'tls'
+    tls.mkdir(mode=0o700)
+    conf = home / 'config.json'
+    with socket.socket() as reserve:
+        reserve.bind(('127.0.0.1', 0))
+        port = reserve.getsockname()[1]
+    conf.write_text(json.dumps(dict(host='127.0.0.1', port=port, tlsDirectory=str(tls), engines=[])))
+    (tls / 'test.cnf').write_text(
+        '[req]\ndistinguished_name=dn\nprompt=no\nx509_extensions=ext\n[dn]\nCN=localhost\n'
+        '[ext]\nsubjectAltName=IP:127.0.0.1\nbasicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n')
+    subprocess.run(['/usr/bin/openssl', 'req', '-config', 'test.cnf', '-x509', '-newkey', 'rsa:2048',
+                    '-nodes', '-days', '1', '-keyout', 'tls.key', '-out', 'tls.pem'],
+                   cwd=tls, check=True, stderr=subprocess.PIPE)
+    key, cert = tls / 'tls.key', tls / 'tls.pem'
+    key.chmod(0o600)
+    cert.chmod(0o600)
+    link = home / '.local/bin/tapmyagent'
+    target = home / 'Library/Application Support/TapMyAgent/server'
+
+    def setup(ok, *args):
+        result = subprocess.run([binary, 'setup', *args], env=dict(os.environ, HOME=str(home)),
+                                capture_output=True, timeout=15)
+        if (result.returncode == 0) != ok or result.returncode < 0:
+            raise SystemExit(f'Unexpected setup result: {result.returncode} {result.stderr[:200]}')
+
+    setup(False)
+    key.chmod(0o644)
+    setup(False, conf)
+    key.chmod(0o600)
+    original = cert.read_bytes()
+    cert.write_bytes(original + key.read_bytes())
+    setup(False, conf)
+    cert.write_bytes(original)
+    if target.exists() or link.is_symlink():
+        raise SystemExit('Rejected setup left a partial installation')
+    setup(True, conf)
+    setup(False, conf)
+    if not link.is_symlink() or link.read_bytes() != payload or (target / 'mac-public.pem').read_bytes() != original:
+        raise SystemExit('Installation integrity check failed')
+    if (home / 'Library/LaunchAgents').exists():
+        raise SystemExit('Unexpected login agent')
+    subprocess.run([link, '--version'], check=True, env=dict(os.environ, HOME=str(home)))
+    # Run only the temporary copy, with no engines and no launchd registration.
+    context = ssl.create_default_context(cafile=str(cert))
+    server = subprocess.Popen([link, 'serve'], env=dict(os.environ, HOME=str(home)))
+    try:
+        for _ in range(100):
+            if server.poll() is not None:
+                raise SystemExit("Packaged server exited early")
+            try:
+                raw = socket.create_connection(('127.0.0.1', port), timeout=5)
+                break
+            except ConnectionRefusedError:
+                time.sleep(0.05)
+        else:
+            raise SystemExit("Packaged server did not listen")
+        with context.wrap_socket(raw, server_hostname="127.0.0.1") as conn:
+            conn.sendall(b"GET /gateway HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\n"
+                         b"Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
+                         b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+            if not conn.recv(256).startswith(b'HTTP/1.1 401 '):
+                raise SystemExit("Anonymous WebSocket was not rejected")
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+print('Distribution setup, TLS and rejection checks OK')

@@ -51,7 +51,11 @@ private class JavaWebSocketAppServerWebSocket(
     private val listener: AppServerWebSocketListener,
 ) : AppServerWebSocket {
     private val delegate = object : WebSocketClient(
-        URI(endpoint),
+        URI(endpoint).also {
+            if (com.tapmyagent.android.BuildConfig.BUILD_TYPE == "release") {
+                require(it.scheme == "wss") { "正式版仅支持加密的 WSS 连接" }
+            }
+        },
         Draft_6455(Collections.emptyList(), MAX_MESSAGE_BYTES),
         mapOf("Authorization" to "Bearer $token"),
         CONNECT_TIMEOUT_MILLIS,

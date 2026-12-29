@@ -60,3 +60,5 @@ TapMyAgent 让你从 Android 手机上查看和操作 Mac 上的 AI 编程助手
 感谢 [hebo6](https://github.com/hebo6) 和所有贡献者开源 [Codex Android](https://github.com/hebo6/codex-android)。TapMyAgent 的 Android 客户端基于该项目开发，沿用了它的 Jetpack Compose 界面和 Codex app-server 通信实现，并在此基础上增加了 Mac 网关配对和 Antigravity 会话支持。
 
 上游项目采用 [Apache License 2.0](android/LICENSE)。
+
+正式分发版的安装、签名、公证与验收见[分发指南](docs/release.md)。

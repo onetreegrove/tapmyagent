@@ -1,5 +1,6 @@
 name: TapMyAgent checks
 on:
+  workflow_dispatch:
   push:
     paths-ignore: ["legacy/**", "docs/**", "**/*.md"]
   pull_request:
@@ -28,9 +29,18 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: android-actions/setup-android@v3
-      - run: sdkmanager "platforms;android-37.0"
+      - run: sdkmanager "platforms;android-37.0" "build-tools;36.0.0"
       - run: bash scripts/android.sh :app:testDebugUnitTest :app:assemblePreview :app:lintRelease :app:assembleRelease
-      - run: python3 scripts/check-release-apk.py
+      - run: python3 tests/release-checks.py
+      - run: bash scripts/package-android.sh internal
+      - run: bash scripts/package-android.sh rehearsal
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: android-unsigned
+          path: artifacts/distribution/internal/TapMyAgent-Android-*
+          if-no-files-found: error
+          retention-days: 7
   rust-server:
     runs-on: macos-latest
     defaults:
@@ -47,3 +57,13 @@ jobs:
       - run: cargo build --locked --release
       - run: target/release/tapmyagent --version
       - run: bash ../tests/upgrade-local.sh
+      - run: cargo test --locked --features distribution
+      - run: bash ../scripts/build-mac-release.sh
+      - run: bash ../scripts/package-mac.sh internal
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: mac-internal
+          path: artifacts/distribution/internal/TapMyAgent-Mac-*
+          if-no-files-found: error
+          retention-days: 7
