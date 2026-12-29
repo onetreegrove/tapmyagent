@@ -63,4 +63,4 @@ TapMyAgent 让你从 Android 手机上查看和操作 Mac 上的 AI 编程助手
 
 上游项目采用 [Apache License 2.0](android/LICENSE)。
 
-正式分发版的安装、签名、公证与验收见[分发指南](docs/release.md)。
+推送 `vX.Y.Z` 或 `vX.Y.Z-rc.N` 标签后，[Actions](https://github.com/onetreegrove/tapmyagent/actions/workflows/ci.yml) 自动测试并发布 Android APK、Mac ARM64 与 Intel PKG。手动运行只演练。见[分发指南](docs/release.md)和[下载页](https://github.com/onetreegrove/tapmyagent/releases)。

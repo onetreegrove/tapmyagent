@@ -216,4 +216,4 @@ tapmyagent stop && tapmyagent rollback && tapmyagent start && tapmyagent doctor
 
 CI 构建 Android 预览包与未签名正式包，运行正式版 Lint。正式版不再默认填写开发机地址。请配置可信的 WSS 域名与证书。正式版只允许 WSS 连接。调试环境中的明文 ws 无法保护设备令牌，请勿用于真实设备配对。预览证书只用于预览版。
 
-正式签名使用项目外的密钥库，通过环境变量 ANDROID_KEYSTORE_FILE、ANDROID_KEYSTORE_PASSWORD、ANDROID_KEY_ALIAS、ANDROID_KEY_PASSWORD 提供，执行 `bash scripts/android.sh -PreleaseSigning=true :app:assembleRelease`。不要将密钥、口令或本机配置提交到仓库。发布前仍需校验正式签名、版本号及覆盖安装，确认 Mac 签名和公证状态。CI 不会自动发布。
+普通分支和拉取请求只执行检查。手动演练与版本 Tag 使用固定的 Android 证书，Mac PKG 不做 Developer ID 签名或公证。只有推送版本 Tag 会发布到 GitHub Releases。详见[分发指南](release.md)。

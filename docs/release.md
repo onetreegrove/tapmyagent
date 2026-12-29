@@ -2,10 +2,10 @@
 
 ## 使用者安装
 
-先确认下载页上的版本、平台和 SHA-256。标有 internal 的产物只用于工程验收。正式 Android 包使用系统信任的证书，无法连接只在预览版内固定的开发自签证书。不要把私钥、设备令牌或配对码放到下载页。
+先在 [GitHub Releases](https://github.com/onetreegrove/tapmyagent/releases) 确认版本、平台和 SHA-256。仓库为私有时，仅有仓库访问权限的用户能下载。标有 internal 的产物只用于工程验收。正式 Android 包使用系统信任的证书，无法连接只在预览版内固定的开发自签证书。不要把私钥、设备令牌或配对码放到下载页。
 
 1. 在 Mac 上准备可由手机访问的地址和匹配该地址的证书。建议在受控的局域网或 VPN 内使用。证书的域名必须能在 Mac 上解析到可绑定的本机地址。把服务器证书放在 tls.pem 的最前面，后接中间证书。私钥单独放在 tls.key。两者必须属于当前用户且权限为 600。
-2. 安装匹配 CPU 架构、通过签名和公证的 Mac PKG。安装器只放置命令行程序，不运行安装脚本，不配置登录项，不修改已有用户服务。后续命令使用已登录桌面的普通用户执行。
+2. 从本仓库 Releases 下载匹配 CPU 架构的 Mac PKG 并核对 SHA256SUMS。当前 PKG 未做 Developer ID 签名或公证，macOS 可能阻止安装。请确认来源，不要关闭系统安全保护。安装器只放置命令行程序，不运行安装脚本，不配置登录项，不修改已有用户服务。后续命令使用已登录桌面的普通用户执行。
 3. 在自己的工作目录中创建 config.local.json。将示例域名和证书目录替换为自己的值。Codex 需要可用的本地共享实例，AGY 需要受支持的桌面版本。
 
 ```json
@@ -49,11 +49,30 @@ bash scripts/package-android.sh rehearsal
 
 Mac 分发构建使用 distribution 特性，默认地址为回环地址，首次安装必须提供 host 和 tlsDirectory。普通源码构建保留预览版固定证书要求。分发脚本检查包内程序、开发路径、预览证书和重复安装拒绝。Android rehearsal 生成一次性临时测试密钥，签名、验签并对比证书指纹后删除临时文件，不能用作正式签名。
 
-CI 在推送和拉取请求时执行检查。手动启动 TapMyAgent checks 才会上传内部制品至该工作流，保留七天。CI 不读取正式签名凭据，不创建公开 Release。
+## GitHub 云端发布
 
-## 正式签名与发布关卡
+在 [TapMyAgent checks](https://github.com/onetreegrove/tapmyagent/actions/workflows/ci.yml) 选择 Run workflow，分支用 main，填写演练标签，例如 `v0.2.0-rc.1`。也可以执行以下命令。手动演练会签署 APK，但不创建 Tag、草稿或 Release。可在运行页下载 release-bundle，保留七天。
 
-- Android 从未签名 release APK 开始。由密钥管理服务注入 ANDROID_KEYSTORE_FILE、ANDROID_KEY_ALIAS、ANDROID_KEYSTORE_PASSWORD、ANDROID_KEY_PASSWORD、ANDROID_SIGNER_SHA256。最后一项是独立确认的签名证书 SHA-256，64 个十六进制字符。运行 `bash scripts/package-android.sh signed`。不要混用 Gradle 的 releaseSigning 参数。核对 versionCode 高于已分发版本，并用同一正式签名完成升级验收。
-- Mac 设置 MAC_APP_IDENTITY 和 MAC_INSTALLER_IDENTITY，分别为同一团队的 Developer ID Application 与 Developer ID Installer 完整身份名，执行 `bash scripts/package-mac.sh signed`。使用 NOTARY_PROFILE 指定已配置的钥匙串资料，确认允许向 Apple 提交后，在仓库根目录执行 `bash scripts/notarize-mac.sh --submit 已签名的文件名.pkg`。只传文件名。装订公证结果后重新核对校验文件。
-- 在 artifacts/distribution/signed 下对每个制品执行 `shasum -a 256 -c 文件名.sha256`。同步保存构建提交、版本、架构、签名指纹和测试报告。Android 混淆映射与调试信息只保存在受控位置。
-- 发布前还需核对开源许可、隐私说明和支持渠道，完成真机、真实 AGY 写入与稳定性验收。任何一项未通过都不应把内部制品宣布为正式版本。
+```sh
+gh workflow run ci.yml --ref main -f rehearsal_tag=v0.2.0-rc.1
+```
+
+确认变更已合入 main，并选择高于已分发版本的新标签。下面的命令会**真正发布**正式版本。发布预览版请将示例中的标签换为 `v0.2.0-rc.1`，GitHub 会标记为 Pre-release。不要在待发布提交中使用跳过 CI 的标记。
+
+```sh
+git switch main
+git pull --ff-only origin main
+git tag v0.2.0
+git push origin refs/tags/v0.2.0
+```
+
+- 只有在 main 历史中的提交才应发布。推送前请检查当前 HEAD 与目标提交相符。不要移动、复用或覆盖已发布的标签。普通分支推送和 PR 不读取发布密钥。
+- 版本仅在云端临时检出目录中写入。两端版本均去掉开头的 v。Android 版本码为 `((X × 1000 + Y) × 1000 + Z) × 100 + 阶段号`。RC 使用 1 至 98，正式版用 99。Y 和 Z 不超过 999，最终版本码需大于 35 且不超过 2100000000。不要分发比后续正式版更高的演练版本。
+- Android 在 Ubuntu 构建，两个 Mac 包分别在原生 arm64、x86_64 运行器构建。测试、APK 验签、PKG 解包、许可收集和校验全部通过后，工作流生成更新日志和 SHA256SUMS。日志取上个正式版本后的最近 50 条非合并提交，提交标题不要包含敏感内容。
+- 发布任务先创建草稿并上传全部附件，成功后再发布。失败时先检查 Actions 日志及 Releases 的草稿，核对附件是否齐全。不要将不完整草稿发布，也不要覆盖已发布资产。发布需要 Actions 的 contents: write 权限，仅发布任务申请该权限。
+
+### Android 密钥维护
+
+本项目已完成一次性初始化。固定凭据保存在仓库 Actions Secret `TMA_ANDROID_SIGNING`。公钥证书指纹保存在 `android/release-signer.sha256`，签名前后都要匹配。签名任务在临时目录还原密钥，任务结束清理。密钥缺失或指纹不符会停止流程。
+
+初始化机器的备份目录为 `~/.local/share/tapmyagent/release-keys/`。其中的 release.p12 和 password 都是敏感文件。请在受控位置加密备份，禁止放入代码、制品或日志。若仓库密钥被删除，在有原始备份的机器上执行 `source scripts/environment.sh` 和 `python3 scripts/android-release-key.py provision`。脚本拒绝覆盖现有 Secret，已固定证书后不会自动生成替换密钥。限制可写入仓库、工作流和发布标签的人员。
