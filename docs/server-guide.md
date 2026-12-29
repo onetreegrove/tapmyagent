@@ -199,3 +199,21 @@ test.22 会自动查询原回执。旧版手机如显示「核对」，先在原
 | 已安装但启动失败 | 用对应网关的 `doctor`、`status` 和 `logs` 排查。若提示文件权限异常，核对属主、访问权限和符号链接。 |
 
 实现参考见 [Rust CLI](../server-rs/src/cli.rs)、[安装入口](../scripts/setup-server.sh)、[原生服务端](../server-rs/README.md)和 [AGY 续聊协议](continuation.md)。
+
+### 本机候选版升级与恢复
+
+在仓库根目录执行 `cargo build --locked --release --manifest-path server-rs/Cargo.toml`，完成测试后执行 `bash scripts/upgrade-local.sh`。也可传入受信任的候选程序绝对路径。脚本适用于已经启动的 Rust 安装，升级时客户端会短暂断线。先检查 AGY 待确认消息，升级后对比二进制、检查服务健康，并在升级前桥接在线时等待恢复。失败时尝试自动恢复上个版本。执行前应确保没有正在进行的操作。
+
+如需手动退回上个二进制，先确认 `tapmyagent agy-pending` 没有待确认消息，再运行以下命令。此操作保留设备、登录项与服务配置。
+
+```sh
+tapmyagent stop && tapmyagent rollback && tapmyagent start && tapmyagent doctor
+```
+
+`rollback` 会交换当前和上一版文件。恢复后检查 `tapmyagent --version` 与 `tapmyagent status`。另见 [本机稳定性采样](../tests/benchmark/README.md)。
+
+### 发布检查
+
+CI 构建 Android 预览包与未签名正式包，运行正式版 Lint。正式版不再默认填写开发机地址。请配置可信的 WSS 域名与证书。兼容旧连接的 ws 明文模式无法保护设备令牌，不应用于真实设备配对。预览证书只用于预览版。
+
+正式签名使用项目外的密钥库，通过环境变量 ANDROID_KEYSTORE_FILE、ANDROID_KEYSTORE_PASSWORD、ANDROID_KEY_ALIAS、ANDROID_KEY_PASSWORD 提供，执行 `bash scripts/android.sh -PreleaseSigning=true :app:assembleRelease`。不要将密钥、口令或本机配置提交到仓库。发布前仍需校验正式签名、版本号及覆盖安装，确认 Mac 签名和公证状态。CI 不会自动发布。

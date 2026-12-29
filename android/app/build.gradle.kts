@@ -82,6 +82,8 @@ android {
         }
 
         release {
+            // Never ship the build machine’s local gateway as the user default.
+            buildConfigField("String", "GATEWAY_ENDPOINT", "\"\"")
             isMinifyEnabled = true
             isShrinkResources = true
             if (releaseSigningEnabled) {

@@ -133,7 +133,7 @@ fun ServerEditorScreen(
                     readOnly = state.isEditing,
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("服务器地址") },
-                    placeholder = { Text(BuildConfig.GATEWAY_ENDPOINT) },
+                    placeholder = { Text(BuildConfig.GATEWAY_ENDPOINT.ifBlank { "wss://gateway.example:8393" }) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     singleLine = true,
                     enabled = state.isReady && !state.isBusy,

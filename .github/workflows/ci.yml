@@ -29,7 +29,8 @@ jobs:
           java-version: "21"
       - uses: android-actions/setup-android@v3
       - run: sdkmanager "platforms;android-37.0"
-      - run: bash scripts/android.sh :app:testDebugUnitTest :app:assemblePreview
+      - run: bash scripts/android.sh :app:testDebugUnitTest :app:assemblePreview :app:lintRelease :app:assembleRelease
+      - run: python3 scripts/check-release-apk.py
   rust-server:
     runs-on: macos-latest
     defaults:
@@ -44,3 +45,5 @@ jobs:
       - run: cargo build --locked
       - run: bun --no-env-file test compat.test.ts
       - run: cargo build --locked --release
+      - run: target/release/tapmyagent --version
+      - run: bash ../tests/upgrade-local.sh
