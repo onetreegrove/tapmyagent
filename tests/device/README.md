@@ -28,3 +28,39 @@ node tests/device/run.mjs SERIAL_1 SERIAL_2
 修复后，完整历史场景中的两台设备各自动重试 3 次，从中断开始到恢复连接分别为 8.324 和 8.259 秒（含 4.3 秒断流）。进程重建后均成功读取原账号配对与中文草稿。首台设备主界面停止后重试 5 次，在恢复链路并返回主界面后重新读取列表。两台均移除测试包及 ADB 转发。
 
 主模拟器另使用原配对预览版从 test.27 保留数据升级至 test.28，首次安装时间未变，冷启动耗时 710 毫秒，确认应用 UID 建立两条连接至网关端口。仅统计本轮启动，未覆盖实体设备锁屏、移动网络、VPN 切换和厂商省电策略。
+
+## RC 版本升级
+
+选择通过本机转发连接的专用模拟器。先确认所有 Android 用户均无同名安装或保留记录。下列示例使用内部版 34 和 35，正式包与 QA 包各有独立的验证范围。请从仓库根目录用 Bash 执行。
+
+### 正式包安装路径
+
+```bash
+source scripts/environment.sh
+dir=artifacts/distribution/internal
+python3 tests/device/release-install.py "$SERIAL" \
+  "$dir/TapMyAgent-Android-0.1.6-internal.apk" \
+  "$dir/TapMyAgent-Android-0.1.6-rc.1-internal.apk"
+```
+
+脚本核对 SHA-256、包名及版本递增，用同一把一次性密钥签名。通过启动界面、进程号、安装时间和 UID 检查全新安装、覆盖安装、强停恢复及卸载重装。只处理本次新装的正式包，不写入网关地址和配对信息。要求模拟器可使用 UIAutomator 且未锁屏。
+
+### 携带数据的 QA 包升级
+
+先按上方步骤构建当前 deviceQa 包，再执行以下步骤。旧包必须使用同一张临时证书，构建两版之间不要再运行 build.sh。
+
+```bash
+set -euo pipefail
+source scripts/environment.sh
+old=$(mktemp -d /private/tmp/tma-old-qa.XXXXXXXX)
+trap 'rm -rf "$old"' EXIT
+git archive c9f5424 android scripts/android.sh scripts/environment.sh tests/integration/classpath.gradle server/config.json | tar -xf - -C "$old"
+mkdir -p "$old/artifacts/device/res/raw"
+cp artifacts/device/res/raw/qa_gateway.pem "$old/artifacts/device/res/raw/"
+(cd "$old" && bash scripts/android.sh --offline -PdeviceQa=true :app:assembleDeviceQa)
+TMA_BINARY="$PWD/artifacts/mac-build/release/tapmyagent" \
+TMA_PREVIOUS_QA="$old/android/app/build/outputs/apk/deviceQa/app-deviceQa.apk" \
+node tests/device/run.mjs "$SERIAL_1" "$SERIAL_2"
+```
+
+旧包负责配对、读历史、保存草稿及断流。测试进程停止后由新版覆盖安装并读取同一配对、目录和草稿。省略 TMA_PREVIOUS_QA 可单测当前版本的断流与进程重建。

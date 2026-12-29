@@ -14,6 +14,18 @@ process.umask(0o077);
 const serials = process.argv.slice(2);
 assert(serials.length && new Set(serials).size === serials.length, 'Specify distinct adb serials');
 const pkg = 'com.tapmyagent.android.deviceqa';
+const current = 'android/app/build/outputs/apk/deviceQa/app-deviceQa.apk';
+const previous = process.env.TMA_PREVIOUS_QA;
+if (previous) {
+  const tool = process.env.ANDROID_HOME + '/build-tools/' + (process.env.ANDROID_BUILD_TOOLS || '36.0.0') + '/aapt';
+  const version = async apk => {
+    const { stdout } = await promisify(execFile)(tool, ['dump', 'badging', apk]);
+    const info = stdout.match(/^package: name='([^']+)' versionCode='(\d+)'/);
+    assert.equal(info?.[1], pkg, 'Not a dedicated QA package');
+    return Number(info[2]);
+  };
+  assert(await version(previous) < await version(current), 'Expected an older QA build');
+}
 const host = '127.0.0.1';
 const home = realpathSync(mkdtempSync('/tmp/tma-android-'));
 const state = home + '/Library/Application Support/TapMyAgent';
@@ -56,8 +68,12 @@ async function device(serial, index, port) {
   }
 
   try {
-    assert.equal(await adb('shell', 'pm', 'list', 'packages', pkg), '', 'QA package already exists');
-    const result = await adb('install', 'android/app/build/outputs/apk/deviceQa/app-deviceQa.apk');
+    const users = [...(await adb('shell', 'pm', 'list', 'users')).matchAll(/UserInfo\{(\d+):/g)];
+    assert(users.length, 'Cannot enumerate test users');
+    for (const [, user] of users) {
+      assert.equal(await adb('shell', 'pm', 'list', 'packages', '-u', '--user', user, pkg), '', 'QA package already exists');
+    }
+    const result = await adb('install', previous || current);
     assert(result.includes('Success'), result);
     installed = true;
     forward = await adb('forward', 'tcp:0', 'tcp:' + tunnel);
@@ -79,6 +95,10 @@ async function device(serial, index, port) {
         firstPid = pid;
         await adb('shell', 'am', 'force-stop', pkg);
         await sleep(600);
+        if (previous) {
+          assert((await adb('install', '-r', current)).includes('Success'), 'QA upgrade failed');
+          console.log(index, 'QA upgrade OK');
+        }
       } else assert.notEqual(pid, firstPid);
     }
   } finally {

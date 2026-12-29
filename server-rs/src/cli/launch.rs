@@ -20,6 +20,22 @@ fn domain() -> String {
 fn service() -> String {
     format!("{}/{LABEL}", domain())
 }
+// Unit tests must never bootstrap or stop the logged-in user's service.
+#[cfg(test)]
+fn ctl(args: &[&str]) -> Result<Output> {
+    use std::os::unix::process::ExitStatusExt;
+    let code = match args {
+        ["print", name] if *name == domain() => 0,
+        ["print", name] if *name == service() => 113,
+        _ => bail!("launchctl mutation forbidden in tests"),
+    };
+    Ok(Output {
+        status: std::process::ExitStatus::from_raw(code << 8),
+        stdout: vec![],
+        stderr: vec![],
+    })
+}
+#[cfg(not(test))]
 fn ctl(args: &[&str]) -> Result<Output> {
     Ok(Command::new("/bin/launchctl").args(args).output()?)
 }

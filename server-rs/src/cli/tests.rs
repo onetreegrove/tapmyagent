@@ -59,8 +59,15 @@ fn parse_preserves_version_guard_and_validates_overrides() -> Result<()> {
 fn setup_upgrade_and_rollback_preserve_state_and_reject_clobber() -> Result<()> {
     let fixture = Fixture::new()?;
     let c = fixture.config()?;
-    let first = fixture.exe("first")?;
-    let next = fixture.exe("next")?;
+    // mac-packages.sh supplies verified PKG payloads for this same isolated test.
+    let (first, next) = match (
+        env::var_os("TMA_OLD_PAYLOAD"),
+        env::var_os("TMA_NEW_PAYLOAD"),
+    ) {
+        (Some(a), Some(b)) => (PathBuf::from(a), PathBuf::from(b)),
+        (None, None) => (fixture.exe("first")?, fixture.exe("next")?),
+        _ => bail!("Both test packages are required"),
+    };
     let cfg = br#"{"host":"localhost"}"#;
     create(&c.state.join("devices.sqlite"), b"unchanged")?;
     c.place(&first, Some(cfg), PIN)?;
@@ -332,5 +339,47 @@ fn explicit_migration_round_trips_legacy_installation_and_extensions() -> Result
             .get::<_, String>(0))?,
         "unknown"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn isolated_stop_and_uninstall() -> Result<()> {
+    // Execute the installed test copy so the normal installed-path guard stays active.
+    // The test-only launchctl implementation reports a stopped job and rejects writes.
+    if let Some(action) = env::var_os("TMA_FIXTURE_ACTION") {
+        let root = home()?;
+        ensure!(root.starts_with(env::temp_dir()) && root.join(".fixture-only").is_file());
+        let action = action.into_string().unwrap();
+        ensure!(matches!(action.as_str(), "stop" | "uninstall"));
+        return run(&[action]).await;
+    }
+    let fixture = Fixture::new()?;
+    let c = fixture.config()?;
+    create(&c.home.join(".fixture-only"), b"")?;
+    c.place(&env::current_exe()?, None, PIN)?;
+    create(&c.manual(), &c.plist_bytes()?)?;
+    let db = c.state.join("devices.sqlite");
+    create(&db, b"")?;
+    let mut reg = Registry::open(&db)?;
+    let code = reg.issue("viewer")?;
+    let device = reg.claim(&code)?;
+    let token = device["token"].as_str().unwrap();
+    for action in ["stop", "uninstall", "uninstall"] {
+        let pending = reg.issue("viewer")?;
+        let result = Command::new(&c.bin)
+            .args(["--exact", "cli::tests::isolated_stop_and_uninstall"])
+            .env("HOME", &c.home)
+            .env("TMA_FIXTURE_ACTION", action)
+            .output()?;
+        ensure!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+        assert!(!reg.authorized(&pending, "/pair")?);
+        assert_eq!(reg.authorized(token, "/gateway")?, action == "stop");
+        assert_eq!(c.manual().exists(), action == "stop");
+        assert!(c.bin.exists() && c.app.join(".rust-install").exists());
+    }
     Ok(())
 }
