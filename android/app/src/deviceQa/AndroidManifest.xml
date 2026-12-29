@@ -1,0 +1,9 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity android:name="com.tapmyagent.android.CoverActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+    </application>
+    <instrumentation android:name="com.tapmyagent.android.DeviceChecks"
+        android:targetPackage="com.tapmyagent.android.deviceqa" />
+</manifest>

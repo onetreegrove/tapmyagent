@@ -58,6 +58,18 @@ class TakeoverTest {
         assertEquals("B", restored.activeTurnId)
     }
 
+    @Test fun handshakeEofRetriesWithoutRetryingTrustOrAuthorizationFailures() {
+        fun handshake(cause: Throwable) = SSLHandshakeException("closed").apply { initCause(cause) }
+        val eof = handshake(java.io.EOFException())
+        assertTrue(ConnectionException("lost", eof).isTransientConnectionFailure())
+        assertFalse(ConnectionException("denied", eof, rejected = true).isTransientConnectionFailure())
+        assertFalse(handshake(java.security.cert.CertificateException()).isTransientConnectionFailure())
+        assertFalse(javax.net.ssl.SSLPeerUnverifiedException("identity").isTransientConnectionFailure())
+        assertFalse(handshake(java.io.EOFException().apply {
+            initCause(java.security.cert.CertificateException())
+        }).isTransientConnectionFailure())
+    }
+
     @Test fun onlyTransientFailuresReconnect() {
         assertTrue(ConnectionException("lost").isTransientConnectionFailure())
         assertTrue(SocketTimeoutException().isTransientConnectionFailure())

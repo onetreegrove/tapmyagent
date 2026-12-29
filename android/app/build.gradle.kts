@@ -56,7 +56,7 @@ android {
         buildConfigField("String", "GATEWAY_ENDPOINT", "\"wss://$gatewayHost:$gatewayPort\"")
         minSdk = 26
         targetSdk = 37
-        versionCode = 33
+        versionCode = 34
         versionName = "0.1.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -73,12 +73,24 @@ android {
         }
     }
 
+    // Only the opt-in test APK contains the instrumentation entry point.
+    if (providers.gradleProperty("deviceQa").orNull == "true") {
+        buildTypes.create("deviceQa") {
+            initWith(buildTypes.getByName("debug"))
+            applicationIdSuffix = ".deviceqa"
+            matchingFallbacks += "debug"
+        }
+        sourceSets.getByName("deviceQa") {
+            res.directories.add(file("../../artifacts/device/res").path)
+        }
+    }
+
     buildTypes {
         create("preview") {
             isDebuggable = false
             signingConfig = signingConfigs.getByName("debug")
             applicationIdSuffix = ".preview"
-            versionNameSuffix = "-test.27"
+            versionNameSuffix = "-test.28"
         }
 
         release {
