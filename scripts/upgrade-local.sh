@@ -1,7 +1,7 @@
 #!/bin/bash
 # Upgrade an already running local installation. Preserve the launch mode and registry.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+if [[ "$0" != update ]]; then cd "$(dirname "$0")/.."; fi
 cli="$HOME/.local/bin/tapmyagent"
 candidate="${1:-$PWD/server-rs/target/release/tapmyagent}"
 [[ "$candidate" == /* && -f "$candidate" && -x "$candidate" && ! -L "$candidate" ]]
@@ -13,6 +13,7 @@ before=$("$cli" status)
 grep -q '网关已运行' <<<"$before" || { echo "网关未运行，取消更新" >&2; exit 1; }
 pending=$("$cli" agy-pending)
 [[ -z "$pending" ]] || { echo "还有待确认的 AGY 消息，取消更新" >&2; exit 1; }
+if [[ "$0" == update ]]; then "$cli" update-idle; fi
 switched=0
 recover() {
     trap - EXIT

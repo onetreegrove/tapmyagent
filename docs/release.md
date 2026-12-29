@@ -76,3 +76,11 @@ git push origin refs/tags/v0.2.0
 本项目已完成一次性初始化。固定凭据保存在仓库 Actions Secret `TMA_ANDROID_SIGNING`。公钥证书指纹保存在 `android/release-signer.sha256`，签名前后都要匹配。签名任务在临时目录还原密钥，任务结束清理。密钥缺失或指纹不符会停止流程。
 
 初始化机器的备份目录为 `~/.local/share/tapmyagent/release-keys/`。其中的 release.p12 和 password 都是敏感文件。请在受控位置加密备份，禁止放入代码、制品或日志。若仓库密钥被删除，在有原始备份的机器上执行 `source scripts/environment.sh` 和 `python3 scripts/android-release-key.py provision`。脚本拒绝覆盖现有 Secret，已固定证书后不会自动生成替换密钥。限制可写入仓库、工作流和发布标签的人员。
+
+## 应用内更新
+
+客户端匿名读取本仓库最近 30 条 GitHub Releases，需要仓库公开且网络能访问 GitHub API 和发布附件。不会发送配对凭据。正式版只接受正式版，RC 可升级到更高的 RC 或正式版。预览版与调试版不参与。两个平台都只接受比本机版本高的签名清单。旧版本需先手动覆盖升级一次。
+
+- Android 正式分发包在启动时检查，也可以从任务中心 → 连接诊断 → 系统通知设置下方点「检查更新」。确认后下载并校验 APK、版本、包名和安装证书。首次安装需按系统提示允许此来源安装应用，然后再次检查更新。最终安装由系统确认。不要卸载旧版本。
+- Mac 个人网关启动 90 秒后检查，此后每 24 小时检查一次。发现新版会写入网关日志并尝试发送系统通知。执行 `tapmyagent update --check` 可立即检查，执行 `tapmyagent update` 才会下载并切换。升级前请结束当前任务，升级期间不要发起新任务。发现活动任务或待确认回执时退出，空闲后重新执行。升级只替换个人网关，保留配置、配对、证书和上一版程序。启动和健康检查失败时尝试自动恢复，必要时用 `tapmyagent status` 核对。
+- CI 在组装后用仓库 Secret `TMA_UPDATE_KEY` 对清单原始 UTF-8 字节做 RSA SHA-256 签名，并用 `android/app/src/main/res/raw/update_public.pem` 验证。发布的 update.json 包含 Base64 编码的 payload 与 signature。该签名独立于 Android 应用签名及 Apple Developer ID。私钥须离线备份，切勿提交。更换信任公钥前需向旧客户端交付兼容过渡版本。无 Tag 的手动演练只生成构件。

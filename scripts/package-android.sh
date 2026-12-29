@@ -17,7 +17,8 @@ python3 scripts/check-release-apk.py
 "$tools/zipalign" -c -P 16 4 "$apk"
 badging=$("$tools/aapt" dump badging "$apk")
 grep -q "^package: name='com.tapmyagent.android' " <<<"$badging"
-if grep -Eq "REQUEST_INSTALL_PACKAGES|application-debuggable" <<<"$badging"; then exit 1; fi
+if grep -Eq "application-debuggable" <<<"$badging"; then exit 1; fi
+grep -q REQUEST_INSTALL_PACKAGES <<<"$badging"
 manifest=$("$tools/aapt" dump xmltree "$apk" AndroidManifest.xml)
 for field in allowBackup usesCleartextTraffic; do
     grep -Eq "android:$field.*\(type 0x12\)0x0$" <<<"$manifest"

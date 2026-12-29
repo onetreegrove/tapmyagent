@@ -1,3 +1,4 @@
+mod updates;
 // macOS service administration. Installation never starts a service or
 // registers a desktop extension. All paths belong to the invoking user.
 mod agy;
@@ -26,7 +27,7 @@ const PIN: &[u8] = &[];
 #[cfg(any(not(feature = "distribution"), test))]
 const PIN: &[u8] = include_bytes!("../../android/app/src/preview/res/raw/codex_share.pem");
 const LABEL: &str = "com.tapmyagent.server";
-const HELP: &str = "tapmyagent setup [config.local.json] | migrate | rust-backout | upgrade /path/to/tapmyagent | rollback | doctor | engines | start | install | status | pair [--read-only] | devices | revoke ID | restart | stop | uninstall | logs | agy-enable | agy-disable | agy-hooks-enable | agy-hooks-disable | agy-pending | agy-resolve ID confirmed|cancelled";
+const HELP: &str = "tapmyagent setup [config.local.json] | migrate | rust-backout | update [--check] | upgrade /path/to/tapmyagent | rollback | doctor | engines | start | install | status | pair [--read-only] | devices | revoke ID | restart | stop | uninstall | logs | agy-enable | agy-disable | agy-hooks-enable | agy-hooks-disable | agy-pending | agy-resolve ID confirmed|cancelled";
 
 struct Config {
     home: PathBuf,
@@ -308,6 +309,7 @@ pub async fn run(args: &[String]) -> Result<()> {
             c.backout()?;
         }
         ["serve"] => {
+            tokio::spawn(updates::monitor(c.app.clone()));
             c.check_certificate()?;
             let db = c.state.join("devices.sqlite");
             if exists(&db)? {
@@ -318,6 +320,19 @@ pub async fn run(args: &[String]) -> Result<()> {
         }
         ["sidecar"] => crate::agy::sidecar(c.desktop()).await?,
         ["agy-hook"] => crate::hook::run(&c.state, &c.base).await,
+        ["update-idle"] => updates::ensure_idle(&c).await?,
+        ["update"] | ["update", "--check"] => {
+            let apply = cmd.len() == 1;
+            let lock = fs::File::open(&c.app)?;
+            if apply {
+                lock.try_lock().context("已有升级任务")?;
+            }
+            match updates::check(&c.app, apply)? {
+                None => println!("当前通道没有新版本"),
+                Some(v) if !apply => println!("发现 {v}，运行 tapmyagent update 升级"),
+                Some(v) => println!("已更新至 {v}"),
+            }
+        }
         ["upgrade", src] => {
             c.require_stopped()?;
             c.update(Some(Path::new(src)))?

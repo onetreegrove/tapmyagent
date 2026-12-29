@@ -7,7 +7,7 @@ on:
         description: Simulated release tag (build and sign only, never publish)
         type: string
         required: true
-        default: v0.2.0-rc.1
+        default: v0.2.0-rc.3
   push:
     branches: ['**']
     tags: ['v*']
@@ -31,6 +31,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: python3 tests/cloud-release.py
+      - run: python3 tests/update-manifest.py
       - id: version
         env:
           SIMULATED: ${{ inputs.rehearsal_tag }}
@@ -180,6 +181,12 @@ jobs:
           path: incoming
       - run: |
           python3 scripts/release.py assemble "$TAG"
+          (cd dist && sha256sum -c SHA256SUMS)
+      - name: Sign and verify client update metadata
+        env:
+          TMA_UPDATE_KEY: ${{ secrets.TMA_UPDATE_KEY }}
+        run: |
+          python3 scripts/sign-update.py "$TAG"
           (cd dist && sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:

@@ -16,6 +16,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
 
 class MainActivity : ComponentActivity() {
+    val updates by lazy { AppUpdates(this) }
     private val notificationTargets = Channel<ConversationTarget>(Channel.BUFFERED)
     private val notificationTargetFlow = notificationTargets.receiveAsFlow()
     private val requestPermissions = registerForActivityResult(
@@ -24,6 +25,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) updates.check(false)
         PreviewCrash.showIfPresent(this)
         enableEdgeToEdge()
         if (savedInstanceState == null) intent.conversationTarget()?.let(notificationTargets::trySend)

@@ -194,6 +194,10 @@ internal fun TaskCenterSheet(
                         android.widget.Toast.makeText(context, "请在系统设置中调整通知权限", android.widget.Toast.LENGTH_SHORT).show()
                     }
                 }) { Text("系统通知设置") }
+                if (com.tapmyagent.android.BuildConfig.BUILD_TYPE == "release") {
+                    val activity = androidx.activity.compose.LocalActivity.current as? com.tapmyagent.android.MainActivity
+                    TextButton(onClick = { activity?.updates?.check(true) }) { Text("检查更新 · " + com.tapmyagent.android.BuildConfig.VERSION_NAME) }
+                }
             }
         },
         confirmButton = {
