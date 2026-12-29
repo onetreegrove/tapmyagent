@@ -135,7 +135,7 @@ nano "$HOME/Library/Application Support/TapMyAgent/server/config.local.json"
 ```
 
 - **修改地址或端口后**，重启网关并按新地址配对。Android 接受有效的 WSS 端口，端口变化无需重新构建。预览版使用私有证书时，主机变更仍需同步信任规则。变更 engines 后重启网关，已配对设备自动更新目录。
-- **更换证书时**，确认证书覆盖实际主机名或 IP。共享目录的 `tls.pem`、新版安装目录的 `mac-public.pem` 和 Android 的 `android/app/src/preview/res/raw/codex_share.pem` 应一致。同步公开证书后重启网关并重建 APK。私钥 `tls.key` 只保留在 Mac 共享目录。
+- **更换证书时**，确认证书覆盖实际主机名或 IP。按[分发指南](release.md)在维护窗口内同步 Mac 的 `tls.pem`、`tls.key` 和 `mac-public.pem`。私钥只保留在 Mac。已固定自签名证书的客户端会拒绝新证书，核实变更后重新配对。从 0.2.0-rc.2 起无需重建正式 APK。
 
 ## 首次安装新版网关
 
@@ -192,7 +192,7 @@ test.22 会自动查询原回执。旧版手机如显示「核对」，先在原
 | --- | --- |
 | 终端找不到 `tapmyagent` 命令 | 在 Mac 上运行 `~/.local/bin/tapmyagent status`。若能运行，按[命令速查](#命令速查)设置 `PATH`。若尚未安装，参见[首次安装](#首次安装新版网关)。 |
 | 地址不可用或端口占用 | 确认 Mac 的 VPN 地址，运行 `tapmyagent status` 查看网关状态。可用 `lsof -nP -iTCP:8393 -sTCP:LISTEN` 查看默认端口的监听进程。 |
-| 手机连不上或证书不匹配 | 核对 VPN、手机预填地址、端口和证书。换过地址或证书时确认安装的是重新构建的 APK。 |
+| 手机连不上或证书不匹配 | 核对 VPN、手机预填地址、端口和证书。自签名网关请用 0.2.0-rc.2 或更高版本，在第一次配对时与 Mac 核对完整的 SHA-256 指纹。 |
 | 配对码无效或已添加此主机 | 使用最新生成的码，核对 5 分钟时限。若主机重复，先核对本机是否已配对，确需重新配对时再删除两个旧入口。 |
 | 看不到 Codex | 先看 `devices` 是否为 `viewer`。若为 `operator`，用 `doctor` 检查共享实例和 `server.sock`。 |
 | AGY 只读或项目不可见 | 依次确认设备角色、桌面登录状态、适配版本、扩展连接和会话是否空闲。桌面版本不兼容会暂停读取。 |
