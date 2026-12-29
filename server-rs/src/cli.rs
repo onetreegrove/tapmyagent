@@ -368,6 +368,18 @@ pub async fn run(args: &[String]) -> Result<()> {
         }
         ["pair"] | ["pair", "--read-only"] => {
             c.require_ready().await?;
+            use sha2::{Digest, Sha256};
+            use tokio_rustls::rustls::pki_types::{CertificateDer, pem::PemObject};
+            let leaf = CertificateDer::from_pem_slice(&c.pin()?)?;
+            let fingerprint = Sha256::digest(leaf.as_ref())
+                .iter()
+                .map(|b| format!("{b:02X}"))
+                .collect::<Vec<_>>()
+                .join(":");
+            println!(
+                "网关 wss://{}:{}\n证书 SHA-256 {fingerprint}",
+                c.host, c.port
+            );
             let viewer = words.len() == 2;
             let code = Registry::open(&c.database()?)?.issue(if viewer {
                 "viewer"

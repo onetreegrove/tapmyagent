@@ -48,6 +48,19 @@ with tempfile.TemporaryDirectory(prefix='tma-setup-') as tmp:
             raise SystemExit(f'Unexpected setup result: {result.returncode} {result.stderr[:200]}')
 
     setup(False)
+    # A second fresh HOME exercises automatic enrollment, independent of the supplied certificate.
+    fresh = home / 'fresh'
+    fresh.mkdir()
+    generated = fresh / 'certs'
+    config = fresh / 'config.json'
+    config.write_text(json.dumps(dict(host='127.0.0.1', port=port, tlsDirectory=str(generated), engines=[])))
+    subprocess.run([binary, 'setup', config], env=dict(os.environ, HOME=str(fresh)), check=True, timeout=30)
+    pem = generated / 'tls.pem'
+    if pem.read_bytes() != (fresh / 'Library/Application Support/TapMyAgent/server/mac-public.pem').read_bytes():
+        raise SystemExit("Generated certificate was not pinned")
+    if (generated / 'tls.key').stat().st_mode & 0o077:
+        raise SystemExit("Generated private key is not private")
+    subprocess.run(['/usr/bin/openssl', 'x509', '-in', pem, '-noout', '-fingerprint', '-sha256'], check=True)
     key.chmod(0o644)
     setup(False, conf)
     key.chmod(0o600)

@@ -14,20 +14,35 @@ class AppServerClientFactory(
 ) {
     private val tunnelFactory = ProxyTunnelFactory(::readPrivateKey)
 
+    internal suspend fun inspect(root: String, proxy: ResolvedProxyConnection?): String? =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val target = WebSocketTarget.parse(root)
+            val trust = GatewayTrust(null)
+            gatewaySocket(target, proxy, tunnelFactory).use { raw ->
+                try {
+                    gatewayTls(raw, target, trust).close()
+                } catch (_: java.io.IOException) {
+                    // Only the rejecting trust manager can supply a fingerprint.
+                }
+            }
+            trust.observed
+        }
+
     internal fun create(
         endpoint: String,
         token: String,
         proxy: ResolvedProxyConnection?,
         parentContext: CoroutineContext,
+        pin: String? = null,
     ): AppServerConnection {
         val target = WebSocketTarget.parse(endpoint)
         return AppServerConnection(
             webSocketFactory = JavaWebSocketAppServerWebSocketFactory(
                 endpoint = endpoint,
                 token = token,
-                socketFactory = proxy?.let {
-                    ProxyTunnelSocketFactory(target, it, tunnelFactory)
-                },
+                socketFactory = if (proxy != null || pin != null) {
+                    ProxyTunnelSocketFactory(target, proxy, tunnelFactory, pin)
+                } else null,
             ),
             json = json,
             connectTimeoutMillis = proxy?.profile?.configuration?.proxyConnectTimeoutMillis()

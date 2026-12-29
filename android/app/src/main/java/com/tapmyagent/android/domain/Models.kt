@@ -8,6 +8,7 @@ data class GatewayProfile(
     val deviceId: String,
     val proxyId: String?,
     val engines: List<Engine> = emptyList(),
+    val certificateSha256: String? = null,
 ) {
     val targets get() = engines.map { ServerProfile(this, it) }
     fun scope(engineId: String) = "$id.$engineId"

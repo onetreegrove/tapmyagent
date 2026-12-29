@@ -253,13 +253,14 @@ internal class ProxyTunnelFactory(
 
 internal class ProxyTunnelSocketFactory(
     private val target: WebSocketTarget,
-    private val proxy: ResolvedProxyConnection,
+    private val proxy: ResolvedProxyConnection?,
     private val tunnelFactory: ProxyTunnelFactory,
+    private val pin: String? = null,
 ) : SocketFactory() {
     override fun createSocket(): Socket {
-        val rawSocket = tunnelFactory.open(target, proxy)
+        val rawSocket = gatewaySocket(target, proxy, tunnelFactory)
         return try {
-            wrapTargetTls(rawSocket, target)
+            if (pin == null) wrapTargetTls(rawSocket, target) else gatewayTls(rawSocket, target, GatewayTrust(pin))
         } catch (error: Throwable) {
             rawSocket.close()
             throw error

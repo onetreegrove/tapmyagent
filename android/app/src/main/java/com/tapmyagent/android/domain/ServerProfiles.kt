@@ -29,19 +29,22 @@ internal class ServerProfiles(
 ) {
     private val pairing = Mutex()
 
-    suspend fun pair(name: String, endpoint: String, code: String, proxyId: String?) = pairing.withLock {
+    suspend fun inspect(endpoint: String, proxyId: String?) =
+        clientFactory.inspect(validateGatewayRoot(endpoint), resolveProxy(proxyId))
+
+    suspend fun pair(name: String, endpoint: String, code: String, proxyId: String?, pin: String? = null) = pairing.withLock {
         val root = validateGatewayRoot(endpoint)
         val label = name.trim()
         require(label.isNotBlank()) { "请输入服务器名称" }
         require(serverStore.settings.first().gateways.none { it.name == label || it.root == root }) { "服务器名称或地址已存在" }
-        val conn = clientFactory.create("$root/pair", validatePairingCode(code), resolveProxy(proxyId), applicationScope.coroutineContext)
+        val conn = clientFactory.create("$root/pair", validatePairingCode(code), resolveProxy(proxyId), applicationScope.coroutineContext, pin)
         try {
             conn.connect()
             conn.verifyGateway("pair")
             val response = conn.request("device/pair").jsonObject
             val token = response.requiredString("token")
             require(token.matches(Regex("[a-f0-9]{64}")))
-            val host = GatewayProfile(UUID.randomUUID().toString(), label, root, response.requiredString("id"), proxyId)
+            val host = GatewayProfile(UUID.randomUUID().toString(), label, root, response.requiredString("id"), proxyId, certificateSha256 = pin)
             // Persist before discovery. A temporary catalog outage must not burn a second pairing code.
             serverStore.addGateway(host, token)
             serverSettings.first { settings -> settings.gateways.any { it.id == host.id } }
@@ -54,7 +57,7 @@ internal class ServerProfiles(
 
     suspend fun discover(host: GatewayProfile, subscribe: Boolean = false, activate: Boolean = false, onReady: () -> Unit = {}) {
         val connection = clientFactory.create("${host.root}/gateway", serverStore.readToken(host.id),
-            resolveProxy(host.proxyId), applicationScope.coroutineContext)
+            resolveProxy(host.proxyId), applicationScope.coroutineContext, host.certificateSha256)
         try {
             connection.connect()
             connection.verifyGateway("gateway")
@@ -71,9 +74,9 @@ internal class ServerProfiles(
         }
     }
 
-    suspend fun testPairing(endpoint: String, code: String, proxyId: String?): ProxyTestResult {
+    suspend fun testPairing(endpoint: String, code: String, proxyId: String?, pin: String? = null): ProxyTestResult {
         val root = validateGatewayRoot(endpoint)
-        return probe("$root/pair", validatePairingCode(code), resolveProxy(proxyId), "pair")
+        return probe("$root/pair", validatePairingCode(code), resolveProxy(proxyId), "pair", pin)
     }
 
     suspend fun testGateway(id: String, proxyId: String?): ProxyTestResult {
@@ -82,10 +85,10 @@ internal class ServerProfiles(
     }
 
     private suspend fun testConnection(host: GatewayProfile, proxy: ResolvedProxyConnection?) =
-        probe("${host.root}/gateway", serverStore.readToken(host.id), proxy, "gateway")
+        probe("${host.root}/gateway", serverStore.readToken(host.id), proxy, "gateway", host.certificateSha256)
 
-    private suspend fun probe(url: String, key: String, proxy: ResolvedProxyConnection?, channel: String): ProxyTestResult {
-        val connection = clientFactory.create(url, key, proxy, applicationScope.coroutineContext)
+    private suspend fun probe(url: String, key: String, proxy: ResolvedProxyConnection?, channel: String, pin: String?): ProxyTestResult {
+        val connection = clientFactory.create(url, key, proxy, applicationScope.coroutineContext, pin)
         return try {
             connection.connect()
             connection.verifyGateway(channel)
@@ -169,6 +172,7 @@ internal class ServerProfiles(
             token = serverStore.readToken(server.gateway.id),
             proxy = resolveProxy(server.proxyId),
             parentContext = applicationScope.coroutineContext,
+            pin = server.gateway.certificateSha256,
         )
         connection.diagnostics.serverId = serverId
         try {

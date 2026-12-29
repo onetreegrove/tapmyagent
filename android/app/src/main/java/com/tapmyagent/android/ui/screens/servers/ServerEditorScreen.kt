@@ -33,6 +33,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -62,6 +64,19 @@ fun ServerEditorScreen(
     onManageProxies: () -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    state.pendingCertificate?.let { pin ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissCertificate,
+            title = { Text("核对 Mac 网关证书") },
+            text = {
+                Text("${state.endpoint} 使用自签名证书。请逐组核对 Mac 上显示的 SHA-256 指纹。\n\n" +
+                    pin.split(":").chunked(8).joinToString("\n") { it.joinToString(":") } +
+                    "\n\n仅在完全一致时确认。配对后将固定此证书，证书变化会阻止连接。", modifier = Modifier.verticalScroll(rememberScrollState()))
+            },
+            confirmButton = { TextButton(onClick = viewModel::confirmCertificate) { Text("指纹一致，继续") } },
+            dismissButton = { TextButton(onClick = viewModel::dismissCertificate) { Text("取消") } },
+        )
+    }
     state.pendingHostKey?.let { pending ->
         SshHostKeyDialog(pending, viewModel::dismissHostKey, viewModel::confirmHostKey)
     }

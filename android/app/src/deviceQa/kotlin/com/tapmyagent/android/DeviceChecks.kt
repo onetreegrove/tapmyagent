@@ -1,6 +1,10 @@
 package com.tapmyagent.android
 
 import android.content.Intent
+import com.tapmyagent.android.ui.screens.servers.ServerEditorViewModel
+import com.tapmyagent.android.data.remote.fingerprint
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
 import androidx.lifecycle.Lifecycle
 import android.app.Activity
 import android.app.Instrumentation
@@ -93,7 +97,27 @@ class DeviceChecks : Instrumentation() {
         val firstRun = args.getString("phase") == "pair"
         if (firstRun) {
             stage = "pair"
-            repo.pairGateway("QA", "wss://127.0.0.1:$port", args.getString("code")!!, null)
+            val url = "wss://127.0.0.1:$port"
+            val code = args.getString("code")!!
+            val expected = targetContext.resources.openRawResource(R.raw.qa_gateway).use {
+                (CertificateFactory.getInstance("X.509").generateCertificate(it) as X509Certificate).fingerprint()
+            }
+            stage = "wrong pin"
+            check(runCatching { repo.testPairing(url, code, null, "wrong") }.isFailure)
+            stage = "certificate prompt"
+            val editor = ServerEditorViewModel(repo, null)
+            withContext(Dispatchers.Main) {
+                editor.updateName("QA")
+                editor.updateEndpoint(url)
+                editor.updateCode(code)
+                editor.save()
+            }
+            val state = withTimeout(15000) { editor.state.first { it.pendingCertificate != null || it.errorMessage != null } }
+            check(state.pendingCertificate == expected) { "Missing confirmation: ${state.errorMessage}" }
+            stage = "confirm certificate"
+            withContext(Dispatchers.Main) { editor.confirmCertificate() }
+            withTimeout(15000) { editor.savedEvents.first() }
+            report.putString("pin", "verified")
         }
         stage = "restore"
         val id = withTimeout(15000) { repo.activeServerId.first { it != null }!! }

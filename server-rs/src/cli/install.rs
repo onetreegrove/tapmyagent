@@ -37,6 +37,49 @@ impl Config {
         );
         Ok(())
     }
+    // A missing directory explicitly selects first-use generation. Never replace an existing identity.
+    fn generate_identity(&self) -> Result<()> {
+        let kind = if self.host.parse::<std::net::Ipv4Addr>().is_ok() {
+            "IP"
+        } else {
+            ensure!(
+                self.host.bytes().any(|b| b.is_ascii_alphabetic()),
+                "无效的 IP 地址"
+            );
+            "DNS"
+        };
+        fs::create_dir_all(self.tls.parent().context("缺少证书父目录")?)?;
+        fs::create_dir(&self.tls)?;
+        let config = self.tls.join("gateway.cnf");
+        let data = format!(
+            "[req]\ndistinguished_name=dn\nprompt=no\nx509_extensions=ext\n[dn]\nCN=TapMyAgent\n[ext]\nsubjectAltName={kind}:{}\nbasicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n",
+            self.host
+        );
+        create(&config, data.as_bytes())?;
+        let result = Command::new("/usr/bin/openssl")
+            .current_dir(&self.tls)
+            .args([
+                "req",
+                "-config",
+                "gateway.cnf",
+                "-x509",
+                "-newkey",
+                "rsa:3072",
+                "-nodes",
+                "-days",
+                "825",
+                "-keyout",
+                "tls.key",
+                "-out",
+                "tls.pem",
+            ])
+            .output()?;
+        fs::remove_file(config)?;
+        ensure!(result.status.success(), "生成证书失败，请检查证书目录");
+        println!("已生成本机自签名证书，配对时请核对指纹。");
+        Ok(())
+    }
+
     pub(super) fn setup(&self, source: &Path, local: Option<&[u8]>) -> Result<()> {
         ensure!(cfg!(target_os = "macos"), "请在 Mac 上安装");
         self.available()?;
@@ -47,6 +90,9 @@ impl Config {
                 settings["host"].is_string() && settings["tlsDirectory"].is_string(),
                 "请明确指定 host 和 tlsDirectory"
             );
+            if !exists(&self.tls)? {
+                self.generate_identity()?;
+            }
             load(&self.tls.join("tls.pem"))?.context("缺少 tls.pem")?
         } else {
             PIN.to_vec()

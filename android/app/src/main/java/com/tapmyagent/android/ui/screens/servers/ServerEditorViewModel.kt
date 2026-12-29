@@ -30,6 +30,9 @@ data class ServerEditorUiState(
     val isLoading: Boolean = isEditing,
     val isSaving: Boolean = false,
     val isTesting: Boolean = false,
+    val pendingCertificate: String? = null,
+    val confirmedCertificate: String? = null,
+    val resumeSave: Boolean = false,
     val pendingHostKey: ProxyTestResult.HostKeyConfirmationRequired? = null,
     val errorMessage: UserFacingError? = null,
 ) {
@@ -74,7 +77,7 @@ class ServerEditorViewModel(
     }
 
     fun updateEndpoint(endpoint: String) {
-        mutableState.update { it.copy(endpoint = endpoint) }
+        mutableState.update { it.copy(endpoint = endpoint, pendingCertificate = null, confirmedCertificate = null) }
     }
 
     fun updateCode(code: String) {
@@ -82,7 +85,30 @@ class ServerEditorViewModel(
     }
 
     fun updateProxy(proxyId: String?) {
-        mutableState.update { it.copy(proxyId = proxyId, pendingHostKey = null) }
+        mutableState.update { it.copy(proxyId = proxyId, pendingHostKey = null, pendingCertificate = null, confirmedCertificate = null) }
+    }
+
+    private suspend fun offerCertificate(snapshot: ServerEditorUiState, error: Throwable, save: Boolean): Boolean {
+        if (serverId != null || snapshot.confirmedCertificate != null ||
+            generateSequence(error) { it.cause }.none { it is javax.net.ssl.SSLException || it is java.security.cert.CertificateException }
+        ) return false
+        val fingerprint = runSuspendCatching {
+            repository.inspectCertificate(snapshot.endpoint, snapshot.proxyId)
+        }.getOrNull() ?: return false
+        mutableState.update {
+            if (it.endpoint == snapshot.endpoint && it.proxyId == snapshot.proxyId)
+                it.copy(pendingCertificate = fingerprint, resumeSave = save) else it
+        }
+        return true
+    }
+
+    fun dismissCertificate() = mutableState.update { it.copy(pendingCertificate = null) }
+
+    fun confirmCertificate() {
+        val snapshot = mutableState.value
+        val pin = snapshot.pendingCertificate ?: return
+        mutableState.value = snapshot.copy(pendingCertificate = null, confirmedCertificate = pin)
+        if (snapshot.resumeSave) save() else testConnection()
     }
 
     fun save() {
@@ -92,7 +118,7 @@ class ServerEditorViewModel(
             mutableState.update { it.copy(isSaving = true, errorMessage = null) }
             val result = runSuspendCatching {
                 if (serverId == null) {
-                    repository.pairGateway(snapshot.name, snapshot.endpoint, snapshot.pairingCode, snapshot.proxyId)
+                    repository.pairGateway(snapshot.name, snapshot.endpoint, snapshot.pairingCode, snapshot.proxyId, snapshot.confirmedCertificate)
                 } else {
                     repository.updateGateway(serverId, snapshot.name, snapshot.proxyId)
                 }
@@ -100,7 +126,7 @@ class ServerEditorViewModel(
             val error = result.exceptionOrNull()
             if (error == null) {
                 mutableEvents.send(Unit)
-            } else {
+            } else if (!offerCertificate(snapshot, error, true)) {
                 val summary = if (serverId == null) "添加服务器失败" else "编辑服务器失败"
                 mutableState.update { it.copy(errorMessage = error.toUserFacingError(summary)) }
             }
@@ -125,7 +151,7 @@ class ServerEditorViewModel(
                     repository.confirmSshHostKey(requireNotNull(snapshot.proxyId) { "代理已移除" }, pending.observed)
                 }
                 if (serverId != null) repository.testGateway(serverId, snapshot.proxyId)
-                else repository.testPairing(snapshot.endpoint, snapshot.pairingCode, snapshot.proxyId)
+                else repository.testPairing(snapshot.endpoint, snapshot.pairingCode, snapshot.proxyId, snapshot.confirmedCertificate)
             }.onSuccess { result ->
                 when (result) {
                     ProxyTestResult.Succeeded -> mutableTestSucceededEvents.send(Unit)
@@ -134,6 +160,7 @@ class ServerEditorViewModel(
                     }
                 }
             }.onFailure { error ->
+                if (offerCertificate(snapshot, error, false)) return@onFailure
                 mutableState.update {
                     it.copy(errorMessage = error.toUserFacingError("测试服务器连接失败"))
                 }

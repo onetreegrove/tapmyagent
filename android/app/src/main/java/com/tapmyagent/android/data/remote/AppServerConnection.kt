@@ -421,7 +421,9 @@ class AppServerConnection internal constructor(
 
         override fun onFailure(webSocket: AppServerWebSocket, error: Throwable, statusCode: Int?) {
             if (closed.get()) return
-            val message = statusCode?.let { "HTTP $it" } ?: error.message ?: "WebSocket 连接失败"
+            val message = generateSequence(error) { it.cause }
+                .firstOrNull { it is java.security.cert.CertificateException && it.message?.startsWith("服务器证书已更换") == true }
+                ?.message ?: statusCode?.let { "HTTP $it" } ?: error.message ?: "WebSocket 连接失败"
             failConnection(
                 ConnectionException(message, error, rejected = statusCode != null),
                 "websocket_failed",
