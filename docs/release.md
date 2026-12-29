@@ -2,9 +2,9 @@
 
 ## 使用者安装
 
-先在 [GitHub Releases](https://github.com/onetreegrove/tapmyagent/releases) 确认版本、平台和 SHA-256。仓库为私有时，仅有仓库访问权限的用户能下载。标有 internal 的产物只用于工程验收。正式 Android 包使用系统信任的证书，无法连接只在预览版内固定的开发自签证书。不要把私钥、设备令牌或配对码放到下载页。
+先在 [GitHub Releases](https://github.com/onetreegrove/tapmyagent/releases) 确认版本、平台和 SHA-256。仓库为私有时，仅有仓库访问权限的用户能下载。标有 internal 的产物只用于工程验收。从 0.2.0-rc.2 起，Android 支持系统信任的证书，也支持首次配对时人工核对并固定自签名证书。不要把私钥、设备令牌或配对码放到下载页。
 
-1. 在 Mac 上准备可由手机访问的地址和匹配该地址的证书。建议在受控的局域网或 VPN 内使用。证书的域名必须能在 Mac 上解析到可绑定的本机地址。把服务器证书放在 tls.pem 的最前面，后接中间证书。私钥单独放在 tls.key。两者必须属于当前用户且权限为 600。
+1. 在 Mac 上准备可由手机访问的地址和匹配该地址的证书。建议在受控的局域网或 VPN 内使用。证书的域名必须能在 Mac 上解析到可绑定的本机地址。新安装可以将 tlsDirectory 指向尚不存在的专用目录，由分发版 setup 自动创建 825 天有效的自签名证书。已有目录不会自动改写。使用自备证书时，把服务器证书放在 tls.pem 的最前面，后接中间证书。私钥单独放在 tls.key。两者必须属于当前用户且权限为 600。
 2. 从本仓库 Releases 下载匹配 CPU 架构的 Mac PKG 并核对 SHA256SUMS。当前 PKG 未做 Developer ID 签名或公证，macOS 可能阻止安装。请确认来源，不要关闭系统安全保护。安装器只放置命令行程序，不运行安装脚本，不配置登录项，不修改已有用户服务。后续命令使用已登录桌面的普通用户执行。
 3. 在自己的工作目录中创建 config.local.json。将示例域名和证书目录替换为自己的值。Codex 需要可用的本地共享实例，AGY 需要受支持的桌面版本。
 
@@ -24,7 +24,7 @@
 ~/.local/bin/tapmyagent pair --read-only
 ```
 
-4. 在 Android 端添加网关，填写自己的 WSS 根地址，例如 `wss://gateway.example.org:8393`，输入 Mac 刚生成的配对码。先验证只读列表。需要操作权限时，由 Mac 持有人生成操作配对码。配对码只使用一次，过期后重新生成。
+4. 在 Android 端添加网关，填写自己的 WSS 根地址，例如 `wss://gateway.example.org:8393`，输入 Mac 刚生成的配对码。若弹出证书确认窗口，请在 Mac 终端逐组核对 SHA-256 指纹，全部一致才继续。旧网关可运行 `openssl x509 -in "$HOME/Library/Application Support/TapMyAgent/server/mac-public.pem" -noout -fingerprint -sha256` 查看。首次配对成功后按网关保存指纹，重连时拒绝变更。证书更新后请先确认变更来源，保留草稿并撤销旧授权，再删除本机记录并重新配对。先验证只读列表。需要操作权限时，由 Mac 持有人生成操作配对码。配对码只使用一次，过期后重新生成。
 5. 需要登录自启时执行 `~/.local/bin/tapmyagent install`。用 `devices` 列出设备，用 `revoke ID` 撤销指定设备。仅暂停使用请执行 `stop`。执行 `uninstall` 会撤销设备配对，请先确认。
 
 已有用户不要再次执行 setup。PKG 更新的是系统工具副本，个人服务仍使用原程序。确认安装目录中的 config.local.json 显式设置了 host，且证书仍匹配，再从仓库执行 `bash scripts/upgrade-local.sh /usr/local/libexec/tapmyagent/tapmyagent`。详见[升级和回滚](server-guide.md)。首次安装固定本机证书，后续证书更新需同步维护安装目录中的 mac-public.pem。切换前备份旧证书及匹配的密钥，在维护窗口内停止服务、完成替换、再运行 doctor 和 start。不要运行中单独替换其中一个文件。
