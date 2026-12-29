@@ -14,6 +14,10 @@ import javax.net.ssl.X509TrustManager
 internal fun X509Certificate.fingerprint(): String =
     MessageDigest.getInstance("SHA-256").digest(encoded).joinToString(":") { "%02X".format(it) }
 
+// Android network XML cannot express a per-gateway, runtime-confirmed identity.
+// The discovery manager always throws. The other accepts only the exact valid
+// self-signed server leaf. gatewayTls checks the hostname before returning a socket.
+@android.annotation.SuppressLint("CustomX509TrustManager")
 internal class GatewayTrust(private val pin: String?) : X509TrustManager {
     var observed: String? = null
         private set
@@ -28,6 +32,10 @@ internal class GatewayTrust(private val pin: String?) : X509TrustManager {
         if (pin != null && pin != actual) throw CertificateException("服务器证书已更换，已拒绝连接，请在 Mac 上核实")
         leaf.checkValidity()
         if (leaf.issuerX500Principal != leaf.subjectX500Principal) throw CertificateException("请检查服务器证书链")
+        val usages = leaf.extendedKeyUsage
+        if (usages != null && "1.3.6.1.5.5.7.3.1" !in usages && "2.5.29.37.0" !in usages) {
+            throw CertificateException("证书未授权用于 TLS 服务")
+        }
         leaf.verify(leaf.publicKey)
         if (pin == null) {
             observed = actual
