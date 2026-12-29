@@ -1,6 +1,6 @@
 # TapMyAgent 服务端命令与配置手册
 
-适用版本为 Android `0.1.6-test.16` 与支持 [gateway-v1 和 activity/list](engine-protocol.md) 的 macOS 网关。**从 test.9 升级需同步更新网关并重新配对，旧版入口和草稿不迁移。** 请用已登录 Mac 桌面的同一普通用户打开终端或 SSH，所有命令都在 Mac 上执行，无需 `sudo`。
+当前默认使用 Rust 网关，沿用 gateway-v1 和 agent-v1。使用已登录桌面的 Mac 普通用户执行命令，无需 sudo。已有 TapMyAgent 安装请看[迁移和回退](../server-rs/INSTALL.md)。
 
 [手机配对](#用现有网关配对) · [常用命令](#命令速查) · [配置](#配置文件和参数) · [首次安装](#首次安装新版网关) · [切换与回退](#切换与回退) · [回执](#核对续聊回执) · [排障](#常见问题)
 
@@ -115,8 +115,8 @@ export PATH="$HOME/.local/bin:$PATH"
 | --- | --- | --- |
 | `host` | `10.130.0.141` | Mac 可绑定、手机可达的地址。填 IPv4 或主机名，不带协议或端口。 |
 | `port` | `8393` | 监听端口，JSON 整数，范围 1–65535。 |
-| `bun` | `~/.bun/bin/bun` | 运行网关和桌面扩展的 Bun 可执行文件。 |
-| `node` | `~/.volta/bin/node` | 连接 Codex 共享实例的 Node 可执行文件。 |
+| `bun` | `~/.bun/bin/bun` | 仅旧版对照及迁移识别使用。 |
+| `node` | `~/.volta/bin/node` | 仅旧版对照及迁移识别使用。 |
 | `shared` | `~/Library/CodexSharePilot` | 现有 Codex 共享目录，提供 `server.sock`、`tls.pem` 和 `tls.key`。 |
 | `engines` | 自动检测 | 可选的引擎 ID 白名单，例如 `["codex"]`、`["agy"]` 或 `["codex","agy"]`。显式配置后暂时不可用的引擎保留为离线。空数组关闭所有引擎。 |
 | `tlsDirectory` | 与 `shared` 相同 | 独立指定网关证书和密钥目录，文件名为 `tls.pem`、`tls.key`。 |
@@ -136,44 +136,21 @@ nano "$HOME/Library/Application Support/TapMyAgent/server/config.local.json"
 
 - **修改地址或端口后**，重启网关并按新地址配对。Android 接受有效的 WSS 端口，端口变化无需重新构建。预览版使用私有证书时，主机变更仍需同步信任规则。变更 engines 后重启网关，已配对设备自动更新目录。
 - **更换证书时**，确认证书覆盖实际主机名或 IP。共享目录的 `tls.pem`、新版安装目录的 `mac-public.pem` 和 Android 的 `android/app/src/preview/res/raw/codex_share.pem` 应一致。同步公开证书后重启网关并重建 APK。私钥 `tls.key` 只保留在 Mac 共享目录。
-- **修改运行时路径时**，Bun、Node 路径会写入登录项，扩展也记录 Bun 路径。若出现「已有其他登录项」或「已有其他同名扩展」，先核实原安装与配置，避免直接覆盖。
-
-## 从 test.10 至 test.13 更新
-
-先运行 `tapmyagent agy-pending` 核对未完成的回执。备份安装目录，更新其中的 `server/src/` 和 `server/tapmyagent`，保留安装时写入的 Python 解释器首行、执行权限、网关配置、证书和设备数据库。管理脚本已修正重启时对刚关闭连接的端口检查。依赖没有变化。
-
-重启网关后运行 `tapmyagent status` 和 `tapmyagent engines`，确认可用引擎都有 `activity.groups`、`activity.snapshots` 和 `activity.search`。手机覆盖安装 test.16 后可在侧边栏切换「聊天记录」和「按项目」，无需重新配对。回退时需要将客户端和网关同时还原到匹配的版本。
-
-## 从 test.9 更新
-
-先在旧客户端核对所有待处理回执并保存需要的草稿。停止旧网关后备份安装目录。test.10 依赖未变化，可以将同版源码中的 `server/src/` 和 `server/tapmyagent` 更新到已安装的 server 目录，保留安装脚本写入的 Python 解释器首行、执行权限、本机配置、证书和设备数据库。安装脚本用于首次部署，不覆盖已安装的网关。
-
-重启后先执行 `tapmyagent engines`，再安装新版 APK 并配对。确认新设备可用后，按设备编号撤销不再使用的旧授权。仅重启旧网关不会加载工作区中的新代码。
 
 ## 首次安装新版网关
 
 ### 准备环境和安装文件
 
-准备 macOS 桌面用户、Python 3.13 或更高版本、Bun 和网关 TLS 文件。使用 Codex 时还需要 Node 和现有共享实例的套接字。安装脚本不会创建 Codex 共享实例或签发证书。
-
-根据上一节配置地址并核对 Android 预览版公开证书。进入本机仓库根目录，运行安装脚本和诊断。若使用更高版本的 Python，替换解释器名称。
+从源码安装需要 Rust 工具链和 macOS 命令行工具，运行时无需安装 Bun、Node 或 Python。准备好上述 TLS 文件和本机配置后，在仓库根目录执行以下命令。
 
 ```sh
-cd ~/wwwroot/tapmyagent
-python3.13 -I scripts/setup-server.py
+./scripts/setup-server.sh
 ~/.local/bin/tapmyagent doctor
-```
-
-脚本安装程序、锁定依赖和管理命令，遇到已有安装会停止，不会自动启动服务、启用自启或注册扩展。此时显示「网关已停止」属于正常情况。
-
-### 启动并检查服务
-
-确认同地址、同端口上的旧网关已经停止。需要保留旧安装时，先看[切换与回退](#切换与回退)。启动后按[手机配对](#用现有网关配对)选择权限。
-
-```sh
 ~/.local/bin/tapmyagent start
 ~/.local/bin/tapmyagent status
 ```
+
+已有安装请勿重复 setup。详见[安装、迁移和升级](../server-rs/INSTALL.md)。
 
 ### 重新构建预览版
 
@@ -184,6 +161,10 @@ python3.13 -I scripts/setup-server.py
 ```
 
 ## 切换与回退
+
+TapMyAgent 原 Python 入口迁移到 Rust 时，使用 [migrate 和 rust-backout](../server-rs/INSTALL.md#从原-python-管理工具切换到-rust)，保留原授权和回执。
+
+### 更早的 MacAIServer 安装
 
 两套网关默认使用端口 `8393`，同一地址上只能启动一套。它们在 `~/Library/Application Support/` 下的 `MacAIServer/` 和 `TapMyAgent/` 目录分别保存 `devices.sqlite` 和 `gateway.log`。设备授权与待核对回执不会自动迁移。
 
@@ -217,4 +198,4 @@ test.22 会自动查询原回执。旧版手机如显示「核对」，先在原
 | AGY 只读或项目不可见 | 依次确认设备角色、桌面登录状态、适配版本、扩展连接和会话是否空闲。桌面版本不兼容会暂停读取。 |
 | 已安装但启动失败 | 用对应网关的 `doctor`、`status` 和 `logs` 排查。若提示文件权限异常，核对属主、访问权限和符号链接。 |
 
-实现参考：[管理命令](../server/tapmyagent) · [安装脚本](../scripts/setup-server.py) · [网关配置](../server/src/config.ts) · [AGY 续聊协议](continuation.md) · [服务端验证](../server/README.md#验证)
+实现参考见 [Rust CLI](../server-rs/src/cli.rs)、[安装入口](../scripts/setup-server.sh)、[原生服务端](../server-rs/README.md)和 [AGY 续聊协议](continuation.md)。

@@ -1,3 +1,5 @@
+> **旧版对照实现**　默认网关已迁移至 [Rust](../server-rs/README.md)。新装、原地迁移和回退请看[原生安装说明](../server-rs/INSTALL.md)。下文保留旧版部署及协议资料。
+
 # TapMyAgent · Mac 网关
 
 [服务端命令与配置手册](../docs/server-guide.md) · [引擎接入协议](../docs/engine-protocol.md) · [架构方案与验收清单](../docs/architecture.md) · [飞书评审稿](https://paoyoudocs.feishu.cn/docx/SqO0dCHbFoG61hxhXxecnx90nYf)
@@ -15,7 +17,7 @@ test.27 的网关通过官方 [`agy usage --json`](https://antigravity.google/do
 准备 Python 3.13 和 Bun。启用 Codex 时还需要 Node 和已有的共享实例。网关默认复用共享目录的 TLS 文件，也可以用 `tlsDirectory` 单独指定。用运行桌面应用的普通用户在项目根目录执行。安装程序会校对 Android 预览版公钥证书与共享服务的 `tls.pem`，安装锁定的依赖并创建管理命令。私钥仍留在共享服务目录。安装过程不会启动服务、注册扩展或覆盖已有安装。
 
 ```sh
-python3.13 -I scripts/setup-server.py
+python3.13 -I scripts/setup-reference-server.py
 ~/.local/bin/tapmyagent doctor
 ```
 
@@ -82,9 +84,9 @@ AGY 的同步、索引查询和续聊回执在独立 Worker 中处理。单条�
 以下命令从项目根目录运行。联调驱动位于 [tests/integration](../tests/integration/)，使用当前项目的安卓类路径。模拟续聊只写临时数据，桌面回读需要现有 Codex 和 AGY 隔离样本。两项均不向真实会话发送消息。
 
 ```sh
-./scripts/test.sh server
-./scripts/test.sh integration
-./scripts/test.sh desktop
+TAPMYAGENT_TEST_BACKEND=reference ./scripts/test.sh server
+TAPMYAGENT_TEST_BACKEND=reference ./scripts/test.sh integration
+TAPMYAGENT_TEST_BACKEND=reference ./scripts/test.sh desktop
 ```
 
 [P0 普通项目续聊记录](../docs/p0-continuation.md)包含两条原会话的实测结果与限制。验证工具不包含在后台服务中。离线测试使用合成数据，不接触真实会话。
@@ -97,7 +99,7 @@ python3.13 -B -m unittest discover -s server/tests -v
 
 ```sh
 python3.13 -I -B server/tools/verify-desktop.py "$ID_A" "$ID_B" --read-back
-P0_THREAD_IDS="$ID_A,$ID_B" ./scripts/test.sh desktop
+TAPMYAGENT_TEST_BACKEND=reference P0_THREAD_IDS="$ID_A,$ID_B" ./scripts/test.sh desktop
 ```
 
 省略验证工具的模式参数可预检两条新样本。只有在单独授权的桌面 Sidecar 中显式传入 `--send-once` 才会实际发送，按顺序每条最多一轮。会产生用量，且历史前五个字符会出现在回复中，需提前确认内容适合测试。执行标记用于阻止重发。结果不明时仅只读核对，不删除标记重试。

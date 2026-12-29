@@ -302,14 +302,69 @@ fun main(args: Array<String>)=runBlocking {
     try {
         codex.connect()
         codex.verifyEngine(catalog.single { it.id=="codex" })
-        val sample = checkViews(codex,"Codex").first()
-        val features = StableFeatureApi(AppServerApi(codex))
-        for (thread in listOf(null, sample.id)) {
-            val mentions = features.inputResources('@', sample.cwd, thread, catalog.single { it.id == "codex" }.capabilities)
+        val threads = checkViews(codex,"Codex")
+        val api = AppServerApi(codex)
+        val features = StableFeatureApi(api)
+        // app/installed resolves IDs in the live runtime, not the entire history index.
+        // This read-only test must not resume a cold conversation behind the user's back.
+        val loaded = mutableSetOf<String>()
+        val cursors = mutableSetOf<String>()
+        var cursor: String? = null
+        do {
+            val page = api.loadedThreads(cursor)
+            page.requiredArray("data").forEach { loaded.add(it.jsonPrimitive.content) }
+            cursor = page.optionalString("nextCursor")
+            check(cursor == null || cursors.add(cursor))
+        } while (cursor != null)
+        println("Codex loaded threads=" + loaded.size)
+        val sample = threads.firstOrNull { it.id in loaded }
+        threads.firstOrNull { it.id !in loaded }?.let { cold ->
+            val rejected = runCatching { features.installedApps(cold.id) }.exceptionOrNull()
+            check(rejected is RpcException && rejected.code == -32600 && rejected.message.contains("not found", true)) {
+                "Unexpected response for an unloaded conversation"
+            }
+            println("Codex unloaded app/installed rejected as expected")
+        }
+        suspend fun verifyMentions(cwd: String, thread: String?) {
+            val mentions = features.inputResources('@', cwd, thread, catalog.single { it.id == "codex" }.capabilities)
+            // The UI aggregates source failures. Probe only the failed read, without
+            // printing the conversation ID, RPC payload, credentials or error text.
+            if (FeatureArea.APPS in mentions.failed) {
+                val started = System.nanoTime()
+                val failure = runCatching { features.installedApps(thread) }.exceptionOrNull()
+                val outcome = when (failure) {
+                    null -> "retry succeeded"
+                    is RpcException -> {
+                        val categories = listOf("not loaded", "not found", "not initialized", "not subscribed",
+                            "unsupported", "invalid", "not active", "not running", "resume", "unknown thread")
+                        val category = categories.firstOrNull { failure.message.contains(it, ignoreCase = true) }
+                        "RPC code=" + failure.code + " category=" + (category ?: "other")
+                    }
+                    else -> failure.javaClass.simpleName
+                }
+                println("installedApps scoped=" + (thread != null) + " retry=" + outcome +
+                    " elapsedMs=" + (System.nanoTime() - started) / 1_000_000)
+            }
             check(mentions.failed.isEmpty()) { "Mention sources failed: " + mentions.failed }
             check(mentions.entries.all { it.kind == FeatureKind.APP || it.kind == FeatureKind.PLUGIN })
             check(codex.status.value is ConnectionStatus.Connected)
             println("Codex installed mentions OK, count=" + mentions.entries.size)
+        }
+        verifyMentions(threads.first().cwd, null)
+        if (sample != null) {
+            verifyMentions(sample.cwd, sample.id)
+        } else {
+            val cwd = java.nio.file.Files.createTempDirectory("tapmyagent-scope-")
+            try {
+                val ephemeral = api.startThread(cwd.toString(), ThreadOptions(
+                    ephemeral = true, sandboxMode = SandboxMode.READ_ONLY, approvalPolicy = ApprovalPolicy.NEVER
+                )).getValue("thread").jsonObject.requiredString("id")
+                try {
+                    verifyMentions(cwd.toString(), ephemeral)
+                } finally {
+                    codex.request("thread/unsubscribe",buildJsonObject { put("threadId",ephemeral) })
+                }
+            } finally { java.nio.file.Files.deleteIfExists(cwd) }
         }
         val data=AppServerApi(codex).listThreads(limit=2).requiredArray("data")
         data.forEach {ProtocolMapper.threadSummary(it.jsonObject)}

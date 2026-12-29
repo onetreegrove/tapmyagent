@@ -17,9 +17,10 @@ import { once } from "node:events";
 
 process.umask(0o077);
 const f=fixture();
-const reg=new Registry(":memory:");
+const rust=process.env.TAPMYAGENT_TEST_BACKEND==="rust" ? await import("../../server-rs/harness") : undefined;
+const reg=new Registry(rust?join(f.dir,"devices.sqlite"):":memory:");
 writeFileSync(join(f.dir,"agy-enabled"),"");
-const bridge=new SidecarBridge(f.dir);
+const bridge=rust?undefined:new SidecarBridge(f.dir);
 let stage=0;
 const replies:object[]=[];
 const live=new DesktopLive(id=>f.desktop.activeTurn(id),()=>queueMicrotask(()=>{
@@ -28,9 +29,17 @@ const live=new DesktopLive(id=>f.desktop.activeTurn(id),()=>queueMicrotask(()=>{
         void exchange({id:"one",root:"one",event,num:1},f.dir).then(reply=>replies.push(reply));
     }
 }));
-const hooks=serveHooks(live,()=>bridge.online(),f.dir);
+const hooks=bridge?serveHooks(live,()=>bridge.online(),f.dir):undefined;
+let service:{port:number,stop:()=>Promise<void>}|undefined;
 const adapter=new DesktopAdapter(f.desktop,()=>true,live);
 try{
+    if(rust){
+        writeFileSync(join(f.dir,"agy-hooks-enabled"),"");
+        service=await rust.rustGateway(f.dir,async()=>{
+            const event=stage++===0?"PreInvocation":"PostInvocation";
+            replies.push(await exchange({id:"one",root:"one",event,num:1},f.dir));
+        });
+    }
     await Bun.sleep(100);
     const peer=connectDesktop(f.dir,f.desktop,async request=>{
         const result=await f.append(request);
@@ -43,24 +52,28 @@ try{
     });
     await once(peer,"connect");
     await Bun.sleep(100);
-    assert(bridge.online());
-    const writer=new Continuation(reg.db,f.desktop,bridge);
-    // A third engine, with no project browser and no runtime extension.
-    let online=true;
-    const sample=new DesktopAdapter(f.desktop,()=>true);
-    const extra:EngineAdapter={
-        id:"another-agent",name:"Another Agent",allowed:device=>device.role==="operator",
-        describe:()=>online ? {status:"online",capabilities:["thread.list"]} : {status:"offline",capabilities:[]},
-        rpc:q=>{
-            if(q.method==="thread/resume")online=false;
-            return sample.rpc(new Map(),q.method,q.params);
-        }
-    };
-    const service=serve(reg,new Engines([
-        desktopEngine(new DesktopService(reg,adapter,writer)),extra
-    ]),{
-        host:"127.0.0.1",port:0,cert:secret(join(tlsDirectory,"tls.pem")),key:secret(join(tlsDirectory,"tls.key"))
-    });
+    if(bridge){
+        assert(bridge.online());
+        const writer=new Continuation(reg.db,f.desktop,bridge);
+        // A third engine, with no project browser and no runtime extension.
+        let online=true;
+        const sample=new DesktopAdapter(f.desktop,()=>true);
+        const extra:EngineAdapter={
+            id:"another-agent",name:"Another Agent",allowed:device=>device.role==="operator",
+            describe:()=>online ? {status:"online",capabilities:["thread.list"]} : {status:"offline",capabilities:[]},
+            rpc:q=>{
+                if(q.method==="thread/resume")online=false;
+                return sample.rpc(new Map(),q.method,q.params);
+            }
+        };
+        const engines=new Engines([
+            desktopEngine(new DesktopService(reg,adapter,writer)),extra
+        ]);
+        service=serve(reg,engines,{
+            host:"127.0.0.1",port:0,cert:secret(join(tlsDirectory,"tls.pem")),key:secret(join(tlsDirectory,"tls.key"))
+        });
+    }
+    assert(service);
     try{
         const proc=Bun.spawn(["bash",join(import.meta.dir,"run-android.sh"),String(service.port),"synthetic"],
             {stdin:"pipe",stdout:"inherit",stderr:"inherit"});
@@ -72,5 +85,5 @@ try{
         assert.equal(f.calls[1].text,"同名项目");
         assert.equal(f.calls[1].model,"pro");
         assert.deepEqual(replies,[{injectSteps:[{userMessage:"本轮补充"}]},{terminationBehavior:"terminate"}]);
-    }finally{await service.stop();peer.destroy()}
-}finally{hooks.close();live.close();bridge.close();reg.db.close();f.close()}
+    }finally{peer.destroy()}
+}finally{try{await service?.stop()}finally{hooks?.close();live.close();bridge?.close();reg.db.close();f.close()}}

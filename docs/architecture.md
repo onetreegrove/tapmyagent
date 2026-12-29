@@ -26,10 +26,10 @@ Codex 沿用现有 app-server。AGY 的 [ACP 接口](https://antigravity.google/
 
 ```mermaid
 flowchart TD
-    A["Android 客户端"] -->|"VPN · WSS 8393"| G["Mac 网关 · Bun"]
+    A["Android 客户端"] -->|"VPN · WSS 8393"| G["Mac 网关 · Rust"]
     G -->|"/pair"| R["设备注册表 · SQLite"]
     G -->|"/gateway"| E["按设备授权过滤的目录"]
-    G -->|"/engines/codex"| C["Node 适配进程"]
+    G -->|"/engines/codex"| C["Rust Codex 适配器"]
     C -->|"本机私有 Unix 套接字"| S["现有 Codex 共享实例"]
     L["旧入口 8391"] --> S
     G -->|"/engines/agy"| D["AGY 桌面适配器"]
@@ -39,15 +39,15 @@ flowchart TD
     X --> T
 ```
 
-图中展示目前已实现的两个适配器。网关和 AGY 读取逻辑在同一个 Bun 进程内，每条 Codex 连接单独启动 Node 适配进程。切换引擎不会新建桌面实例。网关进程故障仍会影响两条手机连接。
+图中展示目前已实现的两个适配器。网关和 AGY 读取逻辑在同一个 Bun 进程内，每条 Codex 连接单独启动 Rust Codex 适配器。切换引擎不会新建桌面实例。网关进程故障仍会影响两条手机连接。
 
 | 组件 | 当前职责 | 源码 |
 | --- | --- | --- |
 | Android | 配对、切换入口、按时间或项目浏览、搜索与打开原会话 | [配对与事件处理](../android/app/src/main/java/com/tapmyagent/android/domain/AgentRepository.kt)、[项目界面](../android/app/src/main/java/com/tapmyagent/android/ui/components/ActivityBrowser.kt) |
-| 网关 | TLS、设备认证、路径路由、连接回收、变更通知 | [gateway.ts](../server/src/gateway.ts)、[registry.ts](../server/src/registry.ts) |
-| Codex | 校验套接字所有者和权限，转发原协议，复用已有进程 | [codex.mjs](../server/src/codex.mjs) |
-| AGY | 版本检查、项目归属、只读提取、分页、会话订阅 | [desktop.ts](../server/src/desktop.ts)、[adapter.ts](../server/src/adapter.ts) |
-| Mac 运维 | launchd 启停、登录自启、配对、撤销、健康检查 | [tapmyagent](../server/tapmyagent)、[doctor.ts](../server/src/doctor.ts) |
+| 网关 | TLS、设备认证、路径路由、连接回收、变更通知 | [gateway.rs](../server-rs/src/gateway.rs)、[registry.rs](../server-rs/src/registry.rs) |
+| Codex | 校验套接字所有者和权限，转发原协议，复用已有进程 | [codex.rs](../server-rs/src/codex.rs) |
+| AGY | 版本检查、项目归属、只读提取、分页、会话订阅 | [desktop.rs](../server-rs/src/desktop.rs)、[agy.rs](../server-rs/src/agy.rs) |
+| Mac 运维 | launchd 启停、登录自启、配对、撤销、健康检查 | [cli.rs](../server-rs/src/cli.rs)、[cli/launch.rs](../server-rs/src/cli/launch.rs) |
 
 Android 与 Mac 服务端共用一个项目根目录。跨端验证使用 [联调驱动](../tests/integration/)，归档实现不参与构建。
 

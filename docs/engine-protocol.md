@@ -85,8 +85,8 @@ test.16 的 [网关索引](../server/src/activity.ts) 按引擎连接分别缓�
 
 ## 增加一个引擎
 
-1. 在 server/src 下实现 [EngineAdapter](../server/src/engines.ts)，提供 id、name、allowed 和 describe。使用 rpc 适配普通请求，或使用 open 对接双向运行时。描述方法只探测状态，不能创建会话或发送消息。
-2. 在 [builtins.ts](../server/src/builtins.ts) 的 registrations 中注册工厂和本机探测条件。配置了 engines 白名单的部署还需加入对应 ID。重启网关后已配对的客户端会重新发现目录。
+1. 在 [engines.rs](../server-rs/src/engines.rs) 中实现本机探测、设备授权和目录描述，确保运行时与 CLI 的目录一致。描述方法只探测状态，不能创建会话或发送消息。
+2. 在 [gateway.rs](../server-rs/src/gateway.rs) 接入普通 RPC 或双向运行时，注册断连清理与订阅处理。配置了 engines 白名单的部署还需加入对应 ID。重启网关后已配对的客户端会重新发现目录。
 3. 使用 `tapmyagent engines` 检查两种角色的目录。在 [隔离联调](../tests/integration/write-integration.ts) 中验证列表、恢复、权限和状态变化。示例中的第三引擎没有 Android 枚举或专属界面。
 4. 若增加新的交互类型，需扩展客户端支持的能力。不要把未实现的功能声明为可用，也不要把上游任意地址交给 Android 携带设备 token 访问。
 

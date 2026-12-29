@@ -7,11 +7,16 @@ import {DesktopAdapter} from "../../server/src/adapter";
 import {Desktop} from "../../server/src/desktop";
 import {join} from "node:path";
 import {strict as assert} from "node:assert";
-const reg=new Registry(":memory:");
-const service=serve(reg,new Engines([codexEngine(),desktopEngine(new DesktopService(reg,new DesktopAdapter(new Desktop())))]),{
- host:"127.0.0.1",port:0,cert:secret(join(tlsDirectory,"tls.pem")),key:secret(join(tlsDirectory,"tls.key")),
-});
+const rust=process.env.TAPMYAGENT_TEST_BACKEND==="rust" ? await import("../../server-rs/harness") : undefined;
+const isolated=rust?.isolatedRegistry();
+const reg=isolated?.reg ?? new Registry(":memory:");
+let service: {port:number,stop:()=>Promise<void>} | undefined;
 try {
+ service=rust ? await rust.rustGateway(isolated!.dir) : serve(reg,new Engines([
+    codexEngine(),desktopEngine(new DesktopService(reg,new DesktopAdapter(new Desktop())))
+ ]),{
+ host:"127.0.0.1",port:0,cert:secret(join(tlsDirectory,"tls.pem")),key:secret(join(tlsDirectory,"tls.key")),
+ });
  const grant=reg.issue("viewer");
  const viewer=reg.claim(grant);
  const proc=Bun.spawn(["bash",import.meta.dir+"/run-android.sh",String(service.port)],{stdin:"pipe",stdout:"pipe",stderr:"inherit"});
@@ -30,4 +35,4 @@ try {
  }
  const rc=await proc.exited;
  assert.equal(rc,0);
-} finally {await service.stop();reg.db.close()}
+} finally {await service?.stop();isolated ? isolated.dispose() : reg.db.close()}
