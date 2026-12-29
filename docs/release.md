@@ -31,12 +31,18 @@
 
 ## 维护者构建
 
+本轮版本见 [RC 1](rc-1.md)。请在 Bash 执行下列命令，归档对应的[第三方许可清单](third-party.md)。单元测试失败或跳过、Lint 错误及非版本类警告会阻止 Android 验收。
+
 从干净工作区根目录执行。Mac 需要 Xcode 命令行工具及 Rust。Android 使用 JDK 21、SDK 37 和 Build Tools 36.0.0。内部制品位于 artifacts/distribution/internal，不能直接公开分发。
 
 ```sh
 bash scripts/build-mac-release.sh
+python3 scripts/release-notices.py Mac
 bash scripts/package-mac.sh internal
-bash scripts/android.sh :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
+source scripts/environment.sh
+bash scripts/android.sh -I "$PWD/scripts/release-dependencies.gradle" :app:exportReleaseDependencies :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
+python3 scripts/check-android-rc.py
+python3 scripts/release-notices.py Android
 bash scripts/package-android.sh internal
 bash scripts/package-android.sh rehearsal
 ```

@@ -13,6 +13,8 @@ internal class MessageReceipts(context: Context) : ReceiptStore {
         return PendingDelivery(id.removePrefix("!"), value.substringAfter('|').ifEmpty { null }, id.startsWith("!"))
     }
 
+    // The KTX helper discards the commit result. Never send after a failed receipt write.
+    @android.annotation.SuppressLint("UseKtx")
     override fun write(key: String, value: PendingDelivery?) {
         val editor = store.edit()
         if (value == null) editor.remove(key)

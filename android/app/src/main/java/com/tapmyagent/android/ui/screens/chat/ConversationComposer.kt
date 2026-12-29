@@ -58,6 +58,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -184,7 +185,7 @@ internal fun ConversationComposer(
     val trigger = activeToken?.trigger?.takeIf { !isSending && (it == '@' || it == '$') }
     // Changing the query filters locally. Switching tokens or projects discards
     // the previous request and prevents a late result from replacing the new list.
-    var attempt by remember(draftKey, trigger) { mutableStateOf(0) }
+    var attempt by remember(draftKey, trigger) { mutableIntStateOf(0) }
     var result by remember(draftKey, project, capabilities, trigger, attempt) { mutableStateOf<InputResourceLoadResult?>(null) }
     var failed by remember(draftKey, project, capabilities, trigger, attempt) { mutableStateOf(false) }
     LaunchedEffect(draftKey, project, capabilities, trigger, attempt) {

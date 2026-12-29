@@ -395,7 +395,7 @@ private fun NewTaskContent(
     onSendQuickPhrase: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var composerHeightPx by remember { mutableStateOf(0) }
+    var composerHeightPx by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
     val contentBottomPadding = with(density) { composerHeightPx.toDp() } + 16.dp
     Box(modifier) {

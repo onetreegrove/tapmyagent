@@ -92,7 +92,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -357,8 +358,8 @@ internal fun ActivityDetailsSheet(
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
     )
     var expandedItemKeys by rememberSaveable(turnId) {
-        mutableStateOf(
-            arrayListOf<String>().apply {
+        mutableStateOf<List<String>>(
+            buildList {
                 items.singleOrNull()
                     ?.takeIf(::activityItemHasDetails)
                     ?.let { add("${it.turnId}:${it.id}") }
@@ -392,7 +393,7 @@ internal fun ActivityDetailsSheet(
         if (autoFollow) listState.scrollToItem(targetIndex)
     }
 
-    val maxSheetHeight = LocalConfiguration.current.screenHeightDp.dp * 0.88f
+    val maxSheetHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() } * 0.88f
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -471,8 +472,10 @@ internal fun ActivityDetailsSheet(
                                         activeItemKeys = activeItemKeys,
                                         expanded = expanded,
                                         onToggle = {
-                                            expandedItemKeys = ArrayList(expandedItemKeys).apply {
-                                                if (!remove(itemKey)) add(itemKey)
+                                            expandedItemKeys = if (itemKey in expandedItemKeys) {
+                                                expandedItemKeys - itemKey
+                                            } else {
+                                                expandedItemKeys + itemKey
                                             }
                                         },
                                     )

@@ -2,6 +2,8 @@
 
 TapMyAgent 让你从 Android 手机上查看和操作 Mac 上的 AI 编程助手。Codex 复用共享实例，Antigravity（AGY）支持读取桌面项目、查看历史，并在启用桌面扩展后继续空闲的普通项目会话。
 
+**RC 1 内部验收中** · [版本说明](docs/rc-1.md) · [隐私说明](docs/privacy.md) · [第三方许可](docs/third-party.md)
+
 **0.1.6-test.27 支持 AGY 额度。** 在 Android 右上角点圆环可切换模型组、查看周额度、5 小时额度、重置时间和本机 Token 历史估算。额度来自 Mac 上的 [AGY CLI](https://antigravity.google/docs/cli/commands/usage/) 登录账号。需更新网关与 Android，使用操作设备。详见[部署和账号说明](server/README.md#agy-额度)。
 
 **0.1.6-test.23 加入 AGY 原生 Hook、自动化会话浏览和官方远控入口。** 先更新网关与 Android，再在 Mac 上执行 `tapmyagent agy-hooks-enable` 并重新加载 AGY。需先开启桌面续聊。升级时保留设备数据库和证书，手机可沿用原配对。[功能与验收](docs/continuation.md)

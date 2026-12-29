@@ -1,6 +1,7 @@
 package com.tapmyagent.android.data.local
 
 import android.content.Context
+import androidx.core.content.edit
 import com.tapmyagent.android.domain.ThreadAttention
 
 // Only identifiers, flags and decision labels are stored, never prompts, command text or credentials.
@@ -14,26 +15,26 @@ internal class TaskPreferences(context: Context) {
 
     fun saveListPosition(server: String, projects: Boolean, index: Int, offset: Int) {
         val key = "$server:list:$projects"
-        data.edit().putInt(key, index).putInt("$key:offset", offset).apply()
+        data.edit { putInt(key, index).putInt("$key:offset", offset) }
     }
 
     fun lastThread(server: String) = data.getString("$server:last", null)
-    fun rememberThread(server: String, id: String?) = data.edit().putString("$server:last", id).apply()
+    fun rememberThread(server: String, id: String?) = data.edit { putString("$server:last", id) }
     fun lastProject(server: String) = data.getString("$server:project", null)
-    fun rememberProject(server: String, id: String) = data.edit().putString("$server:project", id).apply()
+    fun rememberProject(server: String, id: String) = data.edit { putString("$server:project", id) }
     fun favorites(server: String) = data.getStringSet("$server:favorites", null).orEmpty().toSet()
-    fun favorites(server: String, ids: Set<String>) = data.edit().putStringSet("$server:favorites", ids).apply()
+    fun favorites(server: String, ids: Set<String>) = data.edit { putStringSet("$server:favorites", ids) }
     fun cursor(server: String, key: String, fallback: Int) = data.getInt("$server:cursor:" + opaque(key), fallback)
-    fun saveCursor(server: String, key: String, pos: Int) = data.edit().putInt("$server:cursor:" + opaque(key), pos).apply()
+    fun saveCursor(server: String, key: String, pos: Int) = data.edit { putInt("$server:cursor:" + opaque(key), pos) }
     fun anchor(server: String, thread: String) = data.getString("$server:anchor:$thread", null)
-    fun anchor(server: String, thread: String, key: String?) = data.edit().putString("$server:anchor:$thread", key).apply()
+    fun anchor(server: String, thread: String, key: String?) = data.edit { putString("$server:anchor:$thread", key) }
     fun lastRead(server: String, thread: String) = data.getString("$server:read:$thread", null)
-    fun lastRead(server: String, thread: String, turn: String) = data.edit().putString("$server:read:$thread", turn).apply()
+    fun lastRead(server: String, thread: String, turn: String) = data.edit { putString("$server:read:$thread", turn) }
 
     fun activityByProject(server: String) = data.getBoolean("$server:activity-projects", false)
 
     fun setActivityByProject(server: String, enabled: Boolean) {
-        data.edit().putBoolean("$server:activity-projects", enabled).apply()
+        data.edit { putBoolean("$server:activity-projects", enabled) }
     }
 
     private fun activityKey(server: String, byProject: Boolean) =
@@ -45,7 +46,7 @@ internal class TaskPreferences(context: Context) {
 
     fun setActivityOverrides(server: String, byProject: Boolean, overrides: Map<String, Boolean>) {
         val entries = overrides.mapTo(mutableSetOf()) { (id, open) -> (if (open) "+" else "-") + id }
-        data.edit().putStringSet(activityKey(server, byProject), entries).apply()
+        data.edit { putStringSet(activityKey(server, byProject), entries) }
     }
 
     fun unread(server: String): Map<String, ThreadAttention> {
@@ -64,12 +65,12 @@ internal class TaskPreferences(context: Context) {
     fun record(server: String, thread: String, status: ThreadAttention?) {
         val key = "$server:result:$thread"
         val value = status?.takeIf { it == ThreadAttention.READY || it == ThreadAttention.FAILED }?.name
-        if (data.getString(key, null) != value) data.edit().putString(key, value).apply()
+        if (data.getString(key, null) != value) data.edit { putString(key, value) }
     }
 
     fun watch(server: String, thread: String, turn: String?) {
         val key = "$server:watch:$thread"
-        if (data.getString(key, null) != turn) data.edit().putString(key, turn).apply()
+        if (data.getString(key, null) != turn) data.edit { putString(key, turn) }
     }
 
     fun watching(server: String): Map<String, String> {
@@ -82,7 +83,7 @@ internal class TaskPreferences(context: Context) {
     fun currentTurn(server: String, thread: String) = data.getString("$server:watch:$thread", null)
 
     fun pinned(server: String) = data.getStringSet("$server:pins", null).orEmpty().toSet()
-    fun pin(server: String, ids: Set<String>) = data.edit().putStringSet("$server:pins", ids).apply()
+    fun pin(server: String, ids: Set<String>) = data.edit { putStringSet("$server:pins", ids) }
     fun silenced(server: String): Set<String> {
         val prefix = "$server:mute:"
         return data.all.keys.filter { it.startsWith(prefix) && it != prefix }.map { it.removePrefix(prefix) }.toSet()
@@ -92,7 +93,7 @@ internal class TaskPreferences(context: Context) {
         data.getBoolean("$server:mute:" + thread.orEmpty(), false)
     fun mute(server: String, thread: String?, value: Boolean) {
         val key = "$server:mute:" + thread.orEmpty()
-        if (value) data.edit().putBoolean(key, true).apply() else data.edit().remove(key).apply()
+        if (value) data.edit { putBoolean(key, true) } else data.edit { remove(key) }
     }
 
     fun history(server: String, thread: String) =
@@ -101,14 +102,14 @@ internal class TaskPreferences(context: Context) {
     fun logApproval(server: String, thread: String, label: String) {
         val time = java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.ROOT).format(java.util.Date())
         val entries = listOf("$time  $label") + history(server, thread)
-        data.edit().putString("$server:approvals:$thread", entries.take(20).joinToString("\n")).apply()
+        data.edit { putString("$server:approvals:$thread", entries.take(20).joinToString("\n")) }
     }
 
     fun forget(server: String, thread: String) {
-        data.edit().remove("$server:approvals:$thread").apply()
+        data.edit { remove("$server:approvals:$thread") }
         if (lastThread(server) == thread) rememberThread(server, null)
         anchor(server, thread, null)
-        data.edit().remove("$server:read:$thread").apply()
+        data.edit { remove("$server:read:$thread") }
         watch(server, thread, null)
         record(server, thread, null)
         mute(server, thread, false)
@@ -116,8 +117,8 @@ internal class TaskPreferences(context: Context) {
     }
 
     fun clear(server: String) {
-        val edit = data.edit()
-        data.all.keys.filter { it.startsWith("$server:") }.forEach { edit.remove(it) }
-        edit.apply()
+        data.edit {
+            data.all.keys.filter { it.startsWith("$server:") }.forEach { remove(it) }
+        }
     }
 }

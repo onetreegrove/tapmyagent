@@ -75,6 +75,7 @@ internal data class ConversationHeaderActions(
 
 @Composable
 internal fun ConversationFloatingHeader(
+    modifier: Modifier = Modifier,
     limitedRuntime: Boolean = false,
     conversation: ConversationState?,
     newConversationTitle: String?,
@@ -94,7 +95,6 @@ internal fun ConversationFloatingHeader(
     onConsumeRateLimitReset: (String?) -> Unit,
     onDirectory: (() -> Unit)? = null,
     shadowElevation: Dp = 2.dp,
-    modifier: Modifier = Modifier,
 ) {
     var actionsExpanded by remember { mutableStateOf(false) }
     var statisticsExpanded by remember(conversation?.threadId) { mutableStateOf(false) }

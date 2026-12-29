@@ -11,6 +11,8 @@ esac
 binary=artifacts/mac-build/release/tapmyagent
 version=$("$binary" --version | awk '{print $2}')
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-z]+\.[0-9]+)?$ ]]
+expected=$(awk -F'"' '/^version = / { print $2; exit }' server-rs/Cargo.toml)
+[[ "$version" == "$expected" ]] || { echo "Rebuild the Mac binary for $expected" >&2; exit 1; }
 arch=$(uname -m)
 out="$PWD/artifacts/distribution/$mode"
 mkdir -p "$out"

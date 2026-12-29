@@ -3,6 +3,7 @@
 package com.tapmyagent.android.ui.components
 
 import android.os.SystemClock
+import androidx.core.net.toUri
 import androidx.compose.ui.platform.LocalContext
 import com.tapmyagent.android.data.local.TaskPreferences
 import androidx.compose.material.icons.rounded.MoreVert
@@ -178,9 +179,20 @@ internal fun TaskCenterSheet(
                 TextButton(onClick = {
                     val intent = android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                         .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
-                    if (intent.resolveActivity(context.packageManager) != null) context.startActivity(intent)
-                    else context.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        android.net.Uri.parse("package:" + context.packageName)))
+                    fun openSettings(target: android.content.Intent): Boolean = try {
+                        context.startActivity(target)
+                        true
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        false
+                    } catch (_: SecurityException) {
+                        false
+                    }
+                    if (!openSettings(intent) && !openSettings(android.content.Intent(
+                            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            "package:${context.packageName}".toUri(),
+                        ))) {
+                        android.widget.Toast.makeText(context, "请在系统设置中调整通知权限", android.widget.Toast.LENGTH_SHORT).show()
+                    }
                 }) { Text("系统通知设置") }
             }
         },

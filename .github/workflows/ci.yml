@@ -30,7 +30,9 @@ jobs:
           java-version: "21"
       - uses: android-actions/setup-android@v3
       - run: sdkmanager "platforms;android-37.0" "build-tools;36.0.0"
-      - run: bash scripts/android.sh :app:testDebugUnitTest :app:assemblePreview :app:lintRelease :app:assembleRelease
+      - run: bash scripts/android.sh -I "$PWD/scripts/release-dependencies.gradle" :app:exportReleaseDependencies :app:testDebugUnitTest :app:assemblePreview :app:lintRelease :app:assembleRelease
+      - run: python3 scripts/check-android-rc.py
+      - run: python3 scripts/release-notices.py Android
       - run: python3 tests/release-checks.py
       - run: bash scripts/package-android.sh internal
       - run: bash scripts/package-android.sh rehearsal
@@ -59,6 +61,7 @@ jobs:
       - run: bash ../tests/upgrade-local.sh
       - run: cargo test --locked --features distribution
       - run: bash ../scripts/build-mac-release.sh
+      - run: python3 ../scripts/release-notices.py Mac
       - run: bash ../scripts/package-mac.sh internal
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch'

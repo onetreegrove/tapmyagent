@@ -25,7 +25,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -41,7 +42,7 @@ internal fun ComposerAccessoryPanel(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val detailMaxHeight = minOf(200.dp, (LocalConfiguration.current.screenHeightDp / 4).dp)
+    val detailMaxHeight = minOf(200.dp, with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() } / 4)
     Surface(
         modifier = modifier.fillMaxWidth().padding(bottom = 6.dp),
         shape = MaterialTheme.shapes.medium,

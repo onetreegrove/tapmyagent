@@ -229,7 +229,6 @@ class NewTaskViewModel(
 
     override fun onCleared() {
         flushDraft()
-        super.onCleared()
     }
 
     fun clearDraftNotice() { mutableState.update { it.copy(draftNotice = null) } }

@@ -56,7 +56,7 @@ android {
         buildConfigField("String", "GATEWAY_ENDPOINT", "\"wss://$gatewayHost:$gatewayPort\"")
         minSdk = 26
         targetSdk = 37
-        versionCode = 34
+        versionCode = 35
         versionName = "0.1.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -90,10 +90,11 @@ android {
             isDebuggable = false
             signingConfig = signingConfigs.getByName("debug")
             applicationIdSuffix = ".preview"
-            versionNameSuffix = "-test.28"
+            versionNameSuffix = "-test.29"
         }
 
         release {
+            versionNameSuffix = "-rc.1"
             // Never ship the build machine’s local gateway as the user default.
             buildConfigField("String", "GATEWAY_ENDPOINT", "\"\"")
             isMinifyEnabled = true

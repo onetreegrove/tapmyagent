@@ -1,7 +1,7 @@
 package com.tapmyagent.android.ui.screens.chat
 
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -69,7 +69,7 @@ internal fun DesktopRemote() {
         Button(onClick = {
             if (url != null) {
                 failed = runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
+                    context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()).addCategory(Intent.CATEGORY_BROWSABLE))
                 }.isFailure
                 if (!failed) input = ""
             }

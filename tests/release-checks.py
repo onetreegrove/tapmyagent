@@ -36,3 +36,27 @@ with tempfile.TemporaryDirectory() as tmp:
         elif not result.returncode or reason not in result.stderr:
             raise SystemExit('Unexpected scan result for ' + name)
 print('Seven APK scanner checks OK')
+
+with tempfile.TemporaryDirectory() as tmp:
+    work = Path(tmp)
+    script = work / "scripts/check-android-rc.py"
+    script.parent.mkdir()
+    shutil.copyfile(root / "scripts/check-android-rc.py", script)
+    build = work / "android/app/build"
+    lint = build / "reports/lint-results-release.xml"
+    suite = build / "test-results/testDebugUnitTest/TEST-fixture.xml"
+    lint.parent.mkdir(parents=True)
+    suite.parent.mkdir(parents=True)
+    for tests, skipped, severity, issue, allowed in [
+        (1, 0, "Warning", "GradleDependency", True),
+        (1, 0, "Error", "GradleDependency", False),
+        (1, 0, "Warning", "CleartextTraffic", False),
+        (0, 0, "Warning", "GradleDependency", False),
+        (1, 1, "Warning", "GradleDependency", False),
+    ]:
+        lint.write_text(f'<issues><issue severity="{severity}" id="{issue}"/></issues>')
+        suite.write_text(f'<testsuite tests="{tests}" skipped="{skipped}" failures="0" errors="0"/>')
+        result = subprocess.run([sys.executable, script], capture_output=True)
+        if (result.returncode == 0) != allowed:
+            raise SystemExit(f"Unexpected gate result for {tests}, {skipped}, {severity}, {issue}")
+print("Five Android RC gate checks OK")
