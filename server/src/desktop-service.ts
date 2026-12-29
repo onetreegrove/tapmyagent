@@ -2,6 +2,7 @@ import type { DesktopAdapter } from "./adapter";
 import type { Continuation } from "./continuation";
 import type { Registry } from "./registry";
 import type { Availability, Call, Change } from "./engines";
+import {DesktopQuota,quotaCli} from "./desktop-quota";
 
 type Rpc = Call & {type:"rpc"};
 export type Command = Rpc | {type:"describe",operator:boolean} | {type:"poll"} | {type:"forget",peer:number};
@@ -12,6 +13,7 @@ export function desktopAvailability(adapter:DesktopAdapter,receipts:boolean,writ
     const online=adapter.isRunning();
     const capabilities=["thread.list","thread.watch","thread.archives"];
     if(receipts)capabilities.push("message.receipt","desktop.inspect","desktop.files","desktop.automations");
+    if(receipts && quotaCli())capabilities.push("desktop.quota");
     if(online && writable && adapter.live?.enabled())capabilities.push("desktop.control");
     if(online && writable)capabilities.push("message.submit","input.paths","input.slashSkills");
     return {status:online?"online":"history",capabilities};
@@ -19,7 +21,8 @@ export function desktopAvailability(adapter:DesktopAdapter,receipts:boolean,writ
 
 export class DesktopService {
     private sessions=new Map<number,Subscription>();
-    constructor(private reg:Registry, private adapter:DesktopAdapter, private writer?:Continuation){}
+    constructor(private reg:Registry, private adapter:DesktopAdapter, private writer?:Continuation,
+                private quota=new DesktopQuota(adapter)){}
 
     dispatch(q:Command):unknown {
         if(q.type==="describe"){
@@ -36,6 +39,13 @@ export class DesktopService {
         const device=this.reg.find(q.token);
         if(!device)throw Error("设备已撤销");
         const operator=device.role==="operator";
+        if(q.method==="desktop/quota"){
+            if(!operator || !this.writer || !q.hasId)throw Error("查看额度需要操作设备权限");
+            return this.quota.get(q.params?.force===true).then(result=>{
+                if(this.reg.find(q.token)?.role!=="operator")throw Error("设备已撤销");
+                return result;
+            });
+        }
         if(q.method==="desktop/control"){
             if(!operator || !q.hasId || !this.adapter.live || !this.sessions.get(q.peer)?.watch.has(q.params.threadId))
                 throw Error("需要操作权限和已订阅的桌面会话");

@@ -46,16 +46,39 @@ function count(f:Fields,k:number){
     const n=f.get(k);
     return typeof n==="number" && Number.isSafeInteger(n) && n>=0 && n<1e8?n:0;
 }
+function tokenCounts(usage:Fields){
+    const input=count(usage,2),output=count(usage,3),cached=count(usage,5);
+    if(input+cached>0 && output>0 && count(usage,9)+count(usage,10)===output)return {input,output,cached};
+}
+export function stepUsage(metadata:Uint8Array){
+    try{
+        const fields=wire(metadata),at=wire(bytes(fields,1)).get(1),usage=tokenCounts(wire(bytes(fields,9)));
+        if(typeof at==="number" && Number.isSafeInteger(at) && usage)
+            return {at,tokens:usage.input+usage.cached+usage.output};
+    }catch{/* Unknown step schema: omit the estimate. */}
+}
+function modelId(meta:Fields){
+    const id=str(meta,19);
+    return /^[a-zA-Z0-9_.:-]{1,128}$/.test(id)?id:undefined;
+}
+export function recentModel(source:Desktop,thread:Thread){
+    try{
+        return read(join(source.base,"antigravity/conversations",thread.id+".db"),db=>{
+            const row=db.query<{data:Uint8Array},[]>("SELECT data FROM gen_metadata WHERE length(data)<=262144 ORDER BY idx DESC LIMIT 1").get();
+            if(row)return modelId(wire(bytes(wire(row.data),1)));
+        });
+    }catch{/* An unknown model must not prevent opening the conversation. */}
+}
 export function generations(rows:{data:Uint8Array}[]){
     let model="",input=0,output=0,cached=0,used=0,window=0,samples=0;
     for(const {data} of rows)try{
-        const meta=wire(bytes(wire(data),1)),id=str(meta,19);
-        if(/^[a-zA-Z0-9_.:-]{1,128}$/.test(id))model=id;
+        const meta=wire(bytes(wire(data),1));
+        model=modelId(meta)??model;
         const usage=wire(bytes(meta,4)),ctx=wire(bytes(wire(bytes(meta,9)),10));
         if(count(ctx,4)>0 && count(ctx,1)<=count(ctx,4)){used=count(ctx,1);window=count(ctx,4)}
-        if(count(usage,2)+count(usage,5)>0 && count(usage,3)>0 &&
-            count(usage,9)+count(usage,10)===count(usage,3)){
-            input+=count(usage,2);output+=count(usage,3);cached+=count(usage,5);samples++;
+        const counts=tokenCounts(usage);
+        if(counts){
+            input+=counts.input;output+=counts.output;cached+=counts.cached;samples++;
         }
     }catch{/* omit unrecognized generations */}
     const items:Entry[]=[];

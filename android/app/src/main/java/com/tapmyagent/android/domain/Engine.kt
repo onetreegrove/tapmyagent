@@ -47,6 +47,8 @@ data class EngineCapabilities(private val features: Set<String> = emptySet()) {
     val plugins get() = supportsInput("input.plugins")
     val mentions get() = files || apps || plugins
     val modelSelection get() = "model.select" in features
+    val desktopQuota get() = "desktop.quota" in features
+    val showsQuota get() = account || desktopQuota
     val account get() = "account.read" in features
     val newThreads get() = "thread.create" in features
     val receipts get() = "message.receipt" in features
@@ -63,6 +65,7 @@ data class EngineCapabilities(private val features: Set<String> = emptySet()) {
         "fs/getMetadata", "fs/readFile" -> runtimeTools || desktopFiles
         "desktop/inspect" -> desktopDetails
         "desktop/control" -> desktopControl
+        "desktop/quota" -> desktopQuota
         "input/paths" -> pathSuggestions
         "input/slashSkills" -> slashSkills
         "message/submit" -> submit

@@ -50,6 +50,7 @@
 | `message.receipt` | 支持 `message/receipt` 核对之前的提交。断线或写入暂不可用时仍应允许核对 |
 | `message.submit` | 与 receipt 配套使用。可写的 resume 结果应返回 inputRevision 和 canAcceptDirectInput。按 clientId 去重并保护会话版本。见[文本续聊契约](continuation.md) |
 | `thread.archives` | 允许通过 `thread/list` 的 archived 筛选查看归档，无归档写入权限 |
+| `desktop.quota` | 仅操作设备。使用带 ID 的 `desktop/quota`，可传 `force: true` 手动刷新。独立于 `account.read`，不开放账号管理或额度重置。 |
 | `desktop.control` | 仅操作设备且需续聊扩展和 Hook 开关。原生事件唤醒 thread/changed。thread/resume 的 desktopLive 提供 phase、tool、reason、fullyIdle、waiting 及可用时的一次性 key。desktop/inspect 的 events 返回脱敏事件。 |
 | `desktop.automations` | desktop/inspect 的 automations 返回定时 Sidecar 摘要及运行会话引用，只读。 |
 | `desktop.models` | 新版 Sidecar 完成能力协商后，`message/submit` 支持可选 model。未指定时沿用桌面默认模型 |
@@ -90,5 +91,9 @@ test.16 的 [网关索引](../server/src/activity.ts) 按引擎连接分别缓�
 4. 若增加新的交互类型，需扩展客户端支持的能力。不要把未实现的功能声明为可用，也不要把上游任意地址交给 Android 携带设备 token 访问。
 
 ## AGY 本轮操作
+
+`desktop/quota` 返回 `updatedAt`（Unix 秒）、`rateLimitsByLimitId` 和可选的 `history`。模型组 ID 以 `agy:` 开头，名称使用官方 `limitName`。周窗口放在 `primary`，5 小时放在 `secondary`，只返回实际提供剩余比例的窗口。以 `usedPercent`、`windowDurationMins` 和可选的 `resetsAt`（Unix 秒）复用现有额度展示。并发读取合并，普通读取缓存 60 秒，手动刷新最短间隔 5 秒。仅应用活跃页面发起读取。失败不更新缓存时间，也不透传 CLI 输出。
+
+`history.dailyUsageBuckets` 仅包含按 Mac 日期聚合的 `startDate` 和 `tokens`，文件不可读或触及扫描上限时标注 `partial`。会话恢复结果中的 `desktopModel` 可用于选择额度分组，不修改用户下一轮的模型设置。
 
 `desktop/control` 只接受当前连接已订阅的普通项目顶层会话。传入 threadId、key、action。steer 另需 text，限制为 8192 UTF-8 字节。stop 不传 text。服务端按项目及最新用户步骤复核轮次，按调用序号检查连续性，等待上限 45 秒。offered 表示已向 Hook 输出操作意图，expired 表示失效。网络超时后结果未知，禁止自动重投。此调用与 message/submit 的持久回执和下一轮队列相互独立。

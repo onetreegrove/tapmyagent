@@ -298,6 +298,7 @@ data class ConversationState(
     val canAcceptDirectInput: Boolean? = null,
     val desktopQueue: Boolean = false,
     val desktopLive: DesktopLive? = null,
+    val desktopModel: String? = null,
     val inputRevision: String? = null,
     val lockedSnapshotAt: Long? = null,
     val needsSync: Boolean = false,

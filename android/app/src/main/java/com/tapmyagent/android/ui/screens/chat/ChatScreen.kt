@@ -132,7 +132,7 @@ fun ChatScreen(
     onReconnect: () -> Unit,
     onOpenConversation: (String, String?) -> Unit,
     onOpenRelatedConversation: (String) -> Unit,
-    onRefreshRateLimits: () -> Unit,
+    onRefreshRateLimits: (Boolean) -> Unit,
     onConsumeRateLimitReset: (String?) -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -193,9 +193,12 @@ fun ChatScreen(
         if (target == null) showLinkError("无法解析服务端文件路径：$path") else remoteFileTarget = target
     }
 
+    LifecycleResumeEffect(viewModel, capabilities.showsQuota) {
+        if (capabilities.showsQuota) onRefreshRateLimits(false)
+        onPauseOrDispose {}
+    }
     LifecycleResumeEffect(viewModel) {
         viewModel.resumeConversation()
-        if (capabilities.account) onRefreshRateLimits()
         onPauseOrDispose {
             viewModel.pauseConversation()
             viewModel.flushDraft()
@@ -380,7 +383,9 @@ fun ChatScreen(
                     onFork = { dialog = ChatDialog.Fork },
                     onOpenGoal = { dialog = ChatDialog.Goal },
                 ),
-                onRefreshRateLimits = onRefreshRateLimits,
+                desktopQuota = capabilities.desktopQuota,
+                quotaModel = state.draft.options.model ?: conversation?.desktopModel,
+                onRefreshRateLimits = { onRefreshRateLimits(true) },
                 onConsumeRateLimitReset = onConsumeRateLimitReset,
                 shadowElevation = 1.dp,
             )

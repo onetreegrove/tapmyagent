@@ -3,6 +3,7 @@ package com.tapmyagent.android.domain
 import android.util.Log
 import com.tapmyagent.android.data.local.ServerSettings
 import com.tapmyagent.android.data.local.ServerStore
+import com.tapmyagent.android.data.remote.AccountFeatureMapper
 import com.tapmyagent.android.data.remote.AppServerApi
 import com.tapmyagent.android.data.remote.AppServerClientFactory
 import com.tapmyagent.android.data.remote.AppServerConnection
@@ -1144,6 +1145,12 @@ class AgentRepository internal constructor(
 
     suspend fun account(serverId: String): AccountOverview = StableFeatureApi(api(serverId)).account()
 
+    internal suspend fun desktopQuota(serverId: String, force: Boolean): DesktopQuota {
+        val connection = connections.connection(serverId, false).connection
+        val response = connection.request("desktop/quota", buildJsonObject { put("force", force) })
+        return AccountFeatureMapper.desktopQuota(response.jsonObject)
+    }
+
     suspend fun rateLimits(serverId: String): AccountRateLimits? =
         if (awaitServer(serverId).engine.capabilities.account) StableFeatureApi(api(serverId)).rateLimits() else null
 
@@ -1670,6 +1677,7 @@ class AgentRepository internal constructor(
                 if (!server.engine.capabilities.runtimeTools) {
                     val revision = metadata.optionalString("inputRevision").takeIf { server.engine.capabilities.receipts }
                     next.copy(desktopLive = metadata.desktopLive().takeIf { server.engine.capabilities.desktopControl },
+                        desktopModel = metadata.optionalString("desktopModel").takeIf { server.engine.capabilities.desktopQuota },
                         desktopQueue = metadata["desktopQueue"] == JsonPrimitive(true), inputRevision = revision, canAcceptDirectInput = revision != null && next.canAcceptDirectInput == true)
                 } else next
             }

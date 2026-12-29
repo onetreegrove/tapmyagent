@@ -6,6 +6,7 @@ import com.tapmyagent.android.domain.AccountRateLimits
 import com.tapmyagent.android.domain.AccountUsage
 import com.tapmyagent.android.domain.CreditBalance
 import com.tapmyagent.android.domain.DailyTokenUsage
+import com.tapmyagent.android.domain.DesktopQuota
 import com.tapmyagent.android.domain.RateLimitReachedType
 import com.tapmyagent.android.domain.RateLimitResetCredit
 import com.tapmyagent.android.domain.RateLimitResetCredits
@@ -55,8 +56,19 @@ internal object AccountFeatureMapper {
         )
     }
 
-    fun usage(value: JsonObject): AccountUsage {
-        val summary = value.requiredObject("summary")
+    fun desktopQuota(value: JsonObject): DesktopQuota {
+        val history = value.optionalObject("history")
+        return DesktopQuota(
+            limits = rateLimits(value).copy(resetCredits = null),
+            usage = history?.let { usage(it, JsonObject(emptyMap())) },
+            partial = history?.optionalBoolean("partial") == true,
+            updatedAt = value.requiredLong("updatedAt"),
+        )
+    }
+
+    fun usage(value: JsonObject): AccountUsage = usage(value, value.requiredObject("summary"))
+
+    private fun usage(value: JsonObject, summary: JsonObject): AccountUsage {
         return AccountUsage(
             lifetimeTokens = summary.optionalLong("lifetimeTokens"),
             peakDailyTokens = summary.optionalLong("peakDailyTokens"),

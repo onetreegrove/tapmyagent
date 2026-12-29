@@ -5,6 +5,9 @@ package com.tapmyagent.android.ui.ratelimits
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material3.FilterChip
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -90,7 +93,7 @@ internal data class PresentedRateLimitWindow(
     val indicatorLabel: String?,
 )
 
-internal data class CodexRateLimitWindows(
+internal data class RateLimitWindows(
     val limit: AccountRateLimit,
     val featured: PresentedRateLimitWindow,
     val all: List<PresentedRateLimitWindow>,
@@ -112,14 +115,20 @@ fun RateLimitIndicator(
     state: RateLimitsUiState,
     onRefresh: () -> Unit,
     onConsumeResetCredit: (String?) -> Unit,
+    desktopQuota: Boolean = false,
+    model: String? = null,
 ) {
-    val windows = state.rateLimits?.codexWindows() ?: return
+    var selected by rememberSaveable(desktopQuota, model) { mutableStateOf<String?>(null) }
+    val groups = if (desktopQuota) state.rateLimits?.desktopGroups().orEmpty() else emptyList()
+    val windows = if (desktopQuota) groups.selectGroup(selected, model) else state.rateLimits?.codexWindows() ?: return
     var showDetails by remember { mutableStateOf(false) }
     var resetTarget by remember { mutableStateOf<RateLimitResetTarget?>(null) }
-    val featured = windows.featured
-    val featuredRemaining = featured.window.remainingPercent()
-    val featuredColor = rateLimitWindowColor(featured)
-    val description = "${featured.label}，剩余 ${formatPercent(featuredRemaining)}"
+    val featured = windows?.featured
+    val description = when {
+        featured == null -> if (state.isRefreshing) "正在读取 AGY 额度" else "查看 AGY 额度"
+        else -> (if (desktopQuota) windows.groupLabel + " · " else "") +
+            "${featured.label}，剩余 ${formatPercent(featured.window.remainingPercent())}"
+    }
 
     Box {
         IconButton(
@@ -128,17 +137,26 @@ fun RateLimitIndicator(
                 .size(IndicatorTouchSize)
                 .semantics { contentDescription = description },
         ) {
-            RateLimitRing(
-                remaining = featuredRemaining,
-                color = featuredColor,
-                indicatorLabel = featured.indicatorLabel,
-            )
+            if (featured != null) {
+                RateLimitRing(
+                    remaining = featured.window.remainingPercent(),
+                    color = rateLimitWindowColor(featured),
+                    indicatorLabel = featured.indicatorLabel,
+                )
+            } else if (state.isRefreshing) {
+                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+            } else {
+                Icon(Icons.Rounded.Refresh, contentDescription = null)
+            }
         }
 
         if (showDetails) {
             RateLimitDetailsPopup(
                 state = state,
                 windows = windows,
+                desktopQuota = desktopQuota,
+                groups = groups,
+                select = { selected = it },
                 onRefresh = onRefresh,
                 onRequestReset = { resetTarget = it },
                 onDismiss = { showDetails = false },
@@ -253,7 +271,10 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawRing(
 @Composable
 private fun RateLimitDetailsPopup(
     state: RateLimitsUiState,
-    windows: CodexRateLimitWindows,
+    windows: RateLimitWindows?,
+    desktopQuota: Boolean,
+    groups: List<RateLimitWindows>,
+    select: (String?) -> Unit,
     onRefresh: () -> Unit,
     onRequestReset: (RateLimitResetTarget) -> Unit,
     onDismiss: () -> Unit,
@@ -276,7 +297,21 @@ private fun RateLimitDetailsPopup(
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            windows.all.forEachIndexed { index, presented ->
+            if (desktopQuota) {
+                Text("AGY CLI 账号额度", style = MaterialTheme.typography.labelLarge)
+                if (groups.isNotEmpty()) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        groups.forEach { group ->
+                            FilterChip(
+                                selected = group.limit.id == windows?.limit?.id,
+                                onClick = { select(group.limit.id) },
+                                label = { Text(group.groupLabel, maxLines = 1) },
+                            )
+                        }
+                    }
+                }
+            }
+            windows?.all?.forEachIndexed { index, presented ->
                 if (index > 0) HorizontalDivider()
                 RateLimitWindowDetails(
                     label = presented.label,
@@ -285,9 +320,11 @@ private fun RateLimitDetailsPopup(
                     nowEpochSeconds = nowEpochSeconds,
                 )
             }
-            HorizontalDivider()
-            TokenUsageDetails(state)
-            state.rateLimits?.resetCredits?.let { resetCredits ->
+            if (windows != null) {
+                HorizontalDivider()
+                TokenUsageDetails(state, desktopQuota)
+            }
+            if (!desktopQuota) state.rateLimits?.resetCredits?.let { resetCredits ->
                 HorizontalDivider()
                 RateLimitResetDetails(
                     resetCredits = resetCredits,
@@ -301,6 +338,11 @@ private fun RateLimitDetailsPopup(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                 )
+            }
+            if (desktopQuota && state.updatedAt == null) {
+                TextButton(onClick = onRefresh, enabled = !state.isRefreshing) {
+                    Text(if (state.isRefreshing) "正在读取额度…" else "重新读取额度")
+                }
             }
             state.updatedAt?.let { updatedAt ->
                 val isStale = nowEpochSeconds - updatedAt >= StaleAfterSeconds
@@ -364,7 +406,7 @@ private fun RateLimitWindowDetails(
 }
 
 @Composable
-private fun TokenUsageDetails(state: RateLimitsUiState) {
+private fun TokenUsageDetails(state: RateLimitsUiState, desktopQuota: Boolean) {
     val buckets = state.usage?.dailyBuckets
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
@@ -372,7 +414,7 @@ private fun TokenUsageDetails(state: RateLimitsUiState) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Token 历史消耗", style = MaterialTheme.typography.labelLarge)
+            Text(if (desktopQuota) "Token 历史消耗（估算）" else "Token 历史消耗", style = MaterialTheme.typography.labelLarge)
             Text(
                 "最近 $DAILY_TOKEN_USAGE_DAY_COUNT 天",
                 style = MaterialTheme.typography.labelMedium,
@@ -396,6 +438,13 @@ private fun TokenUsageDetails(state: RateLimitsUiState) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             else -> CompactDailyTokenUsageChart(buckets)
+        }
+        if (desktopQuota && buckets != null) {
+            Text(
+                if (state.partialHistory) "本机全部模型组 · 仅统计部分桌面记录" else "本机全部模型组 · 含缓存 Token",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         state.usageErrorMessage?.let { error ->
             Text(
@@ -572,17 +621,34 @@ private fun rateLimitWindowColor(window: PresentedRateLimitWindow): Color =
         RateLimitEmphasis.CRITICAL -> MaterialTheme.colorScheme.error
     }
 
-internal fun AccountRateLimits.codexWindows(): CodexRateLimitWindows? {
-    val limit = limits.singleOrNull { it.id == "codex" } ?: return null
+internal fun AccountRateLimits.codexWindows(): RateLimitWindows? =
+    limits.singleOrNull { it.id == "codex" }?.presentWindows(weeklyFirst = false)
+
+internal fun AccountRateLimits.desktopGroups(): List<RateLimitWindows> =
+    limits.filter { it.id?.startsWith("agy:") == true }.mapNotNull { it.presentWindows(weeklyFirst = true) }
+
+internal val RateLimitWindows.groupLabel: String
+    get() = limit.name.orEmpty().replace(Regex(" models$", RegexOption.IGNORE_CASE), "")
+        .replace(" and ", " / ").ifBlank { "模型组" }
+
+internal fun List<RateLimitWindows>.selectGroup(selected: String?, model: String?): RateLimitWindows? {
+    firstOrNull { it.limit.id == selected }?.let { return it }
+    val name = model.orEmpty().lowercase()
+    val family = when {
+        "claude" in name || "sonnet" in name || "opus" in name -> "claude"
+        "gpt" in name -> "gpt"
+        name in listOf("flash_lite", "flash", "pro") || "gemini" in name -> "gemini"
+        else -> null
+    }
+    return firstOrNull { family != null && it.groupLabel.contains(family, ignoreCase = true) } ?: firstOrNull()
+}
+
+private fun AccountRateLimit.presentWindows(weeklyFirst: Boolean): RateLimitWindows? {
     val windows = listOfNotNull(
-        limit.primary?.toPresentedRateLimitWindow(fallbackLabel = "主限额"),
-        limit.secondary?.toPresentedRateLimitWindow(fallbackLabel = "次限额"),
-    ).sortedBy { it.window.windowDurationMinutes ?: Long.MAX_VALUE }
-    return CodexRateLimitWindows(
-        limit = limit,
-        featured = windows.firstOrNull() ?: return null,
-        all = windows,
-    )
+        primary?.toPresentedRateLimitWindow(fallbackLabel = "主限额"),
+        secondary?.toPresentedRateLimitWindow(fallbackLabel = "次限额"),
+    ).sortedBy { if (weeklyFirst && it.window.hasDuration(WeeklyWindowMinutes)) 0L else it.window.windowDurationMinutes ?: Long.MAX_VALUE }
+    return RateLimitWindows(this, windows.firstOrNull() ?: return null, windows)
 }
 
 internal fun RateLimitWindow.remainingPercent(): Double =

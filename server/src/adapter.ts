@@ -1,5 +1,5 @@
 import type { DesktopLive } from "./desktop-live";
-import { inspect, desktopFile, artifactRoot } from "./desktop-details";
+import { inspect, desktopFile, artifactRoot, recentModel } from "./desktop-details";
 import { desktopSuggestions } from "./desktop-input";
 import { Desktop, running } from "./desktop";
 import { createHash } from "node:crypto";
@@ -105,7 +105,8 @@ export class DesktopAdapter {
             watch.set(thread.id,revision);
             const project=this.catalog().projects.find(x=>x.id===thread.projectId);
             const desktopQueue=!!project?.ordinary && !thread.depth && !thread.archived && !thread.stopped;
-            return {thread:{...thread,canAcceptDirectInput:!!inputRevision},inputRevision,desktopQueue,desktopLive,cwd:thread.cwd,modelProvider:"agy-desktop",initialTurnsPage:page(turns.reverse(),p.initialTurnsPage||{})};
+            const desktopModel=writable?recentModel(this.source,thread):undefined;
+            return {thread:{...thread,canAcceptDirectInput:!!inputRevision},inputRevision,desktopQueue,desktopLive,desktopModel,cwd:thread.cwd,modelProvider:"agy-desktop",initialTurnsPage:page(turns.reverse(),p.initialTurnsPage||{})};
         }
         const turns=this.source.history(thread);
         if(method==="thread/turns/list")return page(turns.reverse(),p);

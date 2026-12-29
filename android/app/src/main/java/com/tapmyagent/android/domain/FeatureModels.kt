@@ -198,6 +198,13 @@ enum class AccountPlan {
     UNKNOWN,
 }
 
+internal data class DesktopQuota(
+    val limits: AccountRateLimits,
+    val usage: AccountUsage?,
+    val partial: Boolean,
+    val updatedAt: Long,
+)
+
 data class AccountRateLimits(
     val limits: List<AccountRateLimit>,
     val resetCredits: RateLimitResetCredits?,

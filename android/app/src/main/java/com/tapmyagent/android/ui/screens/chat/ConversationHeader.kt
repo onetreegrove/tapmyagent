@@ -88,6 +88,8 @@ internal fun ConversationFloatingHeader(
     onToggleNavigation: () -> Unit,
     onOpenAttention: (String) -> Unit,
     actions: ConversationHeaderActions?,
+    desktopQuota: Boolean = false,
+    quotaModel: String? = null,
     onRefreshRateLimits: () -> Unit,
     onConsumeRateLimitReset: (String?) -> Unit,
     onDirectory: (() -> Unit)? = null,
@@ -193,8 +195,10 @@ internal fun ConversationFloatingHeader(
                         )
                     }
                     ConnectionStatusButton(connectionStatus, onReconnect)
-                    if (!limitedRuntime) RateLimitIndicator(
+                    if (!limitedRuntime || desktopQuota) RateLimitIndicator(
                         state = rateLimitsState,
+                        desktopQuota = desktopQuota,
+                        model = quotaModel,
                         onRefresh = onRefreshRateLimits,
                         onConsumeResetCredit = onConsumeRateLimitReset,
                     )

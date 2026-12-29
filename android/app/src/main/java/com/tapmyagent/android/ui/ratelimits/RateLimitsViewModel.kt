@@ -22,6 +22,7 @@ import java.time.Instant
 data class RateLimitsUiState(
     val rateLimits: AccountRateLimits? = null,
     val usage: AccountUsage? = null,
+    val partialHistory: Boolean = false,
     val updatedAt: Long? = null,
     val isRefreshing: Boolean = false,
     val isResetting: Boolean = false,
@@ -55,7 +56,9 @@ class RateLimitsViewModel(
         }
     }
 
-    fun refresh(serverId: String) {
+    fun refresh(serverId: String, force: Boolean = false) {
+        val desktop = repository.servers.value.firstOrNull { it.id == serverId }?.engine?.capabilities?.desktopQuota == true
+        if (desktop && refreshJobs[serverId]?.isActive == true) return
         refreshJobs.remove(serverId)?.cancel()
         val generation = (refreshGenerations[serverId] ?: 0L) + 1L
         refreshGenerations[serverId] = generation
@@ -69,6 +72,26 @@ class RateLimitsViewModel(
             ))
         }
         refreshJobs[serverId] = viewModelScope.launch {
+            if (desktop) {
+                val result = runSuspendCatching { repository.desktopQuota(serverId, force) }
+                if (refreshGenerations[serverId] == generation) {
+                    mutableState.update { current ->
+                        val previous = current.getOrDefault(serverId, RateLimitsUiState())
+                        val snapshot = result.getOrNull()
+                        current + (serverId to if (snapshot != null) RateLimitsUiState(
+                            rateLimits = snapshot.limits,
+                            usage = snapshot.usage,
+                            partialHistory = snapshot.partial,
+                            updatedAt = snapshot.updatedAt,
+                        ) else previous.copy(
+                            isRefreshing = false,
+                            errorMessage = UserFacingError("无法读取额度，请在 Mac 检查 agy usage --json"),
+                        ))
+                    }
+                    refreshJobs.remove(serverId)
+                }
+                return@launch
+            }
             val rateLimitsResult = async { runSuspendCatching { repository.rateLimits(serverId) } }
             val usageResult = async { runSuspendCatching { repository.accountUsage(serverId) } }
             val rateLimits = rateLimitsResult.await()

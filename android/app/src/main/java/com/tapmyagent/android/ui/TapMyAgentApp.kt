@@ -414,8 +414,8 @@ fun TapMyAgentApp(
                                 homeState.activeServerId?.let { openConversation(it, threadId) }
                             },
                             onAddServer = { navController.navigate(ServerEditorRoute()) },
-                            onRefreshRateLimits = {
-                                homeState.activeServerId?.let(rateLimitsViewModel::refresh)
+                            onRefreshRateLimits = { force ->
+                                homeState.activeServerId?.let { rateLimitsViewModel.refresh(it, force) }
                             },
                             onConsumeRateLimitReset = { creditId ->
                                 homeState.activeServerId?.let { serverId ->
@@ -519,7 +519,7 @@ fun TapMyAgentApp(
                                     }
                                 }
                             },
-                            onRefreshRateLimits = { rateLimitsViewModel.refresh(route.serverId) },
+                            onRefreshRateLimits = { force -> rateLimitsViewModel.refresh(route.serverId, force) },
                             onConsumeRateLimitReset = { creditId ->
                                 rateLimitsViewModel.consumeRateLimitReset(route.serverId, creditId)
                             },

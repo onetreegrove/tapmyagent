@@ -122,7 +122,7 @@ fun HomeScreen(
     onToggleNavigation: () -> Unit,
     onOpenConversation: (String) -> Unit,
     onAddServer: () -> Unit,
-    onRefreshRateLimits: () -> Unit,
+    onRefreshRateLimits: (Boolean) -> Unit,
     onConsumeRateLimitReset: (String?) -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -159,8 +159,8 @@ fun HomeScreen(
         viewModel.reloadIfIdle()
         onPauseOrDispose {}
     }
-    LifecycleResumeEffect(state.activeServerId) {
-        if (features?.account == true) onRefreshRateLimits()
+    LifecycleResumeEffect(state.activeServerId, features?.showsQuota) {
+        if (features?.showsQuota == true) onRefreshRateLimits(false)
         onPauseOrDispose {}
     }
 
@@ -233,7 +233,8 @@ fun HomeScreen(
                     onToggleNavigation = onToggleNavigation,
                     onOpenAttention = onOpenConversation,
                     actions = null,
-                    onRefreshRateLimits = onRefreshRateLimits,
+                    desktopQuota = features?.desktopQuota == true,
+                    onRefreshRateLimits = { onRefreshRateLimits(true) },
                     onConsumeRateLimitReset = onConsumeRateLimitReset,
                 )
             }
