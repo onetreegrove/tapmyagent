@@ -61,6 +61,26 @@ class ManagementTest(unittest.TestCase):
         self.assertFalse((self.state/"agy-enabled").exists())
         self.assertEqual(json.loads(self.cfg.read_text()), {"sidecars":{"other":{"enabled":True}},"unrelated":12})
 
+    def test_hooks_preserve_user_settings_and_decline_name_conflicts(self):
+        hooks=self.mode.__globals__["agy_hooks"]
+        file=self.cfg.with_name("hooks.json")
+        file.write_text('{"unrelated":{"enabled":false}}')
+        file.chmod(0o600)
+        (self.state/"agy-enabled").touch()
+        hooks(True)
+        hooks(True)
+        self.assertTrue((self.state/"agy-hooks-enabled").exists())
+        entry=json.loads(file.read_text())["tapmyagent-desktop-live"]
+        self.assertEqual(len(entry),6)
+        self.assertIn("agy-hook.ts",entry["PreToolUse"][0]["hooks"][0]["command"])
+        hooks(False)
+        self.assertFalse((self.state/"agy-hooks-enabled").exists())
+        self.assertEqual(json.loads(file.read_text()),{"unrelated":{"enabled":False}})
+        original='{"tapmyagent-desktop-live":{"enabled":false}}'
+        file.write_text(original)
+        with self.assertRaises(SystemExit):hooks(True)
+        self.assertEqual(file.read_text(),original)
+
     def test_unknown_receipt_requires_stopped_gateway(self):
         with closing(sqlite3.connect(self.db)) as db:
             self.db.chmod(0o600)

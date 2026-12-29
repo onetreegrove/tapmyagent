@@ -2,6 +2,7 @@
 
 package com.tapmyagent.android.ui.screens.chat
 
+import com.tapmyagent.android.domain.EngineCapabilities
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -106,6 +107,7 @@ private const val PLAN_STEP_PROGRESS_FADE_DURATION_MILLIS = 150
 @Composable
 internal fun ConversationComposer(
     limitedRuntime: Boolean = false,
+    onDesktopSuggest: suspend (Char, String) -> List<String> = { _, _ -> emptyList() },
     imageLoader: ChatImageLoader,
     onPreviewImage: (ChatImageSource) -> Unit,
     draftKey: com.tapmyagent.android.domain.DraftKey,
@@ -120,6 +122,8 @@ internal fun ConversationComposer(
     isSending: Boolean,
     sendEnabled: Boolean,
     placeholder: String,
+    capabilities: EngineCapabilities,
+    onSearchProject: suspend (String) -> List<String>,
     commands: List<ComposerCommand>,
     onLoadResources: suspend (Char) -> InputResourceLoadResult,
     onAddQuickPhrase: (String) -> Unit,
@@ -169,26 +173,47 @@ internal fun ConversationComposer(
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri -> attachImage(uri) }
-    val activeToken = composerValue.selection.takeIf { it.collapsed }?.let {
+    val activeToken = if (limitedRuntime) com.tapmyagent.android.ui.projects.desktopToken(composerValue, capabilities)
+    else composerValue.selection.takeIf { it.collapsed }?.let {
         activeComposerToken(composerValue.text, it.start)?.takeUnless { token ->
-            limitedRuntime && (token.trigger == '$' || token.trigger == '@')
+            (token.trigger == '$' && !capabilities.skills) ||
+                (token.trigger == '@' && !capabilities.mentions) ||
+                (shellTarget != null && isShellCommandInput(composerValue.text))
         }
     }
     val trigger = activeToken?.trigger?.takeIf { !isSending && (it == '@' || it == '$') }
     // Changing the query filters locally. Switching tokens or projects discards
     // the previous request and prevents a late result from replacing the new list.
     var attempt by remember(draftKey, trigger) { mutableStateOf(0) }
-    var result by remember(draftKey, project, trigger, attempt) { mutableStateOf<InputResourceLoadResult?>(null) }
-    var failed by remember(draftKey, project, trigger, attempt) { mutableStateOf(false) }
-    LaunchedEffect(draftKey, project, trigger, attempt) {
-        if (trigger == null) return@LaunchedEffect
+    var result by remember(draftKey, project, capabilities, trigger, attempt) { mutableStateOf<InputResourceLoadResult?>(null) }
+    var failed by remember(draftKey, project, capabilities, trigger, attempt) { mutableStateOf(false) }
+    LaunchedEffect(draftKey, project, capabilities, trigger, attempt) {
+        if (trigger == null || limitedRuntime) return@LaunchedEffect
         runSuspendCatching { onLoadResources(trigger) }
             .onSuccess { result = it }
             .onFailure { failed = true }
     }
-    val isLoadingResources = trigger != null && result == null && !failed
-    val paletteEntries = remember(activeToken, result, commands) {
-        composerPaletteEntries(activeToken, result?.entries.orEmpty(), commands)
+    val query = activeToken?.query?.takeIf {
+        !isSending && if (limitedRuntime) activeToken.trigger == '/' || it.isNotBlank()
+        else trigger == '@' && capabilities.files && project.isNotBlank() && it.isNotBlank()
+    }
+    var paths by remember(draftKey, project, trigger, query, attempt) { mutableStateOf<List<String>?>(null) }
+    var searchFailed by remember(draftKey, project, trigger, query, attempt) { mutableStateOf(false) }
+    LaunchedEffect(draftKey, project, trigger, query, attempt) {
+        if (query == null) return@LaunchedEffect
+        kotlinx.coroutines.delay(200)
+        runSuspendCatching {
+            if (limitedRuntime) onDesktopSuggest(requireNotNull(activeToken).trigger, query) else onSearchProject(query)
+        }
+            .onSuccess { paths = it }
+            .onFailure { searchFailed = true }
+    }
+    val isLoadingResources = (query != null && paths == null && !searchFailed) || !limitedRuntime && trigger != null && result == null && !failed
+    val paletteEntries = remember(activeToken, result, commands, paths) {
+        paths.orEmpty().map {
+            if (activeToken?.trigger == '/') ComposerPaletteEntry.SlashSkill(it) else ComposerPaletteEntry.ProjectPath(it)
+        } +
+            composerPaletteEntries(activeToken, result?.entries.orEmpty(), commands)
     }
     val hasInput = composerValue.text.isNotBlank() || attachments.isNotEmpty()
     val isShellMode = shellTarget != null && isShellCommandInput(composerValue.text)
@@ -220,7 +245,9 @@ internal fun ConversationComposer(
     Column(
         Modifier.fillMaxWidth().padding(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 12.dp),
     ) {
-        if (trigger != null && (failed || !result?.failed.isNullOrEmpty())) {
+        if (searchFailed) {
+            TextButton(onClick = { attempt++ }) { Text("项目搜索失败，点击重试") }
+        } else if (trigger != null && (failed || !result?.failed.isNullOrEmpty())) {
             val label = if (failed) "连接不可用" else result?.failed.orEmpty().joinToString("和") {
                 when (it) {
                     FeatureArea.APPS -> "应用"
@@ -230,7 +257,11 @@ internal fun ConversationComposer(
             } + "加载失败"
             TextButton(onClick = { attempt++ }) { Text("$label，点击重试") }
         } else if (trigger != null && !isLoadingResources && paletteEntries.isEmpty() && activeToken.query.isBlank()) {
-            Text(if (trigger == '@') "暂无可用的应用或插件" else "暂无可用技能",
+            Text(when {
+                trigger == '$' -> "暂无可用技能"
+                (capabilities.files || capabilities.pathSuggestions) && project.isNotBlank() -> "输入文件或目录名搜索项目"
+                else -> "暂无可用的应用或插件"
+            },
                 style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(8.dp))
         }
         if (!isSending && activeToken != null && (paletteEntries.isNotEmpty() || isLoadingResources)) {
@@ -238,27 +269,21 @@ internal fun ConversationComposer(
                 entries = paletteEntries,
                 isLoading = isLoadingResources,
                 onSelect = { entry ->
-                    val nextMessage = removeActiveComposerToken(composerValue.text, activeToken)
-                    editor.edit(composerValue.copy(
-                        text = nextMessage,
-                        selection = TextRange(activeToken.start.coerceAtMost(nextMessage.length)),
-                        composition = null,
-                    ))
-                    onMessageChange(nextMessage)
+                    val next = if (entry is ComposerPaletteEntry.ProjectPath) {
+                        insertProjectPath(composerValue.text, activeToken, entry.path)
+                    } else if (entry is ComposerPaletteEntry.SlashSkill) {
+                        TextFieldValue(entry.title + " " + composerValue.text.substring(activeToken.end).trimStart(' '),
+                            TextRange(entry.title.length + 1))
+                    } else {
+                        val text = removeActiveComposerToken(composerValue.text, activeToken)
+                        TextFieldValue(text, TextRange(activeToken.start.coerceAtMost(text.length)))
+                    }
+                    editor.edit(next)
+                    onMessageChange(next.text)
                     when (entry) {
                         is ComposerPaletteEntry.Resource -> onAddAttachment(entry.input, null)
-                        is ComposerPaletteEntry.Command -> when (entry.command) {
-                            ComposerCommand.SHELL -> enterShellMode(nextMessage)
-                            ComposerCommand.PHRASE -> {
-                                showQuickPhrases = true
-                                addMenuExpanded = true
-                            }
-                            ComposerCommand.SETTINGS -> {
-                                onOpenOptions()
-                            }
-                            ComposerCommand.ATTACH -> addMenuExpanded = true
-                            else -> onCommand(entry.command)
-                        }
+                        is ComposerPaletteEntry.Command -> onCommand(entry.command)
+                        is ComposerPaletteEntry.ProjectPath, is ComposerPaletteEntry.SlashSkill -> Unit
                     }
                 },
             )
@@ -292,7 +317,7 @@ internal fun ConversationComposer(
             androidx.compose.foundation.layout.Box(Modifier.weight(1f)) { permissionControl() }
             androidx.compose.foundation.layout.Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
                 com.tapmyagent.android.ui.components.DraftTools(draftKey, project, editor,
-                    !isSending && !isAddingImage, onMessageChange, ::attachImage)
+                    !isSending && !isAddingImage, onMessageChange, if (limitedRuntime) null else ::attachImage)
             }
         }
         val compactEndExtra = (if (isAddingImage) 28.dp else 0.dp) +
@@ -316,6 +341,7 @@ internal fun ConversationComposer(
                     )
                 } else {
                     ComposerAddMenu(
+                        capabilities = capabilities,
                         limitedRuntime = limitedRuntime,
                         expanded = addMenuExpanded,
                         onExpandedChange = {
@@ -367,7 +393,7 @@ internal fun ConversationComposer(
                 } else {
                     TextButton(
                         onClick = onOpenOptions,
-                        enabled = !isRunning && !isSending,
+                        enabled = !isRunning && !isSending && (!limitedRuntime || capabilities.desktopModels),
                         modifier = Modifier.fillMaxWidth(),
                         contentPadding = PaddingValues(horizontal = 8.dp),
                     ) {
@@ -666,6 +692,7 @@ internal fun activePlanStepNumber(steps: List<TurnPlanStep>): Int {
 
 @Composable
 private fun ComposerAddMenu(
+    capabilities: EngineCapabilities,
     limitedRuntime: Boolean,
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
@@ -722,8 +749,14 @@ private fun ComposerAddMenu(
                     leadingIcon = { Icon(Icons.Rounded.Description, contentDescription = null) },
                     onClick = { onShowQuickPhrases(true) },
                 )
-                HorizontalDivider()
-                DropdownMenuItem(
+                if (capabilities.pathSuggestions) DropdownMenuItem(
+                    text = { Text("项目路径") }, onClick = { onExpandedChange(false); onInsertTrigger('@') },
+                )
+                if (capabilities.slashSkills) DropdownMenuItem(
+                    text = { Text("技能与工作流") }, onClick = { onExpandedChange(false); onInsertTrigger('/') },
+                )
+                if (!limitedRuntime) HorizontalDivider()
+                if (!limitedRuntime) DropdownMenuItem(
                     text = { Text("设备图片") },
                     leadingIcon = { Icon(Icons.Rounded.Image, contentDescription = null) },
                     onClick = {
@@ -741,7 +774,7 @@ private fun ComposerAddMenu(
                         },
                     )
                     HorizontalDivider()
-                    DropdownMenuItem(
+                    if (capabilities.skills) DropdownMenuItem(
                         text = { Text("Skill") },
                         leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
                         onClick = {
@@ -749,8 +782,8 @@ private fun ComposerAddMenu(
                             onInsertTrigger('$')
                         },
                     )
-                    DropdownMenuItem(
-                        text = { Text("App 与 Plugin") },
+                    if (capabilities.mentions) DropdownMenuItem(
+                        text = { Text(if (capabilities.files) "项目文件与引用" else "应用与插件") },
                         leadingIcon = { Icon(Icons.Rounded.Apps, contentDescription = null) },
                         onClick = {
                             onExpandedChange(false)

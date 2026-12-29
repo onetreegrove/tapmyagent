@@ -1,5 +1,6 @@
 package com.tapmyagent.android.ui.screens.chat
 
+import com.tapmyagent.android.domain.EngineCapabilities
 import android.content.Context
 import android.net.Uri
 import android.util.Base64
@@ -58,13 +59,21 @@ internal data class ShellCommandTarget(
 )
 
 internal enum class ComposerCommand(val label: String, val description: String) {
-    SHELL("/shell", "直接在服务端执行 Shell 命令"),
-    PHRASE("/phrase", "插入或管理快捷短语"),
     GOAL("/goal", "创建或管理持续目标"),
     REVIEW("/review", "审查代码修改"),
     COMPACT("/compact", "压缩当前会话上下文"),
-    SETTINGS("/settings", "调整下一轮模型与权限"),
-    ATTACH("/attach", "添加图片、Skill 或提及"),
+}
+
+internal fun composerCommands(capabilities: EngineCapabilities) = buildList {
+    if (capabilities.supportsInput("thread.goal")) add(ComposerCommand.GOAL)
+    if (capabilities.supportsInput("thread.review")) add(ComposerCommand.REVIEW)
+    if (capabilities.supportsInput("thread.compact")) add(ComposerCommand.COMPACT)
+}
+
+internal fun insertProjectPath(text: String, token: ComposerToken, path: String): TextFieldValue {
+    val reference = if (path.any { it.isWhitespace() }) "@\"$path\"" else "@$path"
+    val replacement = reference + if (text.getOrNull(token.end)?.isWhitespace() == true) "" else " "
+    return TextFieldValue(text.replaceRange(token.start, token.end, replacement), TextRange(token.start + reference.length + 1))
 }
 
 internal fun isShellCommandInput(message: String): Boolean = message.startsWith('!')
@@ -108,6 +117,22 @@ internal sealed interface ComposerPaletteEntry {
         override val key: String = "command:${command.name}"
         override val title: String = command.label
         override val description: String = command.description
+    }
+
+    data class SlashSkill(val name: String) : ComposerPaletteEntry {
+        override val key = "skill-command:$name"
+        override val title = "/$name"
+        override val description = when (name) {
+            "automation" -> "插入 AGY 自动化命令，需桌面识别"
+            "run-workflow" -> "插入 AGY 动态工作流命令，需桌面识别"
+            else -> "插入技能名称，需桌面识别"
+        }
+    }
+
+    data class ProjectPath(val path: String) : ComposerPaletteEntry {
+        override val key = "path:$path"
+        override val title = path.trimEnd('/').substringAfterLast('/')
+        override val description = path
     }
 
     data class Resource(
@@ -240,7 +265,8 @@ internal fun ComposerPalette(
                         ) {
                             Icon(
                                 when (entry) {
-                                    is ComposerPaletteEntry.Command -> Icons.Rounded.Description
+                                    is ComposerPaletteEntry.SlashSkill -> Icons.Rounded.AutoAwesome
+                                    is ComposerPaletteEntry.ProjectPath, is ComposerPaletteEntry.Command -> Icons.Rounded.Description
                                     is ComposerPaletteEntry.Resource -> when (entry.input) {
                                         is UserInputPart.Skill -> Icons.Rounded.AutoAwesome
                                         else -> Icons.Rounded.Apps

@@ -118,7 +118,8 @@ fun main(args: Array<String>)=runBlocking {
     reject("/engines/unknown",token)
     reject("/agy",token)
     if (args.getOrNull(1)=="synthetic") {
-        check(desktop.capabilities.submit)
+        check(desktop.capabilities.submit && desktop.capabilities.desktopModels)
+        check(desktop.capabilities.desktopDetails && !viewerEngine.capabilities.desktopFiles)
         val (control, initial)=directory(token,true)
         try {
             val third=initial.single { it.id!=desktop.id }
@@ -167,6 +168,8 @@ fun main(args: Array<String>)=runBlocking {
             check(api.resumeThread("special").optionalString("inputRevision")==null)
             val snapshot=api.resumeThread("one")
             check(ProtocolMapper.resumedThreadSnapshot(snapshot).summary.canAcceptDirectInput==true)
+            check(snapshot.requiredBoolean("desktopQueue"))
+            check(!api.resumeThread("special").requiredBoolean("desktopQueue"))
             original=snapshot.requiredString("inputRevision")
             val lost=runCatching{
                 ReceiptDelivery(store).submit("s","one",original,"测试文本\n第二行",false){ method,params ->
@@ -185,8 +188,22 @@ fun main(args: Array<String>)=runBlocking {
             check(store.tickets.isEmpty())
             check(runCatching{delivery.submit("s","one",original,"stale",false,request = writer::receiptRequest)}.isFailure)
             val api=AppServerApi(writer)
-            delivery.submit("s","two",api.resumeThread("two").requiredString("inputRevision"),"同名项目",false,request = writer::receiptRequest)
-            delay(1600)
+            val rev = api.resumeThread("two").requiredString("inputRevision")
+            val current = kotlinx.coroutines.flow.MutableStateFlow(ConversationState("s","test","two","two","test",
+                inputRevision = rev, desktopQueue = true))
+            var saved: String? = null
+            val outbox = DesktopOutbox(this@runBlocking, { saved }, { saved = it; true }, { current }, {}) { msg, send ->
+                writer.desktopRequest("two", msg, send)
+            }
+            try {
+                outbox.enqueue(DesktopMessage("同名项目", "pro", rev))
+                withTimeout(12000) { outbox.messages.first { it.firstOrNull()?.delivered == true } }
+                val updated = api.resumeThread("two").requiredString("inputRevision")
+                check(updated != rev)
+                current.value = current.value.copy(inputRevision = updated)
+                withTimeout(5000) { outbox.messages.first { it.isEmpty() } }
+                check(saved == "[]")
+            } finally { outbox.stop() }
             for(id in listOf("one","two")){
                 val snap=ProtocolMapper.resumedThreadSnapshot(api.resumeThread(id))
                 check(snap.turns.size==2)
@@ -194,6 +211,22 @@ fun main(args: Array<String>)=runBlocking {
                 check(items.size==2 && items.last() is ConversationItem.AgentMessage)
             }
         }
+        session(token){ writer ->
+            val api=AppServerApi(writer)
+            check(desktop.capabilities.desktopControl && !viewerEngine.capabilities.desktopControl)
+            for(action in listOf("steer","stop")){
+                val key=checkNotNull(api.resumeThread("one").desktopLive()?.key)
+                val params=buildJsonObject {
+                    put("threadId","one")
+                    put("key",key)
+                    put("action",action)
+                    if(action=="steer")put("text","本轮补充")
+                }
+                check(writer.request("desktop/control",params).jsonObject.requiredString("status")=="offered")
+                check(runCatching{writer.request("desktop/control",params)}.isFailure)
+            }
+        }
+        println("AGY JVM Hook integration OK: steer, stop, replay denied")
         println("AGY JVM write integration OK: viewer denied, lost receipt, reconnect, stale draft, two projects")
         return@runBlocking
     }
@@ -272,7 +305,7 @@ fun main(args: Array<String>)=runBlocking {
         val sample = checkViews(codex,"Codex").first()
         val features = StableFeatureApi(AppServerApi(codex))
         for (thread in listOf(null, sample.id)) {
-            val mentions = features.inputResources('@', sample.cwd, thread)
+            val mentions = features.inputResources('@', sample.cwd, thread, catalog.single { it.id == "codex" }.capabilities)
             check(mentions.failed.isEmpty()) { "Mention sources failed: " + mentions.failed }
             check(mentions.entries.all { it.kind == FeatureKind.APP || it.kind == FeatureKind.PLUGIN })
             check(codex.status.value is ConnectionStatus.Connected)

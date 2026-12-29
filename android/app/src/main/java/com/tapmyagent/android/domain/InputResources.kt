@@ -16,13 +16,21 @@ internal suspend fun StableFeatureApi.inputResources(
     trigger: Char,
     cwd: String?,
     threadId: String? = null,
+    capabilities: EngineCapabilities,
 ): InputResourceLoadResult = coroutineScope {
     val sources = when (trigger) {
         '@' -> listOf(FeatureArea.APPS, FeatureArea.PLUGINS)
         '$' -> listOf(FeatureArea.SKILLS)
         else -> return@coroutineScope InputResourceLoadResult()
     }
-    val results = sources.associateWith { source ->
+    val results = sources.filter {
+        when (it) {
+            FeatureArea.APPS -> capabilities.apps
+            FeatureArea.PLUGINS -> capabilities.plugins
+            FeatureArea.SKILLS -> capabilities.skills
+            else -> false
+        }
+    }.associateWith { source ->
         async {
             runSuspendCatching {
                 when (source) {

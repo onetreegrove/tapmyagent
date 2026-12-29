@@ -1,3 +1,6 @@
+import type { DesktopLive } from "./desktop-live";
+import { inspect, desktopFile, artifactRoot } from "./desktop-details";
+import { desktopSuggestions } from "./desktop-input";
 import { Desktop, running } from "./desktop";
 import { createHash } from "node:crypto";
 const signature=(x:unknown)=>createHash("sha256").update(JSON.stringify(x)).digest("hex");
@@ -10,9 +13,10 @@ function page<T>(rows:T[], p:any){
 export class DesktopAdapter {
     private cached?:ReturnType<Desktop["catalog"]>;
     private at=0;
-    constructor(readonly source:Desktop,readonly isRunning=running){}
+    constructor(readonly source:Desktop,readonly isRunning=running,readonly live?:DesktopLive){}
+    invalidate(){this.cached=undefined}
     catalog(){
-        if(!this.cached||Date.now()-this.at>1400){
+        if(!this.cached||Date.now()-this.at>700){
             this.cached=this.source.catalog();this.at=Date.now();
         }
         return this.cached;
@@ -25,16 +29,24 @@ export class DesktopAdapter {
     private snapshot(thread:ReturnType<DesktopAdapter["row"]>,writable:boolean){
         const turns=this.source.history(thread);
         let inputRevision:string|undefined;
-        if(writable && thread.status.type==="idle"){
+        if(writable && !thread.depth && !thread.archived && thread.status.type==="idle"){
             try{
                 const head=this.source.head(thread.id,false);
                 const last=turns.at(-1)?.items.at(-1);
-                if(head && head.step===thread.stepCount && head.cwd===thread.cwd &&
-                    last?.type==="agentMessage" && last.id==="step-"+(head.step-1) &&
-                    last.text===head.reply)inputRevision=head.revision;
+                if(head && head.step===thread.stepCount && head.cwd===thread.cwd && !thread.stopped){
+                    const published=head.stopped
+                        ? last?.type==="userMessage" && last.id==="step-"+head.stopped.index &&
+                            last.content?.[0]?.text===head.stopped.text
+                        : last?.type==="agentMessage" && last.id==="step-"+(head.step-1) &&
+                            last.text===head.reply;
+                    if(published)inputRevision=head.revision;
+                }
             }catch{ /* publish read-only until all desktop indexes agree */ }
         }
-        return {turns,inputRevision,revision:signature([thread,writable,inputRevision,turns])};
+        const desktopLive=writable && !thread.archived && !thread.depth && !thread.stopped &&
+            this.catalog().projects.some(p=>p.id===thread.projectId && p.ordinary)
+            ? this.live?.snapshot(thread.id,thread.status.type==="active"):undefined;
+        return {turns,inputRevision,desktopLive,revision:signature([thread,writable,inputRevision,turns,desktopLive])};
     }
     revision(id:string,writable=false){
         const row=this.catalog().threads.find(t=>t.id===id);
@@ -51,15 +63,35 @@ export class DesktopAdapter {
             return page(projects.map(x=>({id:x.id,name:x.name,roots:x.folders.map(path=>({path}))})),p);
         }
 
+        if(["desktop/inspect","fs/getMetadata","fs/readFile"].includes(method)){
+            const thread=this.row(p.threadId);
+            const {threads,projects}=this.catalog();
+            const project=projects.find(x=>x.id===thread.projectId);
+            const roots=project?.ordinary?project.folders:[];
+            if(method==="desktop/inspect" && p.section==="events")
+                return {data:this.live?.history(thread.id)??[]};
+            if(method==="desktop/inspect")return inspect(this.source,thread,threads,roots,p.section,p.query);
+            const path=typeof p.path==="string" && p.path.startsWith("/__agy_project__/") && roots.length===1?
+                roots[0]+"/"+p.path.slice("/__agy_project__/".length):p.path;
+            return desktopFile([...roots,artifactRoot(this.source,thread.id)],path,method==="fs/readFile");
+        }
+        if(method==="input/paths" || method==="input/slashSkills"){
+            if(!writable || !this.isRunning())throw Error("当前不可续聊");
+            const row=this.row(p.threadId);
+            const project=this.catalog().projects.find(x=>x.id===row.projectId);
+            if(!project?.ordinary || row.depth || row.archived)throw Error("当前项目不可用");
+            return desktopSuggestions(this.source.base,project.folders,method==="input/slashSkills",p.query);
+        }
         if(method==="thread/list"){
             const q=String(p.searchTerm||"").toLowerCase();
-            const rows=p.archived||p.ancestorThreadId?[]:this.catalog().threads.filter(t=>
+            const rows=this.catalog().threads.filter(t=>
+                !!p.archived===t.archived && (p.ancestorThreadId?t.parentThreadId===p.ancestorThreadId:!t.depth) &&
                 (p.projectId===undefined||t.projectId===p.projectId)&&(!p.cwd||t.cwd===p.cwd)&&(!p.includedThreadIds||p.includedThreadIds.includes(t.id))&&
                 (!q||(t.name+" "+t.cwd).toLowerCase().includes(q)));
             if(p.sortDirection==="asc")rows.reverse();
             return page(rows,p);
         }
-        if(method==="thread/loaded/list")return page(this.catalog().threads.filter(t=>t.status.type==="active"||watch.has(t.id)).map(t=>t.id),p);
+        if(method==="thread/loaded/list")return page(this.catalog().threads.filter(t=>!t.depth && !t.archived && (t.status.type==="active"||watch.has(t.id))).map(t=>t.id),p);
         if(["model/list","skills/list","thread/backgroundTerminals/list","thread/queue/list"].includes(method))return {data:[]};
         if(method==="account/read")return {account:null};
         if(method==="thread/goal/get")return {goal:null};
@@ -68,10 +100,12 @@ export class DesktopAdapter {
         const thread=this.row(p.threadId);
         if(method==="thread/read")return {thread};
         if(method==="thread/resume"){
-            const {turns,inputRevision,revision}=this.snapshot(thread,writable);
+            const {turns,inputRevision,revision,desktopLive}=this.snapshot(thread,writable);
             if(!watch.has(thread.id) && watch.size>=32)throw Error("已达到会话订阅上限");
             watch.set(thread.id,revision);
-            return {thread:{...thread,canAcceptDirectInput:!!inputRevision},inputRevision,cwd:thread.cwd,modelProvider:"agy-desktop",initialTurnsPage:page(turns.reverse(),p.initialTurnsPage||{})};
+            const project=this.catalog().projects.find(x=>x.id===thread.projectId);
+            const desktopQueue=!!project?.ordinary && !thread.depth && !thread.archived && !thread.stopped;
+            return {thread:{...thread,canAcceptDirectInput:!!inputRevision},inputRevision,desktopQueue,desktopLive,cwd:thread.cwd,modelProvider:"agy-desktop",initialTurnsPage:page(turns.reverse(),p.initialTurnsPage||{})};
         }
         const turns=this.source.history(thread);
         if(method==="thread/turns/list")return page(turns.reverse(),p);

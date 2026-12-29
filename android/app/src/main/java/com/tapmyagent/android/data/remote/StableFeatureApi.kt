@@ -30,6 +30,19 @@ import kotlinx.serialization.json.put
 class StableFeatureApi(
     private val api: AppServerApi,
 ) {
+    internal suspend fun searchProject(cwd: String, query: String): List<String> {
+        if (cwd.isBlank() || query.isBlank()) return emptyList()
+        val response = api.request(StableRpcMethod.FUZZY_FILE_SEARCH, buildJsonObject {
+            put("query", query)
+            put("roots", buildJsonArray { add(JsonPrimitive(cwd)) })
+        }).jsonObject
+        return response.requiredArray("files").map { item ->
+            val match = item.jsonObject
+            val path = match.requiredString("path").removePrefix(cwd.trimEnd('/') + "/")
+            if (match.requiredString("match_type") == "directory") path.trimEnd('/') + "/" else path
+        }.distinct().take(20)
+    }
+
     suspend fun models(): List<ModelOption> {
         val results = mutableListOf<ModelOption>()
         var cursor: String? = null

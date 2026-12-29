@@ -26,13 +26,22 @@ internal class ReadingCache(context: Context, private val cipher: CredentialCiph
         lock.withLock { runCatching(operation).getOrNull() }
     }
 
-    suspend fun read(server: String, key: String): String? = io {
+    // Never treat a temporarily unavailable encryption key as an empty queue.
+    suspend fun readOutbox(server: String, key: String): String? = withContext(Dispatchers.IO) {
+        lock.withLock {
+            if (!file(server, key).exists()) null else decrypt(server, key)
+        }
+    }
+
+    suspend fun read(server: String, key: String): String? = io { decrypt(server, key) }
+
+    private fun decrypt(server: String, key: String): String {
         val file = file(server, key)
         val data = cipher.decrypt(Json.decodeFromString<EncryptedCredential>(file.readText()))
         val prefix = "$server\n$key\n"
         require(data.startsWith(prefix))
         file.setLastModified(System.currentTimeMillis())
-        data.substring(prefix.length)
+        return data.substring(prefix.length)
     }
 
     suspend fun write(server: String, key: String, data: String): Boolean = io {
@@ -53,7 +62,7 @@ internal class ReadingCache(context: Context, private val cipher: CredentialCiph
 
     suspend fun remove(server: String, thread: String) = io { file(server, "chat:$thread").delete() }
     suspend fun clear(server: String, forget: Boolean = false) = io {
-        folder(server).listFiles().orEmpty().filter { forget || !(it.name.startsWith("phrases-") || it.name.startsWith("path-")) }
+        folder(server).listFiles().orEmpty().filter { forget || !(it.name.startsWith("outbox-") || it.name.startsWith("phrases-") || it.name.startsWith("path-")) }
             .forEach { it.delete() }
     }
 }

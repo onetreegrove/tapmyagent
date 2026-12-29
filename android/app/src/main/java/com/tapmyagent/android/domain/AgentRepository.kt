@@ -221,6 +221,7 @@ class AgentRepository internal constructor(
     }
 
     private suspend fun removeTarget(serverId: String) {
+        outboxes.keys.filter { it.serverId == serverId }.forEach { outboxes.remove(it)?.stop() }
         connections.close(serverId)
         clearConnectionState(serverId)
         conversations.keys.filter { it.serverId == serverId }.forEach { conversations.remove(it) }
@@ -535,6 +536,65 @@ class AgentRepository internal constructor(
     }
 
     internal fun receiptPending(serverId: String, threadId: String) = receiptDelivery.pending(serverId, threadId)
+
+    private val outboxes = ConcurrentHashMap<ConversationKey, DesktopOutbox>()
+    internal fun desktopOutbox(serverId: String, threadId: String): DesktopOutbox =
+        outboxes.computeIfAbsent(ConversationKey(serverId, threadId)) {
+            val key = "outbox:$threadId"
+            DesktopOutbox(
+                applicationScope,
+                load = { cache.readOutbox(serverId, key) },
+                save = { cache.write(serverId, key, it) },
+                open = {
+                    connections.connection(serverId, true)
+                    openConversation(serverId, threadId)
+                },
+                release = { releaseConversation(serverId, threadId) },
+                request = { message, send ->
+                    val connection = connections.connection(serverId, false).connection
+                    connection.desktopRequest(threadId, message, send)
+                },
+            )
+        }
+
+    internal suspend fun desktopControl(serverId: String, threadId: String, key: String, text: String?): String {
+        val connection = connections.connection(serverId, false).connection
+        return connection.request("desktop/control", buildJsonObject {
+            put("threadId", threadId)
+            put("key", key)
+            put("action", if (text == null) "stop" else "steer")
+            if (text != null) put("text", text)
+        }, timeoutMillis = 55_000L).jsonObject.requiredString("status")
+    }
+
+    internal suspend fun desktopInspect(serverId: String, threadId: String, section: String, query: String): List<JsonObject> {
+        val connection = connections.connection(serverId, false).connection
+        return connection.request("desktop/inspect", buildJsonObject {
+            put("threadId", threadId)
+            put("section", section)
+            put("query", query)
+        }).jsonObject.requiredArray("data").map { it.jsonObject }
+    }
+
+    internal suspend fun fileApi(serverId: String, threadId: String): AppServerApi {
+        val connection = connections.connection(serverId, false).connection
+        return AppServerApi(connection, threadId.takeIf { connection.capabilities?.desktopFiles == true })
+    }
+
+    internal suspend fun desktopSuggestions(
+        serverId: String, threadId: String, trigger: Char, query: String,
+    ): List<String> {
+        val method = when (trigger) {
+            '@' -> "input/paths"
+            '/' -> "input/slashSkills"
+            else -> return emptyList()
+        }
+        val connection = connections.connection(serverId, false).connection
+        return connection.request(method, buildJsonObject {
+            put("threadId", threadId)
+            put("query", query)
+        }).jsonObject.requiredArray("data").map { it.jsonObject.requiredString("name") }
+    }
 
     internal suspend fun submitWithReceipt(
         serverId: String, threadId: String, revision: String?, text: String, checkOnly: Boolean,
@@ -1059,10 +1119,16 @@ class AgentRepository internal constructor(
     suspend fun modelProviderCapabilities(serverId: String): FeatureActionResult =
         StableFeatureApi(api(serverId)).modelProviderCapabilities()
 
+    internal suspend fun searchProject(serverId: String, cwd: String, query: String): List<String> {
+        if (servers.value.find { it.id == serverId }?.engine?.capabilities?.files != true) return emptyList()
+        return StableFeatureApi(api(serverId)).searchProject(cwd, query)
+    }
+
     internal suspend fun inputResources(
         serverId: String, trigger: Char, cwd: String?, threadId: String? = null,
     ): InputResourceLoadResult = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        StableFeatureApi(api(serverId)).inputResources(trigger, cwd, threadId)
+        val caps = servers.value.find { it.id == serverId }?.engine?.capabilities ?: return@withContext InputResourceLoadResult()
+        StableFeatureApi(api(serverId)).inputResources(trigger, cwd, threadId, caps)
     }
 
     suspend fun featureCatalog(
@@ -1573,6 +1639,7 @@ class AgentRepository internal constructor(
         failOnError: Boolean = false,
         restoring: AppServerConnection? = null,
     ) {
+        val beforeRefresh = state.value
         val buffer = beginConversationEventBuffer(key)
         val backgroundRefresh = terminals.beginBackgroundTerminalRefresh(key)
         state.updateState { it.copy(needsSync = true) }
@@ -1602,11 +1669,26 @@ class AgentRepository internal constructor(
                 val next = current.withRefreshedConversation(snapshot.toConversationState(server)).copy(errorMessage = null)
                 if (!server.engine.capabilities.runtimeTools) {
                     val revision = metadata.optionalString("inputRevision").takeIf { server.engine.capabilities.receipts }
-                    next.copy(inputRevision = revision, canAcceptDirectInput = revision != null && next.canAcceptDirectInput == true)
+                    next.copy(desktopLive = metadata.desktopLive().takeIf { server.engine.capabilities.desktopControl },
+                        desktopQueue = metadata["desktopQueue"] == JsonPrimitive(true), inputRevision = revision, canAcceptDirectInput = revision != null && next.canAcceptDirectInput == true)
                 } else next
             }
             removeRestoredItemUpdates(key, state.value)
             if (!server.engine.capabilities.runtimeTools) {
+                val current = state.value
+                if (current.parentThreadId == null && current.isRunning != beforeRefresh.isRunning) {
+                    val stopped = metadata.requiredObject("thread")["stopped"] == JsonPrimitive(true) || current.desktopLive?.failed == true
+                    val status = when {
+                        current.isRunning -> ThreadAttention.RUNNING
+                        stopped -> ThreadAttention.FAILED
+                        else -> ThreadAttention.READY
+                    }
+                    setThreadAttention(key.serverId, key.threadId, status)
+                    if (!current.isRunning) notifyConversation(ConversationNotification(
+                        key.serverId, key.threadId, current.title,
+                        current.desktopLive?.label ?: if (stopped) "桌面任务已终止" else "桌面任务已结束", status,
+                    ))
+                }
                 pendingResumeGoalSnapshots.remove(key)
                 terminals.cancelBackgroundTerminalRefresh(key, backgroundRefresh)
                 return

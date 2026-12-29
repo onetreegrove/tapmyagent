@@ -43,6 +43,7 @@ internal fun resolveChatLink(destination: String, cwd: String): ChatLinkDestinat
     }
     val absolutePath = when {
         isAbsolutePath(decodedPath) -> normalizeAbsolutePath(decodedPath)
+        cwd.startsWith("agy://") -> normalizeAbsolutePath("/__agy_project__/$decodedPath")
         else -> normalizeAbsolutePath("${cwd.trimEnd('/', '\\')}/$decodedPath")
     } ?: return ChatLinkDestination.Invalid("无法基于会话目录解析文件链接：$value")
 

@@ -158,7 +158,7 @@ internal fun ActivityBrowser(
 
     Column(modifier.fillMaxHeight()) {
         if (!recent) {
-            DrawerSearchHeader(!caps.runtimeTools, state.searchTerm, state.showArchived,
+            DrawerSearchHeader(!caps.archives, state.searchTerm, state.showArchived,
                 viewModel::search, viewModel::setArchived, ::exitSearch, autoFocus = searching)
         }
         Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {

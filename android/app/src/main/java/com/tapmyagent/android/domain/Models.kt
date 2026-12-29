@@ -296,6 +296,8 @@ data class ConversationState(
     val agentNickname: String? = null,
     val agentRole: String? = null,
     val canAcceptDirectInput: Boolean? = null,
+    val desktopQueue: Boolean = false,
+    val desktopLive: DesktopLive? = null,
     val inputRevision: String? = null,
     val lockedSnapshotAt: Long? = null,
     val needsSync: Boolean = false,

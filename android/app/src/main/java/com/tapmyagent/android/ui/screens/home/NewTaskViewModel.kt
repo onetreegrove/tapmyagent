@@ -281,6 +281,11 @@ class NewTaskViewModel(
         return repository.readRemoteFilePreview(serverId, path)
     }
 
+    internal suspend fun searchProject(query: String): List<String> {
+        val current = state.value
+        return repository.searchProject(current.serverId ?: return emptyList(), current.cwd, query)
+    }
+
     internal suspend fun loadInputResources(trigger: Char): InputResourceLoadResult {
         val current = state.value
         val serverId = current.serverId ?: return InputResourceLoadResult()
@@ -302,7 +307,7 @@ class NewTaskViewModel(
     fun startConversation() {
         val current = mutableState.value
         if (current.isCreatingConversation) return
-        if (!current.limitedRuntime && isShellCommandInput(current.message)) {
+        if (repository.servers.value.find { it.id == current.serverId }?.engine?.capabilities?.shell == true && isShellCommandInput(current.message)) {
             val command = shellCommandFromInput(current.message)
             val validationError = shellCommandBlockReason(
                 message = current.message,

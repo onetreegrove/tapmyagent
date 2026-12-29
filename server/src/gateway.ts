@@ -121,18 +121,17 @@ export function serve(reg:Registry,engines:Engines,config:{
             }
         }
     });
-    // Bind TLS before starting any worker that owns a local socket.
-    engines.start();
     const polling=new Set<EngineAdapter>();
     let ticks=0;
-    const timer=setInterval(()=>{
+    function refresh(only?:EngineAdapter){
         const subscribers=new Map<EngineAdapter,Map<number,Peer>>();
-        ++ticks;
+        if(!only)++ticks;
         for(const ws of peers){
             try{
                 const d=ws.data;
                 if(!authorized(d)){ws.close(1008,"revoked");continue}
-                if(d.subscribed!==undefined && ticks%5===0){
+                if(only && d.adapter!==only)continue;
+                if(!only && d.subscribed!==undefined && ticks%10===0){
                     const previous=d.subscribed;
                     void engines.list(reg.find(d.token)!).then(list=>{
                         const current=JSON.stringify(list);
@@ -158,7 +157,10 @@ export function serve(reg:Registry,engines:Engines,config:{
                 for(const ws of group.values())ws.close(1011,"sync unavailable");
             }).finally(()=>polling.delete(adapter));
         }
-    },1600);
+    }
+    // Bind TLS before starting any worker that owns a local socket.
+    engines.start(refresh);
+    const timer=setInterval(refresh,800);
     timer.unref();
     return {port:server.port,async stop(){
         clearInterval(timer);

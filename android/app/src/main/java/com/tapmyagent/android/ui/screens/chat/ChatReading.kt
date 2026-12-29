@@ -207,12 +207,15 @@ internal fun readableText(source: String): String {
     }.joinToString("\n").trimEnd()
 }
 
-internal fun activityLabel(turn: ConversationTurn?): String {
+internal fun activityLabel(turn: ConversationTurn?, desktop: ConversationState? = null): String {
     if (turn == null) return "处理过程"
+    // Desktop history may still contain IN_PROGRESS rows after Stop or a turn change.
+    // Show progress only for the running turn in the same snapshot as the live bar.
+    val showProgress = desktop == null || (desktop.desktopTaskRunning && desktop.activeTurnId == turn.id)
     val commands = turn.items.count { it is ConversationItem.CommandExecution || it is ConversationItem.UserShellCommand }
     val files = turn.items.filterIsInstance<ConversationItem.FileChange>().flatMap { it.changes }.map { it.path }.distinct().size
     return listOfNotNull(when (turn.status) {
-        ConversationTurnStatus.IN_PROGRESS -> "处理中…"
+        ConversationTurnStatus.IN_PROGRESS -> if (showProgress) "处理中…" else "处理过程"
         ConversationTurnStatus.FAILED -> "处理失败"
         ConversationTurnStatus.INTERRUPTED -> "已停止"
         else -> "处理过程"

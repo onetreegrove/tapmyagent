@@ -11,6 +11,7 @@ import com.tapmyagent.android.domain.AgentRepository
 import com.tapmyagent.android.domain.ConnectionStatus
 import com.tapmyagent.android.domain.ConversationDraft
 import com.tapmyagent.android.domain.DraftAttachment
+import com.tapmyagent.android.domain.DesktopMessage
 import com.tapmyagent.android.domain.DraftKey
 import com.tapmyagent.android.domain.DraftRepository
 import com.tapmyagent.android.domain.DraftTarget
@@ -64,6 +65,7 @@ class ChatViewModel(
     internal val attention get() = repository.threadAttention
     internal fun viewed() = repository.markThreadViewed(serverId, threadId)
     internal val draftKey = DraftKey(serverId, DraftTarget.Thread(threadId))
+    internal val outbox by lazy { repository.desktopOutbox(serverId, threadId) }
     private val withdrawalState = queueWithdrawalCoordinator.state(draftKey)
     private val mutableState = MutableStateFlow(withdrawalState.value.let { withdrawal ->
         ChatUiState(
@@ -163,6 +165,10 @@ class ChatViewModel(
                 val conversation = repository.openConversation(serverId, threadId)
                 if (capabilities?.receipts == true) mutableState.update { it.copy(receiptPending = repository.receiptPending(serverId, threadId)) }
                 conversationOpened = true
+                if (capabilities?.receipts == true) {
+                    if (state.value.receiptPending) recoverReceipt()
+                    else runSuspendCatching { outbox.restore() }.onFailure(::showError)
+                }
                 ready.complete(Unit)
                 conversation.collectLatest { value ->
                     val initialDraft = if (draftInitialized) {
@@ -362,25 +368,101 @@ class ChatViewModel(
         scheduleDraft()
     }
 
-    fun submitWithReceipt(confirmedRevision: String?) {
-        val current = mutableState.value
-        val conversation = current.conversation ?: return
-        if (current.fromCache || capabilities?.receipts != true || current.isSendingDraft || current.connectionStatus !is ConnectionStatus.Connected) return
-        if (!current.receiptPending && current.draft.inputRevision != conversation.inputRevision) {
-            if (confirmedRevision == null || confirmedRevision != conversation.inputRevision) {
-                showError(IllegalArgumentException("会话再次更新，请核对最新回复"))
-                return
+    private var recovery: Job? = null
+    private fun recoverReceipt() {
+        if (recovery?.isActive == true) return
+        recovery = viewModelScope.launch {
+            while (state.value.receiptPending) {
+                delay(1500)
+                val current = state.value
+                if (current.fromCache || current.connectionStatus !is ConnectionStatus.Connected) continue
+                val draft = current.draft
+                val result = runSuspendCatching {
+                    repository.submitWithReceipt(serverId, threadId, null, draft.message, true) {
+                        if (state.value.draft == draft) {
+                            draftRepository.delete(draftKey)
+                            mutableState.update { it.copy(draft = ChatDraft()) }
+                        }
+                    }
+                }
+                if (!repository.receiptPending(serverId, threadId)) {
+                    mutableState.update { it.copy(receiptPending = false) }
+                    result.exceptionOrNull()?.let(::showError)
+                    outbox.restore()
+                } else delay(2500)
             }
-            updateDraft { it.copy(inputRevision = confirmedRevision) }
         }
-        val draft = mutableState.value.draft
-        submitDraft(draft) { delivered ->
-            try {
-                repository.submitWithReceipt(serverId, threadId, conversation.inputRevision, draft.message, current.receiptPending, delivered)
-                true
-            } finally {
-                mutableState.update { it.copy(receiptPending = repository.receiptPending(serverId, threadId)) }
-            }
+    }
+
+    internal suspend fun details(section: String, query: String) = repository.desktopInspect(serverId, threadId, section, query)
+
+    internal fun controlDesktop(key: String, stop: Boolean) {
+        val current = state.value
+        val conversation = current.conversation ?: return
+        if (current.isSendingDraft || current.receiptPending || current.fromCache || conversation.needsSync ||
+            !conversation.isRunning || !conversation.desktopQueue || conversation.desktopLive?.key != key ||
+            capabilities?.desktopControl != true || current.connectionStatus !is ConnectionStatus.Connected) return
+        val draft = current.draft
+        val text = if (stop) null else draft.message.trim()
+        if (text != null && (text.isBlank() || text.toByteArray().size > 8192 || '\u0000' in text || draft.attachments.isNotEmpty())) {
+            showError(IllegalArgumentException("本轮补充仅支持 8192 字节以内的纯文本"))
+            return
+        }
+        mutableState.update { it.copy(isSendingDraft = true) }
+        viewModelScope.launch {
+            val feedback = runSuspendCatching {
+                when (repository.desktopControl(serverId, threadId, key, text)) {
+                    "offered" -> {
+                        if (!stop && state.value.draft == draft) {
+                            updateDraft { it.copy(message = "", inputRevision = null) }
+                            flushDraft()
+                        }
+                        if (stop) "已向 AGY 请求停止，以桌面状态为准" else "补充已交给 AGY Hook，请查看会话结果"
+                    }
+                    "expired" -> "未执行，本轮已变化或等待超时"
+                    else -> "结果待确认，请查看桌面记录"
+                }
+            }.getOrElse { "未能确认操作，请核对桌面记录。不会自动重试" }
+            mutableState.update { it.copy(isSendingDraft = false, queueFeedback = feedback) }
+        }
+    }
+
+    internal fun sendDesktop(phrase: String? = null) {
+        val current = state.value
+        val conversation = current.conversation ?: return
+        if (!conversation.desktopQueue || current.isSendingDraft || current.receiptPending ||
+            current.connectionStatus !is ConnectionStatus.Connected || current.fromCache || capabilities?.submit != true) return
+        val draft = current.draft
+        val queued = conversation.isRunning || outbox.messages.value.isNotEmpty()
+        if (!queued && phrase == null && draft.inputRevision != null && draft.inputRevision != conversation.inputRevision) {
+            updateDraft { it.copy(inputRevision = conversation.inputRevision) }
+            showError(IllegalArgumentException("会话已更新，请查看最新回复后再发送"))
+            return
+        }
+        val revision = if (queued) null else conversation.inputRevision ?: return
+        val item = DesktopMessage((phrase ?: draft.message).trim(), draft.options.model, revision)
+        mutableState.update { it.copy(isSendingDraft = true) }
+        viewModelScope.launch {
+            runSuspendCatching {
+                outbox.enqueue(item)
+                if (phrase == null && state.value.draft == draft) {
+                    updateDraft { it.copy(message = "", inputRevision = null) }
+                    flushDraft()
+                }
+            }.onFailure(::showError)
+            mutableState.update { it.copy(isSendingDraft = false) }
+        }
+    }
+
+    internal fun withdrawDesktop(item: DesktopMessage, restore: Boolean) {
+        viewModelScope.launch {
+            runSuspendCatching {
+                val removed = outbox.withdraw(item.id)
+                if (restore) updateDraft { old ->
+                    old.copy(message = listOf(old.message, removed.text).filter { it.isNotBlank() }.joinToString("\n"),
+                        inputRevision = state.value.conversation?.inputRevision)
+                }
+            }.onFailure(::showError)
         }
     }
 
@@ -390,7 +472,7 @@ class ChatViewModel(
         if (current.conversation?.isViewOnly == true) return
         if (current.isSendingDraft || current.connectionStatus !is ConnectionStatus.Connected) return
         val draft = current.draft
-        if (capabilities?.runtimeTools == true && isShellCommandInput(draft.message)) {
+        if (capabilities?.shell == true && isShellCommandInput(draft.message)) {
             sendShellDraft(current, draft)
             return
         }
@@ -430,7 +512,7 @@ class ChatViewModel(
         if (current.conversation?.isViewOnly != false || current.isSendingDraft || current.isPreparingAttachment ||
             current.connectionStatus !is ConnectionStatus.Connected) return
         val draft = current.draft
-        if (isShellCommandInput(draft.message)) return
+        if (capabilities?.shell == true && isShellCommandInput(draft.message)) return
         val input = draft.toInput()
         if (input.isEmpty()) return
         submitDraft(draft, failureFeedback = "排队结果未确认，请刷新队列后再重试") { delivered ->
@@ -573,13 +655,13 @@ class ChatViewModel(
     }
 
     suspend fun getRemoteFileMetadata(path: String): RemoteFileMetadata =
-        repository.getRemoteFileMetadata(serverId, path)
+        repository.fileApi(serverId, threadId).getFileMetadata(path)
 
     suspend fun readRemoteFilePreview(path: String): ByteArray =
-        repository.readRemoteFilePreview(serverId, path)
+        repository.fileApi(serverId, threadId).readFilePreview(path)
 
     suspend fun downloadRemoteFile(path: String, output: OutputStream): Long =
-        repository.downloadRemoteFile(serverId, path, output)
+        repository.fileApi(serverId, threadId).downloadFile(path, output)
 
     fun compact() {
         if (mutableState.value.conversation?.isViewOnly == true) return
@@ -651,6 +733,14 @@ class ChatViewModel(
                 .onSuccess { mutableState.update { it.copy(goal = null) } }
                 .onFailure(::showError)
         }
+    }
+
+    internal suspend fun desktopSuggestions(trigger: Char, query: String) =
+        repository.desktopSuggestions(serverId, threadId, trigger, query)
+
+    internal suspend fun searchProject(query: String): List<String> {
+        val conversation = state.value.conversation ?: return emptyList()
+        return repository.searchProject(serverId, conversation.cwd, query)
     }
 
     internal suspend fun loadInputResources(trigger: Char): InputResourceLoadResult {

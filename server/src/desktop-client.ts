@@ -9,8 +9,9 @@ export class DesktopClient {
     private pending=new Map<number,Pending>();
     private stopped=false;
 
-    constructor(){
-        this.worker.onmessage=({data:{id,result,error}})=>{
+    constructor(onWake:()=>void){
+        this.worker.onmessage=({data:{id,result,error,wake}})=>{
+            if(wake){onWake();return}
             const job=this.pending.get(id);
             this.pending.delete(id);
             if(error!=null)job?.reject(Error(error));

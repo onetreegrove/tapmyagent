@@ -3,9 +3,10 @@ import type { Database } from "bun:sqlite";
 import type { Desktop } from "./desktop";
 import type { Device } from "./registry";
 
-export type Submission = {threadId:string, revision:string, text:string};
+export type Submission = {threadId:string, revision:string, text:string, model?:string};
 export type Outcome = "submitted" | "unknown" | "conflict";
 export interface Bridge {
+    models?:boolean;
     online():boolean;
     submit(request:Submission):Promise<Outcome>;
 }
@@ -15,6 +16,7 @@ type Receipt = {
 };
 const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
 const validId=(id:unknown)=>typeof id==="string" && /^[a-zA-Z0-9][a-zA-Z0-9-]{0,95}$/.test(id);
+export const validModel=(value:unknown)=>typeof value==="string" && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(value);
 export function validMessage(text:unknown):text is string {
     return typeof text==="string" && !!text && text===text.trim() && !text.includes("\0") &&
         Buffer.byteLength(text)<=8192 && Buffer.from(text).toString()===text;
@@ -32,6 +34,11 @@ export class Continuation {
         db.run("UPDATE agy_delivery SET status='unknown' WHERE status='sending'");
     }
     online(){return this.bridge.online()}
+    get models(){return !!this.bridge.models}
+    reconcilePending(){
+        const rows=this.db.query<Receipt,[]>("SELECT * FROM agy_delivery WHERE status IN ('sending','submitted','unknown')").all();
+        for(const row of rows)this.reconcile(row);
+    }
     private find(device:string,client:string){
         return this.db.query<Receipt,[string,string]>("SELECT * FROM agy_delivery WHERE device=? AND client=?").get(device,client);
     }
@@ -53,7 +60,7 @@ export class Continuation {
     }
     rpc(device:Device,method:string,p:any){
         if(device.role!=="operator")throw Error("只读设备不可续聊");
-        const {clientId,threadId,revision,text}=p;
+        const {clientId,threadId,revision,text,model}=p;
         if(typeof clientId!=="string" || !/^[a-f0-9-]{36}$/.test(clientId) || !validId(threadId))throw Error("消息标识无效");
         const prior=this.find(device.id,clientId);
         if(prior && prior.thread!==threadId)throw Error("消息标识冲突");
@@ -66,12 +73,14 @@ export class Continuation {
         }
         if(method!=="message/submit" || !validMessage(text) || typeof revision!=="string" ||
             !/^[a-f0-9]{64}$/.test(revision))throw Error("仅支持 8192 字节以内的文本");
+        if(model!==undefined && !validModel(model))throw Error("模型格式无效");
         const digest=hash(clientId+"\0"+text);
         if(prior){
             if(prior.status==="cancelled")return {status:prior.status};
             if(prior.digest!==digest || prior.revision!==revision)throw Error("消息标识冲突");
             return this.reconcile(prior);
         }
+        if(model!==undefined && !this.models)return {status:"conflict"};
         const pending=this.db.query<Receipt,[string]>("SELECT * FROM agy_delivery WHERE thread=? AND status IN ('sending','submitted','unknown')").get(threadId);
         if(pending && this.reconcile(pending).status!=="confirmed")return {status:"busy"};
         if(!this.online())return {status:"offline"};
@@ -83,7 +92,7 @@ export class Continuation {
         this.db.run("INSERT INTO agy_delivery VALUES(?,?,?,?,?,?,?,?)",
             [r.device,r.client,r.thread,r.project,r.revision,r.step,r.digest,r.status]);
         // Commit before dispatch. Status polling is read-only with respect to AGY.
-        void this.dispatch(r,{threadId,revision,text}).catch(()=>{ /* receipt remains reserved */ });
+        void this.dispatch(r,{threadId,revision,text,...(model?{model}:{})}).catch(()=>{ /* receipt remains reserved */ });
         return {status:"sending"};
     }
     private async dispatch(r:Receipt,request:Submission){

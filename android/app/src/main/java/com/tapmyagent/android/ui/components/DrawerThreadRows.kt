@@ -191,6 +191,10 @@ internal fun DrawerThreadItem(
                 append(" · ")
             }
             append(relativeTime(thread.recencyAt ?: thread.updatedAt))
+            if (draft == null && thread.preview.isNotBlank() && thread.preview != thread.title) {
+                append(" · ")
+                append(thread.preview.lineSequence().first())
+            }
         },
         selected = selected,
         nested = !showProject,

@@ -111,3 +111,16 @@ test("failed watch does not interrupt other threads and reports recovery",()=>{
     summary.run("UPDATE conversations_fts SET agent_step_byte_offsets=? WHERE conversation_id='one'",[Buffer.from("[[1,0]]")]);
     expect(subscriptions.dispatch({type:"poll"})).toEqual([{peer:1,threadId:"one",state:"changed"}]);
 });
+
+test("model selection is negotiated and pending work reconciles without manual checks", async()=>{
+    const {bridge,send,params,service,calls,reg}=setup();
+    expect(send({...params,model:"pro"}).status).toBe("conflict");
+    bridge.models=true;
+    expect(()=>send({...params,model:"--unexpected"})).toThrow();
+    expect(send({...params,model:"flash_lite"}).status).toBe("sending");
+    await Bun.sleep(5);
+    service.reconcilePending();
+    expect(calls[0].model).toBe("flash_lite");
+    expect(reg.db.query("SELECT status FROM agy_delivery").get()).toEqual({status:"confirmed"});
+    expect(calls.length).toBe(1);
+});

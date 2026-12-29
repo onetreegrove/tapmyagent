@@ -31,6 +31,21 @@ data class Engine(
 data class EngineCapabilities(private val features: Set<String> = emptySet()) {
     val nativeProjects get() = "project.list" in features
     val runtimeTools get() = "runtime.full" in features
+    fun supportsInput(feature: String) = runtimeTools && feature in features
+    val desktopModels get() = submit && "desktop.models" in features
+    val desktopDetails get() = "desktop.inspect" in features
+    val desktopControl get() = submit && "desktop.control" in features
+    val desktopAutomations get() = desktopDetails && "desktop.automations" in features
+    val desktopFiles get() = "desktop.files" in features
+    val archives get() = runtimeTools || "thread.archives" in features
+    val pathSuggestions get() = submit && "input.paths" in features
+    val slashSkills get() = submit && "input.slashSkills" in features
+    val shell get() = supportsInput("thread.shell")
+    val files get() = supportsInput("input.files")
+    val skills get() = supportsInput("input.skills")
+    val apps get() = supportsInput("input.apps")
+    val plugins get() = supportsInput("input.plugins")
+    val mentions get() = files || apps || plugins
     val modelSelection get() = "model.select" in features
     val account get() = "account.read" in features
     val newThreads get() = "thread.create" in features
@@ -45,6 +60,11 @@ data class EngineCapabilities(private val features: Set<String> = emptySet()) {
         "project/list" -> nativeProjects
         "activity/search" -> "activity.search" in features
         "activity/list" -> "activity.groups" in features && "activity.snapshots" in features
+        "fs/getMetadata", "fs/readFile" -> runtimeTools || desktopFiles
+        "desktop/inspect" -> desktopDetails
+        "desktop/control" -> desktopControl
+        "input/paths" -> pathSuggestions
+        "input/slashSkills" -> slashSkills
         "message/submit" -> submit
         "message/receipt" -> receipts
         "model/list" -> modelSelection

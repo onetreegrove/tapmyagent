@@ -46,12 +46,36 @@ internal suspend fun AppServerConnection.connectTestRuntime() {
 @OptIn(ExperimentalCoroutinesApi::class)
 class AppServerConnectionTest {
     @Test
+    fun projectSearchUsesNativeRankingAndOnlyCurrentRoot() = runTest {
+        val fixture = ConnectionFixture(coroutineContext)
+        try {
+            fixture.connection.connectTestRuntime()
+            val api = StableFeatureApi(AppServerApi(fixture.connection))
+            assertTrue(api.searchProject("", "src").isEmpty())
+            val result = async { api.searchProject("/work", "src") }
+            runCurrent()
+            val request = fixture.socket.requests.single()
+            assertEquals("fuzzyFileSearch", request.requiredString("method"))
+            assertEquals(Json.parseToJsonElement("""{"roots":["/work"],"query":"src"}"""), request["params"])
+            fixture.socket.respond(request, Json.parseToJsonElement("""
+                {"files":[
+                  {"path":"src","match_type":"directory","root":"/work","file_name":"src","score":3},
+                  {"path":"/work/src/a.kt","match_type":"file","root":"/work","file_name":"a.kt","score":2}
+                ]}
+            """))
+            assertEquals(listOf("src/", "src/a.kt"), result.await())
+        } finally {
+            fixture.connection.close()
+        }
+    }
+
+    @Test
     fun mentionsRequestOnlyInstalledResourcesAndKeepProjectAndThreadScope() = runTest {
         val fixture = ConnectionFixture(coroutineContext)
         try {
             fixture.connection.connectTestRuntime()
             val api = StableFeatureApi(AppServerApi(fixture.connection))
-            val result = async { api.inputResources('@', "/workspace/project", "thread-1") }
+            val result = async { api.inputResources('@', "/workspace/project", "thread-1", capabilities = inputCapabilities) }
             runCurrent()
             val requests = fixture.socket.requests.associateBy { it.requiredString("method") }
             assertEquals(setOf("app/installed", "plugin/installed"), requests.keys)
@@ -93,7 +117,7 @@ class AppServerConnectionTest {
         try {
             fixture.connection.connectTestRuntime()
             val api = StableFeatureApi(AppServerApi(fixture.connection))
-            val result = async { api.inputResources('@', null) }
+            val result = async { api.inputResources('@', null, capabilities = inputCapabilities) }
             runCurrent()
             val requests = fixture.socket.requests.associateBy { it.requiredString("method") }
             assertTrue(requests.values.all { it.requiredObject("params").isEmpty() })
@@ -116,11 +140,11 @@ class AppServerConnectionTest {
         try {
             fixture.connection.connectTestRuntime()
             val api = StableFeatureApi(AppServerApi(fixture.connection))
-            val old = async { api.inputResources('@', "/project") }
+            val old = async { api.inputResources('@', "/project", capabilities = inputCapabilities) }
             runCurrent()
             val late = fixture.socket.requests.toList()
             old.cancelAndJoin()
-            val skill = async { api.inputResources('$', "/project") }
+            val skill = async { api.inputResources('$', "/project", capabilities = inputCapabilities) }
             runCurrent()
             assertEquals(3, fixture.socket.requests.size)
             val request = fixture.socket.requests.last()
@@ -132,7 +156,7 @@ class AppServerConnectionTest {
                 ]}]}
             """))
             assertEquals("build", skill.await().entries.single().title)
-            assertTrue(api.inputResources('/', null).entries.isEmpty())
+            assertTrue(api.inputResources('/', null, capabilities = inputCapabilities).entries.isEmpty())
             assertEquals(3, fixture.socket.requests.size)
             assertEquals(ConnectionStatus.Connected, fixture.connection.status.value)
         } finally {
@@ -596,3 +620,7 @@ private class TestAppServerWebSocket(
         cancelled = true
     }
 }
+
+private val inputCapabilities = com.tapmyagent.android.domain.EngineCapabilities(
+    setOf("runtime.full", "input.apps", "input.plugins", "input.skills"),
+)

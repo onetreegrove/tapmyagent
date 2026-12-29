@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { stateDirectory as directory } from "./config";
 import { Desktop, home, running } from "./desktop";
-import { validMessage, type Submission, type Bridge, type Outcome } from "./continuation";
+import { validModel, validMessage, type Submission, type Bridge, type Outcome } from "./continuation";
 
 export { directory };
 const enabled=(dir:string)=>existsSync(join(dir,"agy-enabled"));
@@ -33,6 +33,7 @@ function listen(socket:Socket,onFrame:(v:any)=>void){
 
 // A single desktop-managed process connects out to a user-private Unix socket.
 export class SidecarBridge implements Bridge {
+    models=false;
     private peer?:Socket;
     private pending=new Map<string,(status:Outcome)=>void>();
     private server=createServer(socket=>{
@@ -40,12 +41,17 @@ export class SidecarBridge implements Bridge {
         this.peer=socket;
         writeFileSync(join(this.dir,"agy-connected"),"",{mode:0o600});
         listen(socket,({id,status})=>{
+            if(status==="models"){
+                this.models=true;
+                writeFileSync(join(this.dir,"agy-connected"),"models",{mode:0o600});
+                return;
+            }
             if(!["conflict","unknown","submitted"].includes(status))throw Error();
             this.pending.get(id)?.(status);
         });
         socket.once("close",()=>{
             if(this.peer!==socket)return;
-            this.peer=undefined;
+            this.peer=undefined;this.models=false;
             rmSync(join(this.dir,"agy-connected"),{force:true});
             for(const finish of this.pending.values())finish("unknown");
         });
@@ -58,7 +64,7 @@ export class SidecarBridge implements Bridge {
     }
     online(){return enabled(this.dir) && !!this.peer?.writable}
     submit(request:Submission):Promise<Outcome>{
-        if(!this.online())return Promise.resolve("conflict");
+        if(!this.online() || (request.model && !this.models))return Promise.resolve("conflict");
         return new Promise(resolve=>{
             const id=randomUUID();
             const timer=setTimeout(()=>this.pending.get(id)?.("unknown"),30000);
@@ -73,9 +79,9 @@ export class SidecarBridge implements Bridge {
     }
 }
 
-export function agentSend({threadId,text}:Submission):Promise<Outcome>{
+export function agentSend({threadId,text,model}:Submission):Promise<Outcome>{
     return new Promise(resolve=>{
-        const child=spawn(join(home,"antigravity/bin/agentapi"),["send-message","--as-user",threadId,text],
+        const child=spawn(join(home,"antigravity/bin/agentapi"),["send-message","--as-user",...(model?["--model="+model]:[]),threadId,text],
             {stdio:["ignore","pipe","ignore"],timeout:25000});
         let reply="";
         child.stdout.setEncoding("utf8").on("data",part=>{if(reply.length<65536)reply+=part});
@@ -93,9 +99,10 @@ export function connectDesktop(dir:string,desktop:Desktop,send:typeof agentSend)
     privatePath(dir,true);
     privatePath(path(dir));
     const socket=createConnection(path(dir));
+    socket.once("connect",()=>socket.write(JSON.stringify({status:"models"})+"\n"));
     listen(socket,({id,request})=>{
         const {threadId,text,revision}=request;
-        if(typeof threadId!=="string" || !validMessage(text) || typeof revision!=="string")throw Error();
+        if((request.model!==undefined && !validModel(request.model)) || typeof threadId!=="string" || !validMessage(text) || typeof revision!=="string")throw Error();
         const respond=(status:Outcome)=>{if(socket.writable)socket.write(JSON.stringify({id,status})+"\n")};
         try{
             if(!enabled(dir) || desktop.head(threadId)?.revision!==revision){respond("conflict");return}

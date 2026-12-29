@@ -12,6 +12,41 @@ import org.junit.Test
 
 class ComposerPaletteTest {
     @Test
+    fun desktopCompletionIsIndependentOfFullRuntime() {
+        val caps = com.tapmyagent.android.domain.EngineCapabilities(
+            setOf("message.receipt", "message.submit", "input.paths", "input.slashSkills"),
+        )
+        fun token(text: String) = com.tapmyagent.android.ui.projects.desktopToken(
+            TextFieldValue(text, TextRange(text.length)), caps,
+        )
+        assertTrue(!caps.runtimeTools && !caps.shell)
+        assertTrue(caps.supportsRequest("input/paths") && caps.supportsRequest("input/slashSkills"))
+        assertEquals("src", token("看 @src")?.query)
+        assertEquals("build", token("/build")?.query)
+        assertNull(token("/tmp/file"))
+        assertNull(token("看 /build"))
+        assertNull(token("!pwd"))
+        assertNull(token("$"))
+        assertTrue(!com.tapmyagent.android.domain.EngineCapabilities(setOf("input.paths")).supportsRequest("input/paths"))
+    }
+
+    @Test
+    fun nativeCommandsFollowEngineFeatures() {
+        val caps = com.tapmyagent.android.domain.EngineCapabilities(setOf("runtime.full", "thread.review", "input.files"))
+        assertEquals(listOf(ComposerCommand.REVIEW), composerCommands(caps))
+        assertTrue(caps.mentions && !caps.skills && !caps.shell)
+        assertTrue(composerCommands(com.tapmyagent.android.domain.EngineCapabilities(setOf("message.submit"))).isEmpty())
+    }
+
+    @Test
+    fun fileInsertionPreservesFollowingTextAndClosesPalette() {
+        val input = "看 @doc 然后修改"
+        val next = insertProjectPath(input, requireNotNull(activeComposerToken(input, 6)), "my docs/")
+        assertEquals("看 @\"my docs/\" 然后修改", next.text)
+        assertNull(activeComposerToken(next.text, next.selection.start))
+    }
+
+    @Test
     fun `识别末尾快捷输入并移除令牌`() {
         val input = "请处理这个问题 ${'$'}des"
         val token = requireNotNull(activeComposerToken(input))
@@ -47,10 +82,10 @@ class ComposerPaletteTest {
     }
 
     @Test
-    fun `通过 phrase 命令打开快捷短语`() {
+    fun `快捷短语仅从工具菜单打开`() {
         val entries = composerPaletteEntries(ComposerToken(0, 5, '/', "phra"), emptyList())
 
-        assertEquals(ComposerCommand.PHRASE, (entries.single() as ComposerPaletteEntry.Command).command)
+        assertTrue(entries.isEmpty())
     }
 
     @Test
@@ -97,10 +132,10 @@ class ComposerPaletteTest {
     }
 
     @Test
-    fun `Shell 命令可以从斜杠面板发现`() {
+    fun `Shell 使用感叹号入口`() {
         val entries = composerPaletteEntries(ComposerToken(0, 3, '/', "she"), emptyList())
 
-        assertEquals(ComposerCommand.SHELL, (entries.single() as ComposerPaletteEntry.Command).command)
+        assertTrue(entries.isEmpty())
     }
 
     @Test

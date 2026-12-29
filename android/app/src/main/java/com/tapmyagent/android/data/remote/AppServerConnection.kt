@@ -129,7 +129,7 @@ class AppServerConnection internal constructor(
                 return requestOnce(method, params, timeoutMillis)
             } catch (error: RpcException) {
                 attempt += 1
-                if (method == "message/submit" || method == "device/pair" || error.code != SERVER_OVERLOADED || attempt >= MAX_OVERLOAD_ATTEMPTS) throw error
+                if (method == "desktop/control" || method == "message/submit" || method == "device/pair" || error.code != SERVER_OVERLOADED || attempt >= MAX_OVERLOAD_ATTEMPTS) throw error
                 delay((OVERLOAD_BASE_DELAY_MILLIS shl (attempt - 1)) + Random.nextLong(100))
             }
         }

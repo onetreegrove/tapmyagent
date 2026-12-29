@@ -54,6 +54,7 @@ enum class StableRpcMethod(val wireName: String) {
     PLUGIN_SHARE_DELETE("plugin/share/delete"),
     PLUGIN_INSTALL("plugin/install"),
     PLUGIN_UNINSTALL("plugin/uninstall"),
+    FUZZY_FILE_SEARCH("fuzzyFileSearch"),
     APP_LIST("app/list"),
     APP_INSTALLED("app/installed"),
     FS_GET_METADATA("fs/getMetadata"),
@@ -85,6 +86,7 @@ enum class StableRpcMethod(val wireName: String) {
 
 class AppServerApi(
     private val connection: AppServerConnection,
+    private val fileThread: String? = null,
 ) {
     suspend fun loadedThreads(cursor: String?): JsonObject = connection.request(
         "thread/loaded/list",
@@ -352,7 +354,7 @@ class AppServerApi(
     suspend fun getFileMetadata(path: String): RemoteFileMetadata {
         val response = request(
             StableRpcMethod.FS_GET_METADATA,
-            buildJsonObject { put("path", path) },
+            buildJsonObject { put("path", path); fileThread?.let { put("threadId", it) } },
         ).jsonObject
         return RemoteFileMetadata(
             isDirectory = response.requiredBoolean("isDirectory"),
@@ -384,7 +386,7 @@ class AppServerApi(
         return transfer.readChecked(metadata.sizeBytes) {
             request(
                 StableRpcMethod.FS_READ_FILE,
-                buildJsonObject { put("path", path) },
+                buildJsonObject { put("path", path); fileThread?.let { put("threadId", it) } },
             ).jsonObject.requiredString("dataBase64")
         }
     }

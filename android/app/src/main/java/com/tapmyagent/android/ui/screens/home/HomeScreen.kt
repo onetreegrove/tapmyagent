@@ -2,6 +2,7 @@
 
 package com.tapmyagent.android.ui.screens.home
 
+import com.tapmyagent.android.domain.EngineCapabilities
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -93,7 +94,6 @@ import com.tapmyagent.android.ui.components.SettingDescription
 import com.tapmyagent.android.ui.components.navigationAttention
 import com.tapmyagent.android.ui.ratelimits.RateLimitsUiState
 import com.tapmyagent.android.ui.quickphrases.QuickPhraseViewModel
-import com.tapmyagent.android.ui.screens.chat.ComposerCommand
 import com.tapmyagent.android.ui.screens.chat.ChatImageLoader
 import com.tapmyagent.android.ui.screens.chat.ChatImagePreviewDialog
 import com.tapmyagent.android.ui.screens.chat.ChatImageSource
@@ -101,13 +101,6 @@ import com.tapmyagent.android.ui.screens.chat.ConversationComposer
 import com.tapmyagent.android.ui.screens.chat.ConversationFloatingHeader
 import com.tapmyagent.android.ui.screens.chat.ShellCommandTarget
 import com.tapmyagent.android.ui.screens.chat.composerModelLabel
-
-private val NewTaskComposerCommands = listOf(
-    ComposerCommand.SHELL,
-    ComposerCommand.PHRASE,
-    ComposerCommand.SETTINGS,
-    ComposerCommand.ATTACH,
-)
 
 internal const val PROJECT_OPTION_PAGE_SIZE = 8
 
@@ -266,6 +259,8 @@ fun HomeScreen(
                 )
             }
             else -> NewTaskContent(
+                capabilities = features,
+                onSearchProject = newTaskViewModel::searchProject,
                 limitedRuntime = limitedRuntime,
                 imageLoader = imageLoader,
                 onPreviewImage = { source ->
@@ -361,6 +356,8 @@ fun HomeScreen(
 
 @Composable
 private fun NewTaskContent(
+    capabilities: EngineCapabilities,
+    onSearchProject: suspend (String) -> List<String>,
     limitedRuntime: Boolean,
     imageLoader: ChatImageLoader,
     onPreviewImage: (ChatImageSource) -> Unit,
@@ -452,7 +449,7 @@ private fun NewTaskContent(
                 imageLoader = imageLoader,
                 onPreviewImage = onPreviewImage,
                 draftKey = draftKey, project = cwd,
-                shellTarget = if (limitedRuntime) null else ShellCommandTarget(serverName, cwd),
+                shellTarget = if (!capabilities.shell) null else ShellCommandTarget(serverName, cwd),
                 permissionControl = permissionControl,
                 isRunning = false,
                 message = message,
@@ -466,7 +463,9 @@ private fun NewTaskContent(
                 } else {
                     "服务器已断开"
                 },
-                commands = if (limitedRuntime) NewTaskComposerCommands.filterNot { it == ComposerCommand.SHELL } else NewTaskComposerCommands,
+                commands = emptyList(),
+                capabilities = capabilities,
+                onSearchProject = onSearchProject,
                 onLoadResources = onLoadResources,
                 onAddQuickPhrase = onAddQuickPhrase,
                 onUpdateQuickPhrase = onUpdateQuickPhrase,

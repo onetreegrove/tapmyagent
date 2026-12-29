@@ -80,6 +80,8 @@ export PATH="$HOME/.local/bin:$PATH"
 | `tapmyagent pair --read-only` | 生成仅能查看 AGY 的配对码。 |
 | `tapmyagent devices` | 列出设备编号、角色和配对时间。 |
 | `tapmyagent revoke 设备编号` | 撤销指定设备的全部入口，断开对应连接，同时作废未用的配对码。 |
+| `tapmyagent agy-hooks-enable` | 续聊开启后配置原生事件和本轮控制。重新加载 AGY 生效。 |
+| `tapmyagent agy-hooks-disable` | 关闭本轮控制并移除本项目的 Hook，保留续聊和配对。 |
 | `tapmyagent agy-enable` | 注册并启用桌面续聊扩展。需要先启动网关。 |
 | `tapmyagent agy-disable` | 停用并移除本扩展。不会取消已提交给桌面的任务。 |
 | `tapmyagent agy-pending` | 列出待核对的消息 ID、会话前缀和状态。 |
@@ -193,7 +195,7 @@ python3.13 -I scripts/setup-server.py
 
 ## 核对续聊回执
 
-手机显示「核对」时，先在原会话点击 **核对** 并保留草稿。不要换入口重复发送。若仍无法确认，在对应网关运行 `agy-pending`，对照 Mac 上同一会话的完整历史和任务状态。
+test.22 会自动查询原回执。旧版手机如显示「核对」，先在原会话点击 **核对** 并保留草稿。不要换入口重复发送。若仍无法确认，在对应网关运行 `agy-pending`，对照 Mac 上同一会话的完整历史和任务状态。
 
 | 回执 | 含义 |
 | --- | --- |
@@ -201,7 +203,7 @@ python3.13 -I scripts/setup-server.py
 | `submitted` | 已提交给桌面，等历史同步确认。 |
 | `unknown` | 结果暂时无法判定，不代表发送失败。 |
 
-只有确定没有在途请求、且能判断消息是否送达时，才停止对应网关，使用 `agy-resolve` 标记结果。已送达选 `confirmed`，确定未送达选 `cancelled`。使用 **消息 ID**，不要填设备编号或会话前缀。完成后执行 `start`，回手机再次核对。无法判断时保留待核对状态。
+只有确定没有在途请求、且能判断消息是否送达时，才停止对应网关，使用 `agy-resolve` 标记结果。已送达选 `confirmed`，确定未送达选 `cancelled`。使用 **消息 ID**，不要填设备编号或会话前缀。完成后执行 `start`，回手机重新打开会话等待自动确认。无法判断时保留待核对状态。
 
 ## 常见问题
 

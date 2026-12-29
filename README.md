@@ -2,7 +2,9 @@
 
 TapMyAgent 让你从 Android 手机上查看和操作 Mac 上的 AI 编程助手。Codex 复用共享实例，Antigravity（AGY）支持读取桌面项目、查看历史，并在启用桌面扩展后继续空闲的普通项目会话。
 
-**0.1.6-test.20 将引擎切换和各引擎任务数统一放在侧边栏底部的服务器菜单中。** 已使用 test.16 网关的用户只需覆盖安装 Android 预览版。更早版本请同步升级网关，使用 `tapmyagent engines` 确认引擎带有 `activity.search`。保留 test.10 及以后网关的设备数据库和证书，手机覆盖安装后可继续使用原配对。
+**0.1.6-test.23 加入 AGY 原生 Hook、自动化会话浏览和官方远控入口。** 先更新网关与 Android，再在 Mac 上执行 `tapmyagent agy-hooks-enable` 并重新加载 AGY。需先开启桌面续聊。升级时保留设备数据库和证书，手机可沿用原配对。[功能与验收](docs/continuation.md)
+
+输入框按网关返回的引擎能力显示候选。请同步升级网关和 Android，旧网关未声明的输入能力会隐藏。Codex 支持 `@关键词` 搜索项目文件、目录、已安装应用和插件，`$` 选择技能，已有会话中用 `/` 选择目标、审查或压缩。用 `!` 进入服务端 Shell。快捷短语和附件在加号菜单中，模型设置在输入框下方。AGY 可写会话支持 `@关键词` 补全项目路径、行首 `/` 补全技能名、动态工作流和自动化命令，选中后按文本发送。详见[AGY 输入补全](docs/continuation.md#输入补全)。
 
 仓库名为 `tapmyagent`。Android 正式版使用 `com.tapmyagent.android`，预览版使用 `com.tapmyagent.android.preview`。新应用与旧版可同时安装，首次使用需重新配对，旧版的本地草稿和凭据不会自动迁移。
 

@@ -1,5 +1,7 @@
 import {Engines, type EngineAdapter} from "../../server/src/engines";
 import {desktopEngine} from "../../server/src/builtins";
+import {DesktopLive} from "../../server/src/desktop-live";
+import {exchange,serveHooks} from "../../server/src/agy-hook";
 import {DesktopService} from "../../server/src/desktop-service";
 // Only the desktop model call is replaced. Everything else runs over the actual local transports.
 import { Registry } from "../../server/src/registry";
@@ -18,9 +20,27 @@ const f=fixture();
 const reg=new Registry(":memory:");
 writeFileSync(join(f.dir,"agy-enabled"),"");
 const bridge=new SidecarBridge(f.dir);
+let stage=0;
+const replies:object[]=[];
+const live=new DesktopLive(id=>f.desktop.activeTurn(id),()=>queueMicrotask(()=>{
+    if(live.snapshot("one",true)?.waiting){
+        const event=stage++===0?"PreInvocation":"PostInvocation";
+        void exchange({id:"one",root:"one",event,num:1},f.dir).then(reply=>replies.push(reply));
+    }
+}));
+const hooks=serveHooks(live,()=>bridge.online(),f.dir);
+const adapter=new DesktopAdapter(f.desktop,()=>true,live);
 try{
     await Bun.sleep(100);
-    const peer=connectDesktop(f.dir,f.desktop,f.append);
+    const peer=connectDesktop(f.dir,f.desktop,async request=>{
+        const result=await f.append(request);
+        if(request.threadId==="two"){
+            f.summary.exec("UPDATE conversation_summaries SET status='CASCADE_RUN_STATUS_RUNNING' WHERE conversation_id='one'");
+            await exchange({id:"one",root:"one",event:"PreInvocation",num:0},f.dir);
+            adapter.invalidate();
+        }
+        return result;
+    });
     await once(peer,"connect");
     await Bun.sleep(100);
     assert(bridge.online());
@@ -37,7 +57,7 @@ try{
         }
     };
     const service=serve(reg,new Engines([
-        desktopEngine(new DesktopService(reg,new DesktopAdapter(f.desktop,()=>true),writer)),extra
+        desktopEngine(new DesktopService(reg,adapter,writer)),extra
     ]),{
         host:"127.0.0.1",port:0,cert:secret(join(tlsDirectory,"tls.pem")),key:secret(join(tlsDirectory,"tls.key"))
     });
@@ -50,5 +70,7 @@ try{
         assert.deepEqual(f.calls.map(r=>r.threadId),["one","two"]);
         assert.equal(f.calls[0].text,"测试文本\n第二行");
         assert.equal(f.calls[1].text,"同名项目");
+        assert.equal(f.calls[1].model,"pro");
+        assert.deepEqual(replies,[{injectSteps:[{userMessage:"本轮补充"}]},{terminationBehavior:"terminate"}]);
     }finally{await service.stop();peer.destroy()}
-}finally{bridge.close();reg.db.close();f.close()}
+}finally{hooks.close();live.close();bridge.close();reg.db.close();f.close()}

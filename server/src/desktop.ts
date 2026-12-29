@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { Database, constants } from "bun:sqlite";
 import { pathToFileURL } from "node:url";
-import { existsSync } from "node:fs";
+import { existsSync, renameSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { desktopVersion, desktopPlist, desktopHome } from "./config";
+import { desktopVersion, desktopPlist, desktopHome, stateDirectory } from "./config";
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 
@@ -19,7 +20,7 @@ export function running() {
     catch { return false }
 }
 const decode=(bytes:Uint8Array)=>new TextDecoder("utf-8",{fatal:true}).decode(bytes);
-function read<T>(path:string, fn:(db:Database)=>T):T {
+export function read<T>(path:string, fn:(db:Database)=>T):T {
     const stat=lstatSync(path);
     if(!stat.isFile()||stat.uid!==process.getuid!())throw Error("数据库文件异常");
     const wal=existsSync(path+"-wal");
@@ -95,7 +96,7 @@ export function turnsOf(messages:Message[],active:boolean){
     return turns;
 }
 export class Desktop {
-    constructor(readonly base=home, readonly getVersion=installedVersion){}
+    constructor(readonly base=home, readonly getVersion=installedVersion, private state=stateDirectory){}
     get index(){return join(this.base,"antigravity/conversation_summaries.db")}
     private verifiedUntil=0;
     check(fresh=false){
@@ -122,22 +123,69 @@ export class Desktop {
     catalog(){
         this.check();
         const projects=this.projects();
-        const rows=read(this.index,db=>db.query<any,[]>(
-          "SELECT conversation_id,project_id,title,last_modified_time,not_fully_idle,status,step_count FROM conversation_summaries "+
-          "WHERE source='' AND app_data_dir='antigravity' AND nesting_depth=0 AND step_count>0 ORDER BY last_modified_time DESC,conversation_id"
-        ).all());
+        const rows=read(this.index,db=>{
+            const has=(table:string,name:string)=>db.query<any,[]>("PRAGMA table_info("+table+")").all().some(c=>c.name===name);
+            const extras=["preview","parent_conversation_id","agent_name","killed"]
+                .filter(name=>has("conversation_summaries",name)).map(name=>","+name).join("");
+            const archive=has("conversations_fts","archived")?
+                ",conversation_id IN (SELECT conversation_id FROM conversations_fts WHERE archived=1) AS archived":"";
+            return db.query<any,[]>(
+                "SELECT conversation_id,project_id,title,last_modified_time,not_fully_idle,status,step_count,nesting_depth"+extras+archive+
+                " FROM conversation_summaries WHERE source='' AND app_data_dir='antigravity' AND step_count>0 ORDER BY last_modified_time DESC,conversation_id"
+            ).all();
+        });
         const threads=rows.flatMap(r=>{
             const id=r.conversation_id,project=projects.get(r.project_id);
             if(!project||!/^[-a-z0-9]{1,96}$/i.test(id))return [];
             const at=Math.floor(Date.parse(r.last_modified_time)/1000)||0;
             const active=!!r.not_fully_idle||r.status==="CASCADE_RUN_STATUS_RUNNING";
-            return [{id,sessionId:id,projectId:project.id,cwd:project.path,name:String(r.title||"桌面会话").slice(0,250),preview:"",
+            return [{id,sessionId:id,projectId:project.id,cwd:project.path,name:String(r.title||"桌面会话").slice(0,250),preview:String(r.preview||"").slice(0,300),
+                archived:!!r.archived,depth:Number(r.nesting_depth),parentThreadId:r.parent_conversation_id||null,
+                agentNickname:r.agent_name||null,stopped:!!r.killed,
                 createdAt:at,updatedAt:at,recencyAt:at,historyMode:"paginated",modelProvider:"agy-desktop",
                 canAcceptDirectInput:false,source:"app",status:{type:active?"active":"idle",activeFlags:[]},stepCount:r.step_count}];
         });
         return {threads,projects:[...projects.values()]};
     }
     // Fresh reads on both sides of the gateway/sidecar boundary. Never use the catalog cache to write.
+    activeTurn(id:string){
+        this.check(true);
+        if(!/^[a-zA-Z0-9-]{1,96}$/.test(id))return null;
+        const {threads,projects}=this.catalog();
+        const t=threads.find(t=>t.id===id);
+        if(!t || t.depth || t.stopped || t.archived || t.status.type!=="active" ||
+            !projects.some(p=>p.id===t.projectId && p.ordinary))return null;
+        const step=read(join(this.base,"antigravity/conversations",id+".db"),db=>
+            db.query<{idx:number},[]>("SELECT idx FROM steps WHERE step_type=14 ORDER BY idx DESC LIMIT 1").get());
+        return step && Number.isSafeInteger(step.idx)?JSON.stringify([t.projectId,step.idx]):null;
+    }
+    // A stop after a tool can leave no public assistant reply. Bind the
+    // native terminal event to this exact conversation, project and step.
+    private stopPath(id:string){return join(this.state,"agy-stop-"+id+".json")}
+    recordStop(id:string,turn:string){
+        if(!/^[a-zA-Z0-9-]{1,96}$/.test(id))return;
+        const last=read(join(this.base,"antigravity/conversations",id+".db"),db=>
+            db.query<any,[]>("SELECT idx,step_type,status,(SELECT max(idx) FROM steps WHERE step_type=14) AS input FROM steps ORDER BY idx DESC LIMIT 1").get());
+        if(!last || last.status!==3 || ![14,132].includes(last.step_type) || !Number.isSafeInteger(last.input))return;
+        const [project,input]=JSON.parse(turn);
+        if(input!==last.input || typeof project!=="string")return;
+        const target=this.stopPath(id),tmp=target+"."+randomUUID();
+        writeFileSync(tmp,JSON.stringify({id,project,input,step:last.idx+1}),{flag:"wx",mode:0o600});
+        renameSync(tmp,target);
+    }
+    private stoppedInput(id:string,project:string,step:number){
+        const file=this.stopPath(id);
+        if(!existsSync(file))return null;
+        const stat=lstatSync(file);
+        if(!stat.isFile() || stat.uid!==process.getuid!() || stat.mode&0o077 || stat.size>1024)return null;
+        const record=JSON.parse(readFileSync(file,"utf8"));
+        if(record.id!==id || record.project!==project || record.step!==step || !Number.isSafeInteger(record.input))return null;
+        const t=this.catalog().threads.find(t=>t.id===id);
+        if(!t || t.stopped || t.archived || t.depth || t.projectId!==project || t.status.type!=="idle" || t.stepCount!==step)return null;
+        const text=this.appended(id,project,record.input);
+        if(!text?.trim())return null;
+        return {index:record.input,text};
+    }
     head(id:string, fresh=true){
         this.check(fresh);
         if(!/^[a-zA-Z0-9][a-zA-Z0-9-]{0,95}$/.test(id))return null;
@@ -151,7 +199,14 @@ export class Desktop {
         const step=row.step_count;
         const last=read(join(this.base,"antigravity/conversations",id+".db"),db=>
             db.query<any,[]>("SELECT idx,step_type,status FROM steps ORDER BY idx DESC LIMIT 1").get());
-        if(last?.idx!==step-1 || last.step_type!==15 || last.status!==3)return null;
+        if(last?.idx!==step-1 || last.status!==3)return null;
+        if(last.step_type===14 || last.step_type===132){
+            const stopped=this.stoppedInput(id,project.id,step);
+            if(!stopped)return null;
+            const revision=createHash("sha256").update(JSON.stringify(["stopped",id,project.id,step,row.last_modified_time,stopped])).digest("hex");
+            return {revision,step,project:project.id,cwd:project.path,stopped};
+        }
+        if(last.step_type!==15)return null;
         // A completed step alone does not establish that its reply has been published.
         const tail=read(this.index,db=>db.query<any,[string,number]>(`
             SELECT user_body,agent_body,user_step_byte_offsets,agent_step_byte_offsets

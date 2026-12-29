@@ -16,7 +16,7 @@ type Adapter = {
     nativeProjects?:boolean;
     allowed:(device:Device)=>boolean;
     describe:(device:Device)=>Availability | Promise<Availability>;
-    start?:()=>void;
+    start?:(wake:()=>void)=>void;
     stop?:()=>Promise<void>;
 };
 // A native JSON-RPC runtime can stream its events and reverse requests unchanged.
@@ -36,8 +36,8 @@ export class Engines {
             this.registered.set(adapter.id,adapter);
         }
     }
-    start(){
-        for(const adapter of this.registered.values())adapter.start?.();
+    start(wake:(a:EngineAdapter)=>void=()=>{}){
+        for(const adapter of this.registered.values())adapter.start?.(()=>wake(adapter));
     }
     get(id:string,device:Device){
         const engine=this.registered.get(id);

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3.13
 """Manage the current macOS user's TapMyAgent gateway over SSH."""
 from contextlib import closing
-import json,os,sys,ssl,sqlite3,socket,time,plistlib,subprocess,secrets,hashlib,datetime,tempfile,re
+import shlex,json,os,sys,ssl,sqlite3,socket,time,plistlib,subprocess,secrets,hashlib,datetime,tempfile,re
 from pathlib import Path
 os.umask(0o077)
 home=Path.home()
@@ -73,6 +73,7 @@ def status():
     print("登录自启", "已启用" if owned(auto) else "未启用")
     if not active():print("网关已停止");return
     print("AGY 桌面续聊", "已连接" if (state/"agy-connected").exists() and (state/"agy-enabled").exists() else "只读")
+    print("AGY 原生 Hook", "已配置" if (state/"agy-hooks-enabled").exists() else "未开启")
     require(ready(),"进程已加载，TLS 或匿名拒绝检查未通过")
     print(f"网关已运行 · wss://{host}:{port} · 已验证 TLS 与匿名拒绝")
 def check_port(address):
@@ -128,6 +129,41 @@ def admin(args):
             require(con.execute("DELETE FROM device WHERE id=?",(args[1],)).rowcount==1,"没有该设备")
             con.execute("DELETE FROM pairing")
             print("设备已撤销，同时作废未使用的配对码")
+def agy_hooks(enable):
+    cfg=path("desktopHome")/"config/hooks.json"
+    name="tapmyagent-desktop-live"
+    marker=state/"agy-hooks-enabled"
+    if not enable:marker.unlink(missing_ok=True)
+    script=app/"src/agy-hook.ts"
+    if enable:
+        require((state/"agy-enabled").exists() and script.is_file(),"请先启用 AGY 桌面续聊")
+    require(not cfg.is_symlink() and not cfg.parent.is_symlink(),"Hook 配置路径异常")
+    original=None
+    if cfg.exists():
+        info=cfg.stat()
+        require(cfg.is_file() and info.st_uid==os.getuid() and not info.st_mode&0o022,"Hook 配置权限异常")
+        original=cfg.read_bytes()
+    data=json.loads(original) if original is not None else {}
+    require(isinstance(data,dict),"不支持的 Hook 配置")
+    handler={"type":"command","command":shlex.join([str(bun),"--no-env-file",str(script)]),"timeout":3}
+    hooks={key:[handler] for key in ("SessionStart","PreInvocation","PostInvocation","Stop")}
+    for key in ("PreToolUse","PostToolUse"):
+        hooks[key]=[{"matcher":".*","hooks":[handler]}]
+    if name in data:
+        require(data[name]==hooks,"同名 Hook 已修改，未覆盖")
+    elif not enable:return
+    if enable:data[name]=hooks
+    else:del data[name]
+    with tempfile.NamedTemporaryFile(dir=cfg.parent,delete=False) as tmp:
+        tmp.write((json.dumps(data,ensure_ascii=False,indent=2)+"\n").encode())
+    try:
+        require((cfg.read_bytes() if cfg.exists() else None)==original,"Hook 配置刚刚变化，请重试")
+        os.replace(tmp.name,cfg)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+    if enable:marker.touch(mode=0o600)
+    print("已安装原生 Hook，请重新加载 AGY" if enable else "已移除 TapMyAgent Hook")
+
 def agy_mode(enable):
     name="tapmyagent-continuation"
     flag=state/"agy-enabled"
@@ -136,6 +172,7 @@ def agy_mode(enable):
     spec=folder/"sidecar.json"
     if not enable:
         flag.unlink(missing_ok=True)
+        agy_hooks(False)
         if not folder.exists():return
     original=private(cfg).read_bytes()
     data=json.loads(original)
@@ -210,6 +247,7 @@ def main():
         subprocess.run([str(bun),"--no-env-file",str(app/"src/doctor.ts")],check=True)
         status()
     elif op=="status":status()
+    elif op in ("agy-hooks-enable","agy-hooks-disable"):agy_hooks(op=="agy-hooks-enable")
     elif op in ("agy-enable","agy-disable"):agy_mode(op=="agy-enable")
     elif op in ("agy-pending","agy-resolve"):agy_receipts(args)
     elif op in ("pair","devices","revoke"):admin(args)
@@ -228,7 +266,7 @@ def main():
     elif op=="logs":
         p=state/"gateway.log"
         if p.exists():subprocess.run(["/usr/bin/tail","-n","30",str(private(p))])
-    else:print("tapmyagent doctor | engines | start | install | status | pair [--read-only] | devices | revoke ID | restart | stop | uninstall | logs | agy-enable | agy-disable | agy-pending | agy-resolve ID confirmed|cancelled")
+    else:print("tapmyagent doctor | engines | start | install | status | pair [--read-only] | devices | revoke ID | restart | stop | uninstall | logs | agy-enable | agy-disable | agy-hooks-enable | agy-hooks-disable | agy-pending | agy-resolve ID confirmed|cancelled")
 if __name__=="__main__":
     try:main()
     except (OSError,ValueError,sqlite3.Error,subprocess.CalledProcessError) as e:sys.exit("操作失败 "+str(e))

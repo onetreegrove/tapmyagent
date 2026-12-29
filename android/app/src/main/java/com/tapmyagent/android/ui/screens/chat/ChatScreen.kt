@@ -90,6 +90,7 @@ import com.tapmyagent.android.domain.permissionLabel
 import com.tapmyagent.android.ui.components.PermissionControl
 import com.tapmyagent.android.domain.ConnectionStatus
 import com.tapmyagent.android.domain.ConversationState
+import com.tapmyagent.android.domain.desktopTaskRunning
 import com.tapmyagent.android.domain.UserFacingError
 import com.tapmyagent.android.ui.components.NavigationAttention
 import com.tapmyagent.android.ui.components.NoticeHostState
@@ -155,8 +156,15 @@ fun ChatScreen(
     var showTurnOptions by remember { mutableStateOf(false) }
     val capabilities = com.tapmyagent.android.ui.LocalEngine.current
     val limitedRuntime = !capabilities.runtimeTools
+    val desktopMessages = if (capabilities.receipts) viewModel.outbox.messages.collectAsStateWithLifecycle().value else emptyList()
+    val desktopEditable = capabilities.receipts && !state.fromCache && conversation?.desktopQueue == true &&
+        (capabilities.submit || desktopMessages.isNotEmpty()) && !state.receiptPending
+    val desktopWillQueue = conversation?.isRunning == true || desktopMessages.isNotEmpty()
+    var showDesktopDetails by remember(viewModel) { mutableStateOf(false) }
+    var showDesktopModel by remember(viewModel) { mutableStateOf(false) }
     val currentPermission = if (limitedRuntime) PermissionLabel(when {
-        conversation?.isRunning == true -> "桌面运行中"
+        conversation?.desktopTaskRunning == true -> "桌面运行中"
+        conversation?.isRunning == true -> "同步中"
         capabilities.submit && conversation?.inputRevision != null -> "可续聊"
         else -> "只读"
     }) else remember(conversation?.threadId, conversation?.sandbox, conversation?.approvalPolicy,
@@ -453,9 +461,10 @@ fun ChatScreen(
                                     )
                                     is ConversationRow.TurnActivity -> {
                                         val turn = turns[row.turnId]
+                                        val desktop = conversation.takeIf { limitedRuntime }
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Box(Modifier.weight(1f)) {
-                                                if (!state.fromCache) TurnActivityCard(activityLabel(turn)) {
+                                                if (!state.fromCache) TurnActivityCard(activityLabel(turn, desktop)) {
                                                     activityDetailsTurnId = row.turnId
                                                 } else Text("缓存记录", style = MaterialTheme.typography.labelSmall)
                                             }
@@ -550,13 +559,16 @@ fun ChatScreen(
                                 }
                             }
                         }
+                        if (capabilities.desktopDetails && !state.fromCache && !desktopEditable) {
+                            DesktopBar(conversation, state.receiptPending) { showDesktopDetails = true }
+                        }
                         if (state.fromCache) {
                             Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text("离线缓存 · 仅显示近期文字", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                                 TextButton({ viewModel.resumeConversation(reconnect = true) }) { Text("重新同步") }
                             }
                             if (state.receiptPending) {
-                                Text("上次发送待核对，恢复连接后可查询", Modifier.padding(horizontal = 16.dp),
+                                Text("恢复连接后将自动确认上次发送", Modifier.padding(horizontal = 16.dp),
                                     style = MaterialTheme.typography.bodySmall)
                             } else if (capabilities.submit || capabilities.runtimeTools) {
                                 val editor = com.tapmyagent.android.ui.components.rememberDraftEditor(viewModel.draftKey, state.draft.message)
@@ -572,25 +584,14 @@ fun ChatScreen(
                                 onRetry = viewModel::retryWriter,
                                 onFork = { dialog = ChatDialog.Fork },
                             )
-                        } else if (capabilities.receipts && (capabilities.submit && conversation.inputRevision != null || state.receiptPending || state.isSendingDraft)) {
-                            com.tapmyagent.android.ui.projects.DesktopComposer(
-                                key = viewModel.draftKey, project = conversation.cwd,
-                                message = state.draft.message,
-                                revision = conversation.inputRevision,
-                                draftRevision = state.draft.inputRevision,
-                                online = state.connectionStatus is ConnectionStatus.Connected &&
-                                    (state.receiptPending || !conversation.needsSync),
-                                pending = state.receiptPending,
-                                sending = state.isSendingDraft,
-                                onChange = viewModel::updateDraftMessage,
-                                onSubmit = { confirmedRevision ->
-                                    pagingController.onSubmission()
-                                    viewModel.submitWithReceipt(confirmedRevision)
-                                },
-                            )
-                        } else if ((conversation.isViewOnly || limitedRuntime) && conversation.parentThreadId == null) {
+                        } else if (desktopEditable) {
+                            if (capabilities.desktopControl) {
+                                DesktopLiveBar(state, viewModel::controlDesktop)
+                            }
+                            DesktopQueue(viewModel, conversation, desktopMessages)
+                        } else if (!state.receiptPending && (conversation.isViewOnly || limitedRuntime) && conversation.parentThreadId == null) {
                             Text(
-                                if (limitedRuntime && conversation.isRunning) "桌面正在运行，请在服务端处理审批或停止任务"
+                                if (limitedRuntime && conversation.desktopTaskRunning) "桌面正在运行，请在服务端处理审批或停止任务"
                                 else if (limitedRuntime) "当前仅可查看 · 请检查操作权限和会话状态" else "此会话当前仅可查看",
                                 modifier = Modifier.padding(16.dp),
                                 style = MaterialTheme.typography.bodySmall,
@@ -615,15 +616,20 @@ fun ChatScreen(
                                 }
                             },
                         )
-                        if (!conversation.isViewOnly && capabilities.runtimeTools) {
+                        if (desktopEditable || (!conversation.isViewOnly && capabilities.runtimeTools)) {
                             ConversationComposer(
                                 limitedRuntime = limitedRuntime,
+                                onDesktopSuggest = viewModel::desktopSuggestions,
                                 imageLoader = imageLoader,
                                 onPreviewImage = previewImage,
                                 draftKey = viewModel.draftKey, project = conversation.cwd,
-                                shellTarget = if (limitedRuntime) null else ShellCommandTarget(conversation.serverName, conversation.cwd),
+                                shellTarget = if (!capabilities.shell) null else ShellCommandTarget(conversation.serverName, conversation.cwd),
                                 permissionControl = {
-                                    PermissionControl(
+                                    if (desktopEditable) {
+                                        TextButton(onClick = { showDesktopDetails = true }) {
+                                            Text(conversation.desktopDetailsLabel, maxLines = 1)
+                                        }
+                                    } else PermissionControl(
                                         serverName = conversation.serverName,
                                         selected = state.draft.options.permissionLabel(),
                                         current = currentPermission,
@@ -634,10 +640,10 @@ fun ChatScreen(
                                         apply = viewModel::selectPermission,
                                     )
                                 },
-                                isRunning = conversation.isRunning,
+                                isRunning = !limitedRuntime && conversation.isRunning,
                                 message = state.draft.message,
                                 attachments = state.draft.attachments,
-                                modelLabel = composerModelLabel(
+                                modelLabel = if (desktopEditable) state.draft.options.model ?: "桌面默认模型" else composerModelLabel(
                                     model = state.draft.options.model,
                                     reasoningEffort = state.draft.options.reasoningEffort,
                                     models = models,
@@ -646,15 +652,19 @@ fun ChatScreen(
                                 isSending = state.isSendingDraft,
                                 onQueue = if (limitedRuntime) null else viewModel::queueDraft,
                                 onPreparingAttachmentChange = viewModel::setPreparingAttachment,
-                                sendEnabled = state.connectionStatus is ConnectionStatus.Connected && !conversation.needsSync,
+                                sendEnabled = state.connectionStatus is ConnectionStatus.Connected && !conversation.needsSync &&
+                                    (!desktopEditable || capabilities.submit && (desktopWillQueue || conversation.inputRevision != null)),
                                 placeholder = when {
                                     state.connectionStatus !is ConnectionStatus.Connected -> "服务器已断开，可继续编辑"
                                     conversation.needsSync -> "同步后可发送"
+                                    desktopEditable -> conversation.desktopInputHint(desktopMessages)
                                     conversation.isRunning -> "继续对话"
                                     limitedRuntime -> "发送消息"
                                     else -> "向 Codex 发送消息"
                                 },
-                                commands = if (limitedRuntime) listOf(ComposerCommand.PHRASE, ComposerCommand.SETTINGS, ComposerCommand.ATTACH) else ComposerCommand.entries,
+                                commands = composerCommands(capabilities),
+                                capabilities = capabilities,
+                                onSearchProject = viewModel::searchProject,
                                 onLoadResources = viewModel::loadInputResources,
                                 onAddQuickPhrase = quickPhraseViewModel::add,
                                 onUpdateQuickPhrase = quickPhraseViewModel::update,
@@ -667,23 +677,22 @@ fun ChatScreen(
                                 onInputError = viewModel::reportInputError,
                                 onOpenOptions = {
                                     if (capabilities.modelSelection) viewModel.loadModels()
-                                    showTurnOptions = true
+                                    if (desktopEditable) showDesktopModel = true else showTurnOptions = true
                                 },
                                 onCommand = { command ->
                                     when (command) {
                                         ComposerCommand.GOAL -> dialog = ChatDialog.Goal
                                         ComposerCommand.REVIEW -> dialog = ChatDialog.Review
                                         ComposerCommand.COMPACT -> viewModel.compact()
-                                        else -> Unit
                                     }
                                 },
                                 onSend = {
                                     pagingController.onSubmission()
-                                    viewModel.sendDraft()
+                                    if (desktopEditable) viewModel.sendDesktop() else viewModel.sendDraft()
                                 },
                                 onSendQuickPhrase = { content ->
                                     pagingController.onSubmission()
-                                    viewModel.sendQuickPhrase(content)
+                                    if (desktopEditable) viewModel.sendDesktop(content) else viewModel.sendQuickPhrase(content)
                                 },
                                 onStop = viewModel::interrupt,
                             )
@@ -889,6 +898,15 @@ fun ChatScreen(
             imageLoader = imageLoader,
             onDismiss = { imagePreviewSource = null },
         )
+    }
+    if (showDesktopDetails && conversation != null) DesktopDetails(
+        viewModel, capabilities.desktopAutomations, capabilities.desktopControl, { showDesktopDetails = false },
+        { showDesktopDetails = false; onOpenRelatedConversation(it) },
+        { showDesktopDetails = false; remoteFileTarget = RemoteFileTarget(it) },
+    )
+    if (showDesktopModel && capabilities.desktopModels) DesktopModelDialog(state.draft.options.model, { showDesktopModel = false }) {
+        viewModel.updateDraftOptions(state.draft.options.copy(model = it))
+        showDesktopModel = false
     }
     remoteFileTarget?.let { target ->
         RemoteFileSheet(

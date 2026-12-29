@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { existsSync, lstatSync, readlinkSync } from "node:fs";
+import { existsSync, lstatSync, readlinkSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DesktopClient } from "./desktop-client";
@@ -19,6 +19,8 @@ export function codexEngine():EngineAdapter {
             if(!s.isSocket()||s.uid!==process.getuid!()||(s.mode&0o077))throw Error("Codex 离线");
             return {status:"online",capabilities:[
                 "thread.list","thread.create","runtime.full","model.select","account.read",
+                "input.files","input.apps","input.plugins","input.skills",
+                "thread.shell","thread.goal","thread.review","thread.compact",
             ]};
         },
         open(channel){
@@ -64,12 +66,18 @@ export function desktopEngine(service?:DesktopService):EngineAdapter {
     let desktop:DesktopClient | DesktopService | undefined=service;
     return {
         id:"agy",name:"Antigravity",nativeProjects:true,allowed:()=>true,
-        start(){desktop ??= new DesktopClient()},
+        start(wake){desktop ??= new DesktopClient(wake)},
         async describe(device){
             if(!desktop){
                 // CLI inspection never starts the sidecar or touches its socket.
                 const writable=existsSync(join(stateDirectory,"agy-enabled")) && existsSync(join(stateDirectory,"agy-connected"));
-                return desktopAvailability(new DesktopAdapter(new Desktop()),device.role==="operator",device.role==="operator" && writable);
+                const operator=device.role==="operator";
+                const result=desktopAvailability(new DesktopAdapter(new Desktop()),operator,operator && writable);
+                if(result.capabilities.includes("message.submit") && readFileSync(join(stateDirectory,"agy-connected"),"utf8")==="models")
+                    result.capabilities.push("desktop.models");
+                if(result.capabilities.includes("message.submit") && existsSync(join(stateDirectory,"agy-hooks-enabled")))
+                    result.capabilities.push("desktop.control");
+                return result;
             }
             return await desktop.dispatch({type:"describe",operator:device.role==="operator"}) as Availability;
         },

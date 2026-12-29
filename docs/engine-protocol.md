@@ -49,6 +49,18 @@
 | `thread.watch` | 在 resume 时订阅并在 unsubscribe 或断开时释放。poll 返回变化的 peer、threadId 和 state，由网关发送 `thread/changed`。状态为 changed、missing 或 unavailable |
 | `message.receipt` | 支持 `message/receipt` 核对之前的提交。断线或写入暂不可用时仍应允许核对 |
 | `message.submit` | 与 receipt 配套使用。可写的 resume 结果应返回 inputRevision 和 canAcceptDirectInput。按 clientId 去重并保护会话版本。见[文本续聊契约](continuation.md) |
+| `thread.archives` | 允许通过 `thread/list` 的 archived 筛选查看归档，无归档写入权限 |
+| `desktop.control` | 仅操作设备且需续聊扩展和 Hook 开关。原生事件唤醒 thread/changed。thread/resume 的 desktopLive 提供 phase、tool、reason、fullyIdle、waiting 及可用时的一次性 key。desktop/inspect 的 events 返回脱敏事件。 |
+| `desktop.automations` | desktop/inspect 的 automations 返回定时 Sidecar 摘要及运行会话引用，只读。 |
+| `desktop.models` | 新版 Sidecar 完成能力协商后，`message/submit` 支持可选 model。未指定时沿用桌面默认模型 |
+| `desktop.inspect` | operator 使用 `desktop/inspect`，传 threadId、section 和可选 query。section 支持 steps、changes、files、artifacts、agents、stats、resources，返回 data 列表 |
+| `desktop.files` | operator 按 threadId 和 path 调用 fs/getMetadata 与 fs/readFile，网关从本机会话解析项目及产物目录 |
+| `input.paths`、`input.slashSkills` | 可续聊设备独立声明路径和技能名文本补全，无需 `runtime.full`。分别通过 `input/paths`、`input/slashSkills` 传入 `threadId` 和 `query`，返回 `data: [{name}]`，客户端不指定根目录 |
+| `input.files` | 输入 `@关键词` 时用 `fuzzyFileSearch` 搜索当前项目的文件与目录。选中后插入相对路径文本，不上传文件 |
+| `input.apps`、`input.plugins` | `@` 分别调用 `app/installed`、`plugin/installed`，选中后发送 mention |
+| `input.skills` | `$` 调用 `skills/list`，选中后发送 skill |
+| `thread.goal`、`thread.review`、`thread.compact` | 已有会话分别提供 `/goal`、`/review`、`/compact`，对应 `thread/goal/*`、`review/start`、`thread/compact/start` |
+| `thread.shell` | 消息首字符 `!` 进入 Shell 模式，执行 `thread/shellCommand` |
 | `runtime.full` | 使用完整的 app-server 运行时，包括 turn/start、事件、反向审批请求、工具、队列和配置等。可通过 open 对接双向流。适配器应将握手结果规范化为 agent-v1 |
 | `thread.create`、`model.select`、`account.read` | 运行时的新建任务、模型选择和账号信息功能，按实际能力分别声明。当前新建任务面板要求完整运行时 |
 
@@ -76,3 +88,7 @@ test.16 的 [网关索引](../server/src/activity.ts) 按引擎连接分别缓�
 2. 在 [builtins.ts](../server/src/builtins.ts) 的 registrations 中注册工厂和本机探测条件。配置了 engines 白名单的部署还需加入对应 ID。重启网关后已配对的客户端会重新发现目录。
 3. 使用 `tapmyagent engines` 检查两种角色的目录。在 [隔离联调](../tests/integration/write-integration.ts) 中验证列表、恢复、权限和状态变化。示例中的第三引擎没有 Android 枚举或专属界面。
 4. 若增加新的交互类型，需扩展客户端支持的能力。不要把未实现的功能声明为可用，也不要把上游任意地址交给 Android 携带设备 token 访问。
+
+## AGY 本轮操作
+
+`desktop/control` 只接受当前连接已订阅的普通项目顶层会话。传入 threadId、key、action。steer 另需 text，限制为 8192 UTF-8 字节。stop 不传 text。服务端按项目及最新用户步骤复核轮次，按调用序号检查连续性，等待上限 45 秒。offered 表示已向 Hook 输出操作意图，expired 表示失效。网络超时后结果未知，禁止自动重投。此调用与 message/submit 的持久回执和下一轮队列相互独立。

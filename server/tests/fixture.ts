@@ -22,7 +22,7 @@ export function fixture(){
         db.exec("CREATE TABLE steps(idx,step_type,status); INSERT INTO steps VALUES(0,14,3),(1,15,3)");
         steps.set(id,db);
     }
-    const desktop=new Desktop(dir,()=>version);
+    const desktop=new Desktop(dir,()=>version,dir);
     const calls:Submission[]=[];
     async function append(req:Submission){
         calls.push(req);
