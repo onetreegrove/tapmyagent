@@ -4,6 +4,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value as V, json};
 use std::{
     collections::{HashMap, HashSet},
+    sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::sync::{mpsc, oneshot};
@@ -96,7 +97,7 @@ async fn all(out: &Tx, method: &str, mut params: V) -> Result<Vec<V>> {
 }
 struct Snapshot {
     id: String,
-    threads: Vec<V>,
+    threads: Arc<Vec<V>>,
     projects: Vec<V>,
 }
 fn group(id: &str, path: &str, folders: Vec<String>, name: &str) -> V {
@@ -206,7 +207,7 @@ impl Snapshot {
         projects.sort_by(|a, b| strval(&a["key"]).cmp(strval(&b["key"])));
         Ok(Self {
             id: fresh(),
-            threads,
+            threads: Arc::new(threads),
             projects,
         })
     }
@@ -248,12 +249,8 @@ impl Snapshot {
                 && starts.iter().all(|n| n.unsigned_abs() < 1 << 53),
             "本地日期范围无效"
         );
-        let day = |t: &V| {
-            KEYS[starts
-                .iter()
-                .position(|&n| time(t) > 0 && time(t) >= n)
-                .unwrap_or(4)]
-        };
+        let bucket = |at: i64| KEYS[starts.iter().position(|&n| at > 0 && at >= n).unwrap_or(4)];
+        let day = |t: &V| bucket(time(t));
         let query = strval(&p["searchTerm"]).trim().to_lowercase();
         let archived = p["archived"] == true;
         let scope = json!([archived, group, query, zone, starts]).to_string();
@@ -320,9 +317,12 @@ impl Snapshot {
         let mut counts = HashMap::new();
         let mut seen = HashSet::new();
         for &t in &rows {
-            seen.insert(strval(&t["id"]));
-            for k in [day(t), key(t)] {
-                counts.entry(k).or_insert((0, time(t))).0 += 1
+            if !drafts.is_empty() {
+                seen.insert(strval(&t["id"]));
+            }
+            let at = time(t);
+            for k in [bucket(at), key(t)] {
+                counts.entry(k).or_insert((0, at)).0 += 1
             }
         }
         reply["focus"] = rows
@@ -361,7 +361,8 @@ impl Snapshot {
 struct Scan {
     token: String,
     query: String,
-    rows: Vec<V>,
+    threads: Arc<Vec<V>>,
+    rows: Vec<usize>,
     text: bool,
     offset: usize,
     skipped: usize,
@@ -426,7 +427,8 @@ impl Scan {
         let rows = snapshot
             .threads
             .iter()
-            .filter(|t| {
+            .enumerate()
+            .filter(|(_, t)| {
                 ids.as_ref().is_none_or(|a| a.contains(strval(&t["id"])))
                     && (strval(&p["project"]).is_empty() || p["project"] == t["projectKey"])
                     && (p["running"] != true || t["status"]["type"] == "active")
@@ -436,9 +438,10 @@ impl Scan {
                         || matches(&t["name"], &query)
                         || matches(&t["preview"], &query))
             })
-            .cloned()
+            .map(|(index, _)| index)
             .collect();
         Ok(Self {
+            threads: snapshot.threads.clone(),
             token: fresh(),
             query,
             rows,
@@ -454,7 +457,11 @@ impl Scan {
         let mut data = vec![];
         let until = Instant::now() + Duration::from_secs(30);
         for _ in 0..if self.text { 8 } else { 40 } {
-            let Some(t) = self.rows.get(self.offset) else {
+            let Some(t) = self
+                .rows
+                .get(self.offset)
+                .map(|&index| &self.threads[index])
+            else {
                 break;
             };
             if Instant::now() >= until {
@@ -593,10 +600,10 @@ mod tests {
         let snap = Snapshot {
             id: "snap".into(),
             projects: vec![group("x", "/x", vec![], "X")],
-            threads: vec![
+            threads: Arc::new(vec![
                 json!({"id":"1","projectKey":"p:x","updatedAt":30}),
                 json!({"id":"2","projectKey":"p:x","updatedAt":20}),
-            ],
+            ]),
         };
         let mut p = json!({"zoneId":"UTC","dayStarts":[30,20,10,0],"draftIds":["2","3"],"limit":1});
         let a = snap.list(&p).unwrap();

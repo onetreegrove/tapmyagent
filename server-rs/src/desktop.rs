@@ -386,7 +386,45 @@ impl Desktop {
             }
             Ok(result)
         })?;
-        Ok(json!({"threads":threads,"projects":projects}))
+        let mut catalog = json!({});
+        catalog["threads"] = Value::Array(threads);
+        catalog["projects"] = Value::Array(projects);
+        Ok(catalog)
+    }
+    // Poll hint only. Never reuse this for delivery or input authorization.
+    pub fn idle_stamp(&self, id: &str) -> Option<[u8; 32]> {
+        let mut digest = Sha256::new();
+        let db = self.index();
+        let steps = self.steps(id).ok()?;
+        for path in [
+            db.clone(),
+            db.with_extension("db-wal"),
+            steps.clone(),
+            steps.with_extension("db-wal"),
+            self.state.join(format!("agy-stop-{id}.json")),
+        ] {
+            match path.symlink_metadata() {
+                Ok(m) if m.is_file() => {
+                    digest.update([1]);
+                    for v in [
+                        m.dev(),
+                        m.ino(),
+                        m.len(),
+                        m.mtime() as u64,
+                        m.mtime_nsec() as u64,
+                        m.ctime() as u64,
+                        m.ctime_nsec() as u64,
+                    ] {
+                        digest.update(v.to_le_bytes());
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && path != db => {
+                    digest.update([0])
+                }
+                _ => return None,
+            }
+        }
+        Some(digest.finalize().into())
     }
     pub fn history(&self, thread: &Value) -> Result<Value> {
         let id = string(&thread["id"]);

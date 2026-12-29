@@ -276,7 +276,11 @@ impl Peer {
             } else {
                 q["params"].clone()
             };
-            let result = engine.rpc(id, &token, name, p, !q["id"].is_null()).await;
+            let result = if matches!(reply, ResponseTarget::Private(_)) && name == "thread/list" {
+                engine.activity_roots(&token, p["archived"] == true).await
+            } else {
+                engine.rpc(id, &token, name, p, !q["id"].is_null()).await
+            };
             match reply {
                 ResponseTarget::Private(sender) => {
                     let _ = sender.send(result.unwrap_or(Value::Null));

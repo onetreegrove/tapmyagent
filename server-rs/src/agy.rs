@@ -34,7 +34,7 @@ fn valid_model(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
 }
-fn page(rows: Vec<Value>, p: &Value) -> Result<Value> {
+fn page<T: std::borrow::Borrow<Value>>(rows: Vec<T>, p: &Value) -> Result<Value> {
     fn num(v: &Value, default: usize) -> Result<usize> {
         if v.is_null() {
             return Ok(default);
@@ -51,7 +51,7 @@ fn page(rows: Vec<Value>, p: &Value) -> Result<Value> {
     let end = offset + limit;
     let next = (end < rows.len()).then(|| end.to_string());
     Ok(
-        json!({"data":rows.into_iter().skip(offset).take(limit).collect::<Vec<_>>(),"nextCursor":next}),
+        json!({"data":rows.iter().skip(offset).take(limit).map(|row| row.borrow()).collect::<Vec<_>>(),"nextCursor":next}),
     )
 }
 
@@ -60,7 +60,15 @@ struct Session {
     operator: bool,
     watch: HashMap<String, String>,
 }
+struct IdleRevision {
+    at: Instant,
+    stamp: [u8; 32],
+    thread: Value,
+    project: Value,
+    revision: String,
+}
 struct Inner {
+    idle: Mutex<HashMap<(bool, String), IdleRevision>>,
     desktop: Desktop,
     db: Mutex<Connection>,
     writable: bool,
@@ -80,6 +88,7 @@ impl Agy {
         let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         db.busy_timeout(Duration::from_secs(1))?;
         let this = Self(Arc::new(Inner {
+            idle: Default::default(),
             desktop,
             db: Mutex::new(db),
             writable,
@@ -119,6 +128,7 @@ impl Agy {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     fn invalidate(&self) {
+        self.0.idle.lock().unwrap().clear();
         self.0.changed.notify_one();
         *self.0.cache.lock().unwrap() = None
     }
@@ -179,6 +189,26 @@ impl Agy {
         self.0.sessions.lock().unwrap().remove(&peer);
         self.0.live.lock().unwrap().forget(peer, None);
     }
+    // The activity aggregator needs every root from one consistent catalog.
+    // This is never dispatched by a public method name.
+    pub async fn activity_roots(&self, token: &str, archived: bool) -> Result<Value> {
+        let this = self.clone();
+        let token_hash = hash(token);
+        spawn_blocking(move || {
+            this.device(&token_hash)?;
+            let catalog = this.catalog()?;
+            let roots = array(&catalog["threads"])?
+                .iter()
+                .filter(|t| t["depth"] == 0 && (t["archived"] == true) == archived)
+                .cloned()
+                .collect();
+            let mut result = json!({"nextCursor":null});
+            result["data"] = Value::Array(roots);
+            Ok(result)
+        })
+        .await?
+    }
+
     pub async fn rpc(
         &self,
         peer: u64,
@@ -327,7 +357,6 @@ impl Agy {
                                 .to_lowercase()
                                 .contains(&query))
                     })
-                    .cloned()
                     .collect();
                 if p["sortDirection"] == "asc" {
                     rows.reverse()
@@ -498,9 +527,47 @@ impl Agy {
                     let Ok(t) = row(&cat, &json!(id)) else {
                         return "missing".to_string();
                     };
-                    this.snapshot(t, &cat, writable)
-                        .map(|(_, rev, _)| rev)
-                        .unwrap_or_else(|_| "unavailable".into())
+                    let key = (writable, id.clone());
+                    let stamp = if t["status"]["type"] == "idle"
+                        && this.0.live.lock().unwrap().snapshot(&id, false).is_none()
+                    {
+                        this.0.desktop.idle_stamp(&id)
+                    } else {
+                        None
+                    };
+                    let project = cat["projects"]
+                        .as_array()
+                        .and_then(|ps| ps.iter().find(|p| p["id"] == t["projectId"]));
+                    if let Some(entry) = this.0.idle.lock().unwrap().get(&key)
+                        && Some(entry.stamp) == stamp
+                        && entry.at.elapsed() < Duration::from_secs(8)
+                        && entry.thread == *t
+                        && Some(&entry.project) == project
+                    {
+                        return entry.revision.clone();
+                    }
+                    let Ok((result, rev, _)) = this.snapshot(t, &cat, writable) else {
+                        this.0.idle.lock().unwrap().remove(&key);
+                        return "unavailable".into();
+                    };
+                    if let (Some(stamp), Some(project)) = (stamp, project)
+                        && result["desktopLive"].is_null()
+                        && Some(stamp) == this.0.desktop.idle_stamp(&id)
+                    {
+                        this.0.idle.lock().unwrap().insert(
+                            key,
+                            IdleRevision {
+                                at: Instant::now(),
+                                stamp,
+                                thread: t.clone(),
+                                project: project.clone(),
+                                revision: rev.clone(),
+                            },
+                        );
+                    } else {
+                        this.0.idle.lock().unwrap().remove(&key);
+                    }
+                    rev
                 });
                 if old == *next {
                     continue;
@@ -523,6 +590,11 @@ impl Agy {
                 };
                 changes.push(json!({"peer":peer,"threadId":id,"state":state}));
             }
+            this.0
+                .idle
+                .lock()
+                .unwrap()
+                .retain(|key, _| revisions.contains_key(key));
             Ok(changes)
         })
         .await?
