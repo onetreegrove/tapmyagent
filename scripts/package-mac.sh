@@ -32,7 +32,7 @@ fi
 if [[ $mode == signed || $arch == arm64 ]] || codesign -d "$tool" 2>/dev/null; then
     codesign --verify --strict "$tool"
 fi
-lipo -verify_arch "$arch" "$tool"
+lipo "$tool" -verify_arch "$arch"
 pkgbuild --root "$work/payload" --install-location /usr/local/libexec/tapmyagent \
     --identifier com.tapmyagent.gateway --version "$version" --ownership recommended \
     ${pkgargs[@]+"${pkgargs[@]}"} "$work/$name"

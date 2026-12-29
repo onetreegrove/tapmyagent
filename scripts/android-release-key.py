@@ -25,9 +25,9 @@ def verify(store, password):
 
 
 def provision():
-    existing = subprocess.check_output(["gh", "secret", "list", "-R", REPO, "--json", "name"
-                                        ], text=True)
-    if any(row["name"] == SECRET for row in json.loads(existing)):
+    existing = subprocess.check_output(["gh", "api", f"repos/{REPO}/actions/secrets",
+                                        "--paginate", "--jq", ".secrets[].name"], text=True)
+    if SECRET in existing.splitlines():
         raise SystemExit("Existing repository key will not be replaced")
     store = BACKUP / "release.p12"
     password_file = BACKUP / "password"
