@@ -681,3 +681,44 @@ dialog.diff-sheet {
     display: none;
   }
 }
+.gateways {
+  padding: 10px 0;
+  border-top: 1px solid #dfe9e6;
+  margin-bottom: 12px;
+}
+.gateways button {
+  min-height: 46px;
+  width: 100%;
+}
+.gateway-row div {
+  flex: 1;
+  min-width: 0;
+}
+.gateway-row strong {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.add-gateway {
+  color: #155c51;
+  justify-content: center;
+  background: #edf6f2;
+  margin-top: 6px;
+}
+.gateway-active {
+  background: #f0f7f4;
+  border-radius: 12px;
+  padding: 12px;
+  line-height: 1.7;
+}
+.gateway-active strong {
+  white-space: normal;
+  color: #155c51;
+  font-size: 15px;
+}
+.remove-current {
+  background: #f9edeb;
+  color: #933e2a;
+}
+.remove-current:hover {
+  background: #f5dfdc;
+}

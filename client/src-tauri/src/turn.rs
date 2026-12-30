@@ -63,17 +63,13 @@ async fn journal(
     pending: Option<Operation>,
 ) -> Result<()> {
     let mut guard = state.lock().await;
-    let client = guard.as_mut().ok_or("请先配对")?;
-    #[cfg(target_os = "android")]
-    if client.saved {
-        let mut record = client.credentials(&client.pem);
-        record["pending"] = json!(pending);
-        crate::android(_app)
-            .run_mobile_plugin_async::<()>("saveSession", record)
-            .await
-            .map_err(|_| "无法保存发送记录，请先核对原会话")?;
-    }
+    let mut next = guard.clone();
+    let client = next.current_mut().ok_or("请先配对")?;
     client.pending = pending;
+    if client.saved {
+        next.persist(_app).await?;
+    }
+    *guard = next;
     Ok(())
 }
 
@@ -96,7 +92,7 @@ pub(crate) async fn dismiss_turn(
     if state
         .lock()
         .await
-        .as_ref()
+        .current()
         .and_then(|c| c.pending.as_ref())
         .is_none_or(|op| op.client_id != client_id)
     {
@@ -112,6 +108,7 @@ enum Link {
 
 #[derive(serde::Deserialize)]
 pub(crate) struct TurnRequest {
+    profile: String,
     engine: Engine,
     thread: String,
     revision: Option<String>,
@@ -133,6 +130,7 @@ pub(crate) async fn send_turn(
         .try_read()
         .map_err(|_| connection::read_failure("已有操作正在进行"))?;
     let TurnRequest {
+        profile,
         engine,
         thread,
         revision,
@@ -156,11 +154,16 @@ pub(crate) async fn send_turn(
     let (track, mut stop) = writer
         .register(engine, &thread)
         .map_err(connection::read_failure)?;
-    let client = state
-        .lock()
-        .await
-        .clone()
-        .ok_or_else(|| connection::read_failure("请先配对"))?;
+    let client = {
+        let guard = state.lock().await;
+        guard
+            .check(Some(&profile))
+            .map_err(connection::read_failure)?;
+        guard
+            .current()
+            .cloned()
+            .ok_or_else(|| connection::read_failure("请先配对"))?
+    };
     // Explicitly follow an existing desktop turn. Never journal this as a
     // submitted message or enter the turn/start path.
     if let Some(turn) = observe {

@@ -4,7 +4,7 @@
 
 当前为 Tauri 预览版，已在 Android 模拟器上验证真实会话。支持搜索已加载的会话、翻阅历史和复制代码。AGY 续聊需要 Mac 上的桌面扩展，仅支持普通项目的顶层会话。
 
-使用操作码配对后，可以在手机上完成以下操作。
+可以[配对多台 Mac](client/README.md#切换网关)，一次使用一台。Android 可按网关选择是否加密保存。使用操作码配对后，可以在手机上完成以下操作。
 
 - 发送前用 `@` [引用项目路径](client/README.md#文件引用与会话变更)，为 Codex 或 AGY [选择模型](client/README.md#模型选择)。
 - 在[跨会话任务列表](client/README.md#跨会话任务列表)跟踪多个任务，处理 [Codex 审批与补充输入](client/README.md#codex-审批与补充输入)，或向[运行中的 AGY 追加指令或请求停止](client/README.md#agy-本轮控制)。

@@ -1,9 +1,10 @@
 mod connection;
 mod turn;
+use connection::profiles::Profiles;
 use connection::{Client, Result};
 use serde_json::Value;
 use tokio::sync::Mutex;
-type Session = Mutex<Option<Client>>;
+type Session = Mutex<Profiles>;
 
 #[cfg(target_os = "android")]
 fn android(app: &tauri::AppHandle) -> tauri::State<'_, tauri::plugin::PluginHandle<tauri::Wry>> {
@@ -25,20 +26,34 @@ async fn copy_code(_app: tauri::AppHandle, text: String) -> Result<()> {
     }
 }
 
-#[tauri::command]
-async fn pair(
-    _app: tauri::AppHandle,
-    state: tauri::State<'_, Session>,
+#[derive(serde::Deserialize)]
+struct PairRequest {
+    profile: Option<String>,
     address: String,
     code: String,
     pem: String,
     remember: bool,
+}
+
+#[tauri::command]
+async fn pair(
+    _app: tauri::AppHandle,
+    state: tauri::State<'_, Session>,
+    writer: tauri::State<'_, turn::Writer>,
+    request: PairRequest,
     progress: tauri::ipc::Channel<String>,
 ) -> Result<Value> {
+    let PairRequest {
+        profile,
+        address,
+        code,
+        pem,
+        remember,
+    } = request;
+    let _gate = writer.gate.try_write().map_err(|_| "请先暂停跟踪")?;
     let mut session = state.lock().await;
-    if session.is_some() {
-        return Err("请先断开原连接");
-    }
+    session.check(profile.as_deref())?;
+    session.available(&address)?;
     #[cfg(target_os = "android")]
     {
         android(&_app)
@@ -50,22 +65,33 @@ async fn pair(
         let _ = progress.send(message);
     })
     .await?;
-    client.saved = remember && {
-        #[cfg(target_os = "android")]
-        {
-            android(&_app)
-                .run_mobile_plugin_async::<()>("saveSession", client.credentials(&pem))
-                .await
-                .is_ok()
-        }
-        #[cfg(not(target_os = "android"))]
-        {
-            false
-        }
-    };
-    let device = client.info();
-    *session = Some(client);
-    Ok(device)
+    client.saved = remember && cfg!(target_os = "android");
+    let save = client.saved;
+    session.add(client);
+    if save && session.persist(&_app).await.is_err() {
+        session.current_mut().unwrap().saved = false;
+    }
+    session.info().ok_or("未能读取设备")
+}
+
+#[tauri::command]
+async fn switch_gateway(
+    writer: tauri::State<'_, turn::Writer>,
+    _app: tauri::AppHandle,
+    state: tauri::State<'_, Session>,
+    profile: String,
+    destination: String,
+) -> Result<Value> {
+    let _gate = writer.gate.try_write().map_err(|_| "请先暂停跟踪")?;
+    let mut guard = state.lock().await;
+    guard.check(Some(&profile))?;
+    let mut next = guard.clone();
+    next.activate(&destination)?;
+    if next.current().is_some_and(|c| c.saved) {
+        next.persist(&_app).await?;
+    }
+    *guard = next;
+    guard.info().ok_or("未能读取设备")
 }
 
 #[tauri::command]
@@ -73,16 +99,16 @@ async fn disconnect(
     writer: tauri::State<'_, turn::Writer>,
     _app: tauri::AppHandle,
     state: tauri::State<'_, Session>,
-) -> Result<()> {
+    profile: Option<String>,
+) -> Result<Option<Value>> {
     let _lock = writer.gate.try_write().map_err(|_| "请先暂停跟踪")?;
     let mut guard = state.lock().await;
-    #[cfg(target_os = "android")]
-    android(&_app)
-        .run_mobile_plugin_async::<()>("forgetSession", serde_json::json!({}))
-        .await
-        .map_err(|_| "无法移除本地凭据，请重试或在系统设置中清除应用数据")?;
-    *guard = None;
-    Ok(())
+    guard.check(profile.as_deref())?;
+    let mut next = guard.clone();
+    next.remove_current();
+    next.persist(&_app).await?;
+    *guard = next;
+    Ok(guard.info())
 }
 
 #[tauri::command]
@@ -90,25 +116,20 @@ async fn session_info(
     _app: tauri::AppHandle,
     state: tauri::State<'_, Session>,
 ) -> Result<Option<Value>> {
+    #[allow(unused_mut)]
+    let mut session = state.lock().await;
     #[cfg(target_os = "android")]
-    {
-        let mut session = state.lock().await;
-        if session.is_none() {
-            let err = "无法恢复本地凭据，请移除后重新配对";
-            let record = android(&_app)
-                .run_mobile_plugin_async::<Option<String>>("loadSession", serde_json::json!({}))
-                .await
-                .map_err(|_| err)?;
-            if let Some(record) = record {
-                *session = Some(Client::restore(
-                    serde_json::from_str(&record).map_err(|_| err)?,
-                )?);
-            }
+    if session.current().is_none() {
+        let err = "无法恢复本地凭据，请移除后重新配对";
+        let record = android(&_app)
+            .run_mobile_plugin_async::<Option<String>>("loadSession", serde_json::json!({}))
+            .await
+            .map_err(|_| err)?;
+        if let Some(record) = record {
+            *session = Profiles::restore(serde_json::from_str(&record).map_err(|_| err)?)?;
         }
-        Ok(session.as_ref().map(Client::info))
     }
-    #[cfg(not(target_os = "android"))]
-    Ok(state.lock().await.as_ref().map(Client::info))
+    Ok(session.info())
 }
 
 #[tauri::command]
@@ -121,7 +142,8 @@ async fn project_read(
     let client = state
         .lock()
         .await
-        .clone()
+        .current()
+        .cloned()
         .ok_or_else(|| connection::read_failure("请先配对"))?;
     client
         .project(engine, thread, request)
@@ -137,7 +159,8 @@ async fn list_models(
     let client = state
         .lock()
         .await
-        .clone()
+        .current()
+        .cloned()
         .ok_or_else(|| connection::read_failure("请先配对"))?;
     client
         .models(engine)
@@ -153,7 +176,8 @@ async fn running_tasks(
     let client = state
         .lock()
         .await
-        .clone()
+        .current()
+        .cloned()
         .ok_or_else(|| connection::read_failure("请先配对"))?;
     client.tasks(engine).await.map_err(connection::read_failure)
 }
@@ -168,7 +192,8 @@ async fn browse(
     let client = state
         .lock()
         .await
-        .clone()
+        .current()
+        .cloned()
         .ok_or_else(|| connection::read_failure("请先配对"))?;
     client
         .page(engine, thread, cursor)
@@ -204,6 +229,7 @@ pub fn run() {
             project_read,
             list_models,
             running_tasks,
+            switch_gateway,
             disconnect,
             session_info
         ])

@@ -532,3 +532,34 @@ test("model selections follow each draft, survive preflight errors and stay out 
   w.clearTurn();
   expect(w.selection.value).toBeUndefined();
 });
+
+test("identical engine/thread IDs never share drafts or model selections across pairings", async () => {
+  const profile = ref("first");
+  const w = useTurn(
+    () => ({ engine: "codex", thread: "same", profile: profile.value }),
+    () => false,
+    () => {},
+    async () => {},
+    () => {},
+  );
+  w.draft.value = "first text";
+  w.selection.value = { model: "first model" };
+  w.clearTurn(true);
+  profile.value = "second";
+  expect(w.draft.value).toBe("");
+  expect(w.selection.value).toBeUndefined();
+  w.draft.value = "second text";
+  invoke.mockClear();
+  invoke
+    .mockRejectedValueOnce({ message: "offline" })
+    .mockResolvedValueOnce({});
+  await w.send();
+  expect(invoke.mock.calls[0][1]).toMatchObject({
+    request: { profile: "second", text: "second text" },
+  });
+  w.clearTurn();
+  expect(w.draft.value).toBe("");
+  profile.value = "first";
+  expect(w.draft.value).toBe("first text");
+  expect(w.selection.value?.model).toBe("first model");
+});

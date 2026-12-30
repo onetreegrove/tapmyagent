@@ -46,7 +46,20 @@ import { key, type Pending } from "./useTurn";
 import { useTracks } from "./useTracks";
 import { useTasks, attention, type Task } from "./useTasks";
 import TaskList from "./TaskList.vue";
+type OtherGateway = {
+  profile: string;
+  address: string;
+  role: string;
+  saved: boolean;
+  pending: boolean;
+};
+const profile = ref(""),
+  others = ref<OtherGateway[]>([]),
+  adding = ref(false),
+  removing = ref(false);
 type SessionInfo = {
+  profile: string;
+  others: OtherGateway[];
   pending?: Pending;
   address: string;
   id: string;
@@ -123,6 +136,7 @@ const {
   controlFeedback,
 } = useTracks(
   () => ({
+    profile: profile.value,
     engine: engine.value,
     thread: selected.value?.id ?? "",
     revision: timeline.value.inputRevision,
@@ -177,7 +191,7 @@ useMobile(
 );
 const current = computed(() => list.value.find((e) => e.id === engine.value));
 const { tasks, opened, loading, issues, refreshTasks, known } = useTasks(
-  () => (live.value && !revoked.value ? device.value : ""),
+  () => (live.value && !revoked.value ? profile.value : ""),
   list,
   tracking,
   revoke,
@@ -584,6 +598,36 @@ async function refresh() {
   await load(id, true, catalog);
 }
 const connectionStatus = ref("");
+function activate(info: SessionInfo | null, keepDrafts = true) {
+  clearTurn(keepDrafts);
+  clear();
+  list.value = [];
+  engine.value = "codex";
+  revoked.value = damaged.value = false;
+  profile.value = info?.profile ?? "";
+  others.value = info?.others ?? [];
+  operator.value = info?.role === "operator";
+  device.value = info?.id ?? "";
+  live.value = info?.address ?? "";
+  saved.value = !!info?.saved;
+  primary.operation.value = info?.pending
+    ? { ...info.pending, profile: info.profile }
+    : undefined;
+  drawer.value = false;
+  adding.value = false;
+  instruction.value = "";
+  modal.value?.close();
+}
+async function reloadGateway() {
+  await refresh();
+  if (primary.operation.value && !anyRunning.value) void recover();
+}
+function addGateway() {
+  if (busy.value || anyRunning.value) return;
+  address.value = "wss://";
+  remember.value = false;
+  adding.value = true;
+}
 async function connect() {
   const ok = await run(async () => {
     connectionStatus.value = "正在连接网关…";
@@ -591,62 +635,58 @@ async function connect() {
     progress.onmessage = (message) => {
       connectionStatus.value = message;
     };
-    const d = await invoke<SessionInfo>("pair", {
+    const info = await invoke<SessionInfo>("pair", {
       progress,
-      remember: remember.value,
-      address: address.value.trim(),
-      code: code.value.trim(),
-      pem: pem.value.trim(),
+      request: {
+        profile: profile.value || null,
+        remember: remember.value,
+        address: address.value.trim(),
+        code: code.value.trim(),
+        pem: pem.value.trim(),
+      },
     });
-    // Never carry a demo thread ID into the first live history request.
-    clear();
-    list.value = [];
-    operator.value = d.role === "operator";
-    device.value = d.id;
-    live.value = d.address;
-    saved.value = !!d.saved;
-    modal.value?.close();
-    drawer.value = false;
+    activate(info);
   });
   if (!ok) return;
-  await run(refresh);
+  await run(reloadGateway);
   if (remember.value && !saved.value && !error.value)
     error.value = "配对成功，但设备无法加密保存凭据。本次仅在进程内有效。";
 }
+async function switchTo(destination: string) {
+  if (anyRunning.value) return;
+  if (
+    await run(async () => {
+      activate(
+        await invoke<SessionInfo>("switch_gateway", {
+          profile: profile.value,
+          destination,
+        }),
+      );
+    })
+  )
+    await run(reloadGateway);
+}
 async function leave() {
-  await invoke("disconnect");
-  clearTurn();
-  operator.value = false;
-  clear();
-  live.value = "";
-  revoked.value = false;
-  device.value = "";
-  damaged.value = saved.value = remember.value = false;
-  modal.value?.close();
-  drawer.value = false;
-  await refresh();
+  const info = await invoke<SessionInfo | null>("disconnect", {
+    profile: profile.value || null,
+  });
+  activate(info, false);
+  remember.value = false;
+  await reloadGateway();
 }
 onMounted(() =>
   run(async () => {
     if (isTauri()) {
       try {
         const info = await invoke<SessionInfo | null>("session_info");
-        if (info) {
-          list.value = [];
-          live.value = info.address;
-          operator.value = info.role === "operator";
-          primary.operation.value = info.pending || undefined;
-          device.value = info.id;
-          saved.value = info.saved;
-        }
+        if (info) activate(info);
       } catch (e) {
         damaged.value = true;
         modal.value?.showModal();
         throw e;
       }
     }
-    await refresh();
-    if (operation.value) void recover();
+    await reloadGateway();
   }),
 );
 </script>
@@ -729,7 +769,11 @@ onMounted(() =>
         </button>
         <div>
           <strong>{{ selected ? title(selected) : "会话浏览" }}</strong><span
-            >{{ current?.name }}
+            >{{
+              others.length
+                ? live.replace("wss://", "").replace(/\/$/, "") + " · "
+                : ""
+            }}{{ current?.name }}
             {{ selected ? " / " + project(selected) : "" }}</span
           >
         </div>
@@ -1138,21 +1182,28 @@ onMounted(() =>
     <dialog
       ref="modal"
       @close="
+        adding = false;
+        removing = false;
         code = '';
         pem = '';
       "
       @cancel="busy && $event.preventDefault()"
     >
-      <div v-if="error && (live || damaged)" class="error">{{ error }}</div>
+      <div v-if="error && (live || damaged) && !adding" class="error">
+        {{ error }}
+      </div>
       <div class="heading">
-        {{ live ? "已配对网关" : "连接 Mac 网关"
+        {{ adding ? "添加 Mac 网关" : live ? "管理网关" : "连接 Mac 网关"
         }}<button aria-label="关闭" :disabled="busy" @click="modal?.close()">
           <X />
         </button>
       </div>
       <p v-if="!isTauri()">浏览器仅展示离线示例。请在 Tauri 应用中连接网关。</p>
       <template v-else-if="damaged"
-        ><p>无法读取已保存的配对。请在 Mac 上核对旧设备授权。</p>
+        ><p>
+          无法读取已保存的配对。移除将清除本机所有配对和待核对记录，请先在各台
+          Mac 上核对。
+        </p>
         <button
           class="primary"
           :disabled="busy || anyRunning"
@@ -1161,26 +1212,88 @@ onMounted(() =>
           移除本地凭据
         </button>
       </template>
-      <template v-else-if="live"
-        ><p>{{ live }}<br />{{ device }}</p>
-        <p>
-          {{
-            saved ? "已在 Android 加密保存。" : "凭据仅在本次进程有效。"
-          }}断开将清除本地凭据。请在 Mac 上撤销不再使用的设备授权。
+      <template v-else-if="live && !adding">
+        <p class="gateway-active">
+          <strong>{{ live }}</strong>
+          当前网关 · {{ operator ? "可操作" : "只读" }} ·
+          {{ saved ? "已加密保存" : "临时连接" }}<br />设备 {{ device }}
         </p>
-        <p v-if="anyRunning">请先在任务列表逐项暂停跟踪，再断开网关。</p>
+        <p v-if="!saved">未保存的配对在应用进程结束后失效。</p>
+        <p v-if="anyRunning">
+          请先在任务列表暂停跟踪，再添加、切换或移除网关。
+        </p>
         <p v-if="primary.operation.value">
-          断开会移除本地发送记录，桌面任务仍可能继续。请先核对结果。
+          切换会保留待核对消息。移除将清除此网关的发送记录，请先核对结果。
         </p>
+        <div v-if="!removing" class="gateways">
+          <span v-if="others.length">切换到</span>
+          <button
+            class="gateway-row"
+            v-for="g in others"
+            :key="g.profile"
+            :disabled="busy || anyRunning"
+            @click="switchTo(g.profile)"
+          >
+            <Monitor />
+            <div>
+              <strong>{{ g.address }}</strong><span
+                >{{ g.role === "operator" ? "可操作" : "只读" }} ·
+                {{ g.saved ? "加密保存" : "临时"
+                }}{{ g.pending ? " · 待核对" : "" }}</span
+              >
+            </div>
+            <ChevronRight />
+          </button>
+          <button
+            class="add-gateway"
+            :disabled="busy || anyRunning"
+            @click="addGateway"
+          >
+            ＋ 添加网关
+          </button>
+        </div>
+        <p v-if="removing" role="alert">
+          移除
+          {{
+            live
+          }}
+          的本地配对、草稿和待核对记录？桌面任务仍会继续，其他网关不受影响。
+        </p>
+        <p v-else>移除只清除本地记录。请在 Mac 上撤销不再使用的授权。</p>
+        <button v-if="removing" :disabled="busy" @click="removing = false">
+          取消
+        </button>
         <button
-          class="primary"
+          class="primary remove-current"
           :disabled="busy || anyRunning"
-          @click="run(leave)"
+          @click="
+            !removing && (others.length || primary.operation.value)
+              ? (removing = true)
+              : run(leave)
+          "
         >
-          断开并返回示例
+          {{
+            removing
+              ? "确认移除"
+              : others.length
+                ? "移除当前网关"
+                : "断开并返回示例"
+          }}
         </button></template
       >
       <form v-else @submit.prevent="connect">
+        <button
+          v-if="adding"
+          type="button"
+          :disabled="busy"
+          @click="
+            adding = false;
+            code = '';
+            pem = '';
+          "
+        >
+          返回网关列表
+        </button>
         <fieldset class="pair-fields" :disabled="busy">
           <p>
             只读码仅能查看 AGY。操作码允许向 Codex 和 AGY

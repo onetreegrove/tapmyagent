@@ -2,8 +2,14 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { computed, nextTick, reactive, ref, shallowRef } from "vue";
 import type { Page, Turn } from "./timeline";
 
-type Target = { engine: string; thread: string; revision?: string | null };
+type Target = {
+  profile?: string;
+  engine: string;
+  thread: string;
+  revision?: string | null;
+};
 export const key = (t: Target) => t.engine + ":" + t.thread;
+const draftKey = (t: Target) => (t.profile ?? "") + ":" + key(t);
 export type ModelSelection = { model: string; effort?: string };
 export type Pending = Target & {
   selection?: ModelSelection;
@@ -71,14 +77,14 @@ export function useTurn(
 ) {
   const drafts = reactive(new Map<string, string>());
   const draft = computed({
-    get: () => drafts.get(key(target())) ?? "",
-    set: (s: string) => drafts.set(key(target()), s),
+    get: () => drafts.get(draftKey(target())) ?? "",
+    set: (s: string) => drafts.set(draftKey(target()), s),
   });
   const selections = reactive(new Map<string, ModelSelection>());
   const selection = computed({
-    get: () => selections.get(key(target())),
+    get: () => selections.get(draftKey(target())),
     set: (value: ModelSelection | undefined) => {
-      const id = key(target());
+      const id = draftKey(target());
       if (value) selections.set(id, value);
       else selections.delete(id);
     },
@@ -188,7 +194,7 @@ export function useTurn(
       if (run === epoch) answering.value = false;
     }
   }
-  function clearTurn() {
+  function clearTurn(keepDrafts = false) {
     epoch++;
     controlling.value = false;
     controlNote.value = "";
@@ -199,8 +205,11 @@ export function useTurn(
     replies.value = [];
     status.value = "";
     notice.value = "";
-    drafts.clear();
-    selections.clear();
+    if (!keepDrafts) {
+      const prefix = (target().profile ?? "") + ":";
+      for (const map of [drafts, selections])
+        for (const id of map.keys()) if (id.startsWith(prefix)) map.delete(id);
+    }
   }
   async function track(op: Pending, write: boolean) {
     if (running.value) return;
@@ -213,8 +222,8 @@ export function useTurn(
     running.value = true;
     status.value = write ? "正在提交…" : "正在核对原会话…";
     if (write) {
-      drafts.delete(key(op));
-      selections.delete(key(op));
+      drafts.delete(draftKey(op));
+      selections.delete(draftKey(op));
       replies.value = [];
       await nextTick();
       if (run !== epoch) return;
@@ -326,6 +335,7 @@ export function useTurn(
         "send_turn",
         {
           request: {
+            profile: op.profile,
             engine: op.engine,
             thread: op.thread,
             revision: write ? op.revision : null,
@@ -381,13 +391,13 @@ export function useTurn(
       }
       if (run !== epoch) return;
       if (record) {
-        operation.value = record;
+        operation.value = { ...record, profile: op.profile };
         status.value =
           (failure?.message ?? "连接中断") + "。结果待核对，不会自动重发。";
       } else {
         operation.value = undefined;
-        drafts.set(key(op), op.text);
-        if (op.selection) selections.set(key(op), op.selection);
+        drafts.set(draftKey(op), op.text);
+        if (op.selection) selections.set(draftKey(op), op.selection);
         noticeTarget.value = key(op);
         notice.value = failure?.message ?? String(e);
       }

@@ -35,10 +35,10 @@ export function useTracks(...args: Parameters<typeof useTurn>) {
       }
     }
   }
-  function clearTurn() {
+  function clearTurn(keepDrafts = false) {
     for (const t of all.value) {
       if (t.running.value) void t.pause()?.catch(() => {});
-      t.clearTurn();
+      t.clearTurn(keepDrafts);
     }
     observers.clear();
     last.value = undefined;

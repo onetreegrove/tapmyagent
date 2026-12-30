@@ -61,6 +61,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) mod agy;
 pub(crate) mod codex;
 pub(crate) mod models;
+pub(crate) mod profiles;
 pub(crate) mod project;
 mod tasks;
 
@@ -118,7 +119,7 @@ type Socket = tokio_tungstenite::WebSocketStream<tokio_rustls::client::TlsStream
 #[derive(Clone)]
 pub(super) struct Client {
     pub(crate) pending: Option<Operation>,
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", test))]
     pub(crate) pem: String,
     base: Url,
     token: String,
@@ -171,7 +172,7 @@ impl Client {
         .with_no_client_auth();
         Ok(Self {
             pending: None,
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", test))]
             pem: pem.to_owned(),
             base,
             token,
