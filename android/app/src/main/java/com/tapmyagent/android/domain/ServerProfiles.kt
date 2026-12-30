@@ -20,6 +20,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
+internal class ConfirmGatewayCertificate(val fingerprint: String) : Exception("请核对 Mac 网关证书")
+
 internal class ServerProfiles(
     private val serverStore: ServerStore,
     private val serverSettings: StateFlow<ServerSettings>,
@@ -29,15 +31,18 @@ internal class ServerProfiles(
 ) {
     private val pairing = Mutex()
 
-    suspend fun inspect(endpoint: String, proxyId: String?) =
-        clientFactory.inspect(validateGatewayRoot(endpoint), resolveProxy(proxyId))
+    private suspend fun pairingProxy(root: String, proxyId: String?, pin: String?): ResolvedProxyConnection? {
+        val proxy = resolveProxy(proxyId)
+        if (pin == null) clientFactory.inspect(root, proxy)?.let { throw ConfirmGatewayCertificate(it) }
+        return proxy
+    }
 
     suspend fun pair(name: String, endpoint: String, code: String, proxyId: String?, pin: String? = null) = pairing.withLock {
         val root = validateGatewayRoot(endpoint)
         val label = name.trim()
         require(label.isNotBlank()) { "请输入服务器名称" }
         require(serverStore.settings.first().gateways.none { it.name == label || it.root == root }) { "服务器名称或地址已存在" }
-        val conn = clientFactory.create("$root/pair", validatePairingCode(code), resolveProxy(proxyId), applicationScope.coroutineContext, pin)
+        val conn = clientFactory.create("$root/pair", validatePairingCode(code), pairingProxy(root, proxyId, pin), applicationScope.coroutineContext, pin)
         try {
             conn.connect()
             conn.verifyGateway("pair")
@@ -76,7 +81,13 @@ internal class ServerProfiles(
 
     suspend fun testPairing(endpoint: String, code: String, proxyId: String?, pin: String? = null): ProxyTestResult {
         val root = validateGatewayRoot(endpoint)
-        return probe("$root/pair", validatePairingCode(code), resolveProxy(proxyId), "pair", pin)
+        val key = validatePairingCode(code)
+        val proxy = try {
+            pairingProxy(root, proxyId, pin)
+        } catch (error: java.io.IOException) {
+            return error.hostKeyConfirmation() ?: throw error
+        }
+        return probe("$root/pair", key, proxy, "pair", pin)
     }
 
     suspend fun testGateway(id: String, proxyId: String?): ProxyTestResult {

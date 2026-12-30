@@ -136,8 +136,6 @@ class AgentRepository internal constructor(
 
     private val profiles = ServerProfiles(serverStore, serverSettings, clientFactory, applicationScope, ::reconnectProxyServers)
 
-    suspend fun inspectCertificate(endpoint: String, proxyId: String?) = profiles.inspect(endpoint, proxyId)
-
     suspend fun pairGateway(name: String, endpoint: String, code: String, proxyId: String?, pin: String? = null) =
         profiles.pair(name, endpoint, code, proxyId, pin)
 

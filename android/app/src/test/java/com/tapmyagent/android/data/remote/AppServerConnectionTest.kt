@@ -513,6 +513,21 @@ class AppServerConnectionTest {
     }
 
     @Test
+    fun emptyCloseDuringHandshakeHasStageAndCode() = runTest {
+        val fixture = ConnectionFixture(coroutineContext, autoOpen = false)
+        try {
+            val connecting = async { runSuspendCatching { fixture.connection.connect() } }
+            runCurrent()
+            fixture.socket.close(-1, "")
+            val detail = connecting.await().exceptionOrNull()?.message.orEmpty()
+            assertTrue(detail.contains("握手"))
+            assertTrue(detail.contains("-1"))
+        } finally {
+            fixture.connection.close()
+        }
+    }
+
+    @Test
     fun serverDisconnectionFailsPendingRequestWithoutWaitingForTimeout() = runTest {
         val fixture = ConnectionFixture(coroutineContext)
         try {

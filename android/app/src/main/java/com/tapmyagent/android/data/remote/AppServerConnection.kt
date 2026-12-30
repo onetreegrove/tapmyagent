@@ -386,7 +386,10 @@ class AppServerConnection internal constructor(
     }
 
     private inner class Listener : AppServerWebSocketListener {
+        @Volatile private var opened = false
+
         override fun onOpen(webSocket: AppServerWebSocket) {
+            opened = true
             diagnostics.setPhase("initialize")
             scope.launch {
                 try {
@@ -410,7 +413,15 @@ class AppServerConnection internal constructor(
 
         override fun onClosed(webSocket: AppServerWebSocket, code: Int, reason: String) {
             if (!closed.get()) diagnostics.failure("websocket_closed", fields = "close_code=$code")
-            val error = ConnectionException("连接已关闭：$reason")
+            val stage = when {
+                ready.isCompleted -> "会话"
+                opened -> "初始化"
+                else -> "WebSocket 握手"
+            }
+            val error = ConnectionException(
+                if (reason.isNotBlank()) "连接已关闭：$reason"
+                else "$stage 阶段连接关闭（关闭码 $code），对端未提供原因。请检查网络和网关状态。",
+            )
             if (mutableStatus.value !is ConnectionStatus.Failed) {
                 mutableStatus.value = ConnectionStatus.Disconnected
             }
@@ -423,7 +434,12 @@ class AppServerConnection internal constructor(
             if (closed.get()) return
             val message = generateSequence(error) { it.cause }
                 .firstOrNull { it is java.security.cert.CertificateException && it.message?.startsWith("服务器证书已更换") == true }
-                ?.message ?: statusCode?.let { "HTTP $it" } ?: error.message ?: "WebSocket 连接失败"
+                ?.message ?: when (statusCode) {
+                    401 -> "HTTP 401：网关未接受凭据。首次配对请使用最新的 32 位配对码，5 分钟内仅可使用一次。"
+                    503 -> "HTTP 503：网关连接数已满，请稍后重试。"
+                    null -> error.message?.takeIf(String::isNotBlank) ?: "WebSocket 连接失败（${error.javaClass.simpleName}）"
+                    else -> "HTTP $statusCode"
+                }
             failConnection(
                 ConnectionException(message, error, rejected = statusCode != null),
                 "websocket_failed",

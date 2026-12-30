@@ -7,6 +7,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.lifecycle.viewModelScope
 import com.tapmyagent.android.domain.AgentRepository
+import com.tapmyagent.android.domain.ConfirmGatewayCertificate
 import com.tapmyagent.android.domain.ProxyProfile
 import com.tapmyagent.android.domain.ProxyTestResult
 import com.tapmyagent.android.domain.UserFacingError
@@ -88,13 +89,9 @@ class ServerEditorViewModel(
         mutableState.update { it.copy(proxyId = proxyId, pendingHostKey = null, pendingCertificate = null, confirmedCertificate = null) }
     }
 
-    private suspend fun offerCertificate(snapshot: ServerEditorUiState, error: Throwable, save: Boolean): Boolean {
-        if (serverId != null || snapshot.confirmedCertificate != null ||
-            generateSequence(error) { it.cause }.none { it is javax.net.ssl.SSLException || it is java.security.cert.CertificateException }
-        ) return false
-        val fingerprint = runSuspendCatching {
-            repository.inspectCertificate(snapshot.endpoint, snapshot.proxyId)
-        }.getOrNull() ?: return false
+    private fun offerCertificate(snapshot: ServerEditorUiState, error: Throwable, save: Boolean): Boolean {
+        if (serverId != null || snapshot.confirmedCertificate != null || error !is ConfirmGatewayCertificate) return false
+        val fingerprint = error.fingerprint
         mutableState.update {
             if (it.endpoint == snapshot.endpoint && it.proxyId == snapshot.proxyId)
                 it.copy(pendingCertificate = fingerprint, resumeSave = save) else it

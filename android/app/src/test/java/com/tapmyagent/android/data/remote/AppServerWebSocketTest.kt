@@ -124,6 +124,41 @@ class AppServerWebSocketTest {
     }
 
     @Test
+    fun handshakeRejectionReachesListenerEvenWhenLibraryClosesWithoutReason() {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            val result = AtomicInteger()
+            val done = CountDownLatch(1)
+            val worker = thread(isDaemon = true) {
+                server.accept().use { socket ->
+                    socket.soTimeout = TEST_TIMEOUT_MILLIS
+                    readTestHttpHeaders(socket.getInputStream())
+                    socket.getOutputStream().write("HTTP/1.1 401 Unauthorized\r\n\r\n".toByteArray())
+                }
+            }
+            val ws = JavaWebSocketAppServerWebSocketFactory(
+                "ws://127.0.0.1:${server.localPort}/pair", "dummy",
+            ).create(object : AppServerWebSocketListener {
+                override fun onOpen(webSocket: AppServerWebSocket) = done.countDown()
+                override fun onMessage(webSocket: AppServerWebSocket, text: String) = Unit
+                override fun onBinaryMessage(webSocket: AppServerWebSocket) = Unit
+                override fun onClosed(webSocket: AppServerWebSocket, code: Int, reason: String) = done.countDown()
+                override fun onFailure(webSocket: AppServerWebSocket, error: Throwable, statusCode: Int?) {
+                    result.set(statusCode ?: -1)
+                    done.countDown()
+                }
+            })
+            try {
+                ws.start()
+                assertTrue(done.await(TEST_TIMEOUT_MILLIS.toLong(), TimeUnit.MILLISECONDS))
+                assertEquals(401, result.get())
+            } finally {
+                ws.cancel()
+                worker.join(TEST_TIMEOUT_MILLIS.toLong())
+            }
+        }
+    }
+
+    @Test
     fun extractsRejectedHandshakeStatusCode() {
         val error = InvalidHandshakeException(
             "Invalid status code received: 401 Status line: HTTP/1.1 401 Unauthorized",

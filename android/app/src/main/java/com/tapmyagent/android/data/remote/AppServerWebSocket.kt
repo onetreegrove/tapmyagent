@@ -44,19 +44,36 @@ internal class JavaWebSocketAppServerWebSocketFactory(
         )
 }
 
+// Java-WebSocket can discard InvalidHandshakeException before onClose.
+// Keep the numeric HTTP status across draft copies, never headers or credentials.
+private class ClientDraft(
+    private val rejected: (Int) -> Unit,
+) : Draft_6455(Collections.emptyList(), MAX_MESSAGE_BYTES) {
+    override fun copyInstance() = ClientDraft(rejected)
+
+    override fun translateHandshake(buffer: ByteBuffer): org.java_websocket.handshake.Handshakedata =
+        try {
+            super.translateHandshake(buffer)
+        } catch (error: InvalidHandshakeException) {
+            rejectedHandshakeStatusCode(error)?.let(rejected)
+            throw error
+        }
+}
+
 private class JavaWebSocketAppServerWebSocket(
     endpoint: String,
     token: String,
     socketFactory: SocketFactory?,
     private val listener: AppServerWebSocketListener,
 ) : AppServerWebSocket {
+    @Volatile private var rejectedStatus: Int? = null
     private val delegate = object : WebSocketClient(
         URI(endpoint).also {
             if (com.tapmyagent.android.BuildConfig.BUILD_TYPE == "release") {
                 require(it.scheme == "wss") { "正式版仅支持加密的 WSS 连接" }
             }
         },
-        Draft_6455(Collections.emptyList(), MAX_MESSAGE_BYTES),
+        ClientDraft { rejectedStatus = it },
         mapOf("Authorization" to "Bearer $token"),
         CONNECT_TIMEOUT_MILLIS,
     ) {
@@ -73,7 +90,9 @@ private class JavaWebSocketAppServerWebSocket(
         }
 
         override fun onClose(code: Int, reason: String, remote: Boolean) {
-            listener.onClosed(this@JavaWebSocketAppServerWebSocket, code, reason)
+            val status = rejectedStatus
+            if (status == null) listener.onClosed(this@JavaWebSocketAppServerWebSocket, code, reason)
+            else listener.onFailure(this@JavaWebSocketAppServerWebSocket, InvalidHandshakeException("HTTP $status"), status)
         }
 
         override fun onError(error: Exception) {
