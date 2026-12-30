@@ -51,19 +51,20 @@ Mac 分发构建使用 distribution 特性，默认地址为回环地址，首�
 
 ## GitHub 云端发布
 
-在 [TapMyAgent checks](https://github.com/onetreegrove/tapmyagent/actions/workflows/ci.yml) 选择 Run workflow，分支用 main，填写演练标签，例如 `v0.2.0-rc.1`。也可以执行以下命令。手动演练会签署 APK，但不创建 Tag、草稿或 Release。可在运行页下载 release-bundle，保留七天。
+在 [TapMyAgent checks](https://github.com/onetreegrove/tapmyagent/actions/workflows/ci.yml) 选择 Run workflow，分支用 main，填写演练标签，格式为 `vX.Y.Z-rc.N`。请将 X、Y、Z、N 换成数字。命令行演练前将实际标签赋给 REHEARSAL_TAG。手动演练会签署 APK，但不创建 Tag、草稿或 Release。可在运行页下载 release-bundle，保留七天。
 
 ```sh
-gh workflow run ci.yml --ref main -f rehearsal_tag=v0.2.0-rc.1
+gh workflow run ci.yml --ref main -f rehearsal_tag="${REHEARSAL_TAG:?请先设置演练标签}"
 ```
 
-确认变更已合入 main，并选择高于已分发版本的新标签。下面的命令会**真正发布**正式版本。发布预览版请将示例中的标签换为 `v0.2.0-rc.1`，GitHub 会标记为 Pre-release。不要在待发布提交中使用跳过 CI 的标记。
+确认变更已合入 main，并选择高于已分发版本的新标签。下面的命令会**真正发布**正式版本。请单独设置 RELEASE_TAG，正式版格式为 `vX.Y.Z`，预览版格式为 `vX.Y.Z-rc.N`，后者会标记为 Pre-release。不要在待发布提交中使用跳过 CI 的标记。
 
 ```sh
 git switch main
 git pull --ff-only origin main
-git tag v0.2.0
-git push origin refs/tags/v0.2.0
+python3 scripts/release.py validate "${RELEASE_TAG:?请先设置发布标签}" &&
+  git tag "$RELEASE_TAG" &&
+  git push origin "refs/tags/$RELEASE_TAG"
 ```
 
 - 只有在 main 历史中的提交才应发布。推送前请检查当前 HEAD 与目标提交相符。不要移动、复用或覆盖已发布的标签。普通分支推送和 PR 不读取发布密钥。

@@ -4,16 +4,17 @@ on:
   workflow_dispatch:
     inputs:
       rehearsal_tag:
-        description: Simulated release tag (build and sign only, never publish)
+        description: Simulated tag vX.Y.Z-rc.N (replace placeholders, never publish)
         type: string
         required: true
-        default: v0.2.0-rc.3
   push:
     branches: ['**']
     tags: ['v*']
     paths-ignore: ["legacy/**", "docs/**", "**/*.md"]
   pull_request:
     paths-ignore: ["legacy/**", "docs/**", "**/*.md"]
+env:
+  BUN_VERSION: "1.3.13"
 permissions:
   contents: read
 concurrency:
@@ -54,6 +55,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun --version
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
@@ -108,6 +112,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun --version
       - run: test "$(uname -m)" = "$ARCH"
       - if: env.TAG != ''
         run: python3 scripts/release.py prepare "$TAG"
@@ -140,6 +147,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun --version
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

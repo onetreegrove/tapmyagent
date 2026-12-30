@@ -27,7 +27,7 @@ const PIN: &[u8] = &[];
 #[cfg(any(not(feature = "distribution"), test))]
 const PIN: &[u8] = include_bytes!("../../android/app/src/preview/res/raw/codex_share.pem");
 const LABEL: &str = "com.tapmyagent.server";
-const HELP: &str = "tapmyagent setup [config.local.json] | migrate | rust-backout | update [--check] | upgrade /path/to/tapmyagent | rollback | doctor | engines | start | install | status | pair [--read-only] | devices | revoke ID | restart | stop | uninstall | logs | agy-enable | agy-disable | agy-hooks-enable | agy-hooks-disable | agy-pending | agy-stats | agy-resolve DEVICE ID confirmed|cancelled";
+const HELP: &str = "tapmyagent setup [config.local.json] | migrate | rust-backout | update [--check] | upgrade /path/to/tapmyagent | rollback | doctor | check | --version | --help | engines | start | install | status | pair [--read-only] | devices | revoke ID | restart | stop | uninstall | logs | agy-enable | agy-disable | agy-hooks-enable | agy-hooks-disable | agy-pending | agy-stats | agy-resolve DEVICE ID confirmed|cancelled";
 
 struct Config {
     home: PathBuf,
