@@ -10,7 +10,7 @@ export type Pending = Target & {
   turnId?: string;
   observing?: boolean;
 };
-type Part = { id: string; text: string };
+type Part = { id: string; text: string; user?: boolean; turn?: string };
 export type Prompt = {
   key: string;
   turn: string;
@@ -51,6 +51,7 @@ type Event =
   | { type: "reconnecting"; delay: number }
   | {
       type: "agy";
+      ticket?: string | null;
       confirmed: boolean;
       partial: boolean;
       waiting: boolean;
@@ -84,7 +85,51 @@ export function useTurn(
   const supplement = shallowRef<Prompt>();
   const answering = ref(false);
   let epoch = 0;
+  const agyTicket = ref<string>();
+  const controlNote = ref("");
+  const controlFeedback = ref(false);
+  const controlling = ref(false);
+  const activeTicket = computed(() =>
+    visible.value && !controlling.value ? agyTicket.value : undefined,
+  );
+  async function control(
+    ticket: string,
+    action: "steer" | "stop",
+    text?: string,
+  ) {
+    const op = operation.value;
+    if (
+      !ticket ||
+      activeTicket.value !== ticket ||
+      op?.engine !== "agy" ||
+      !op.turnId ||
+      !running.value
+    )
+      return;
+    const run = epoch;
+    controlling.value = true;
+    agyTicket.value = undefined;
+    controlNote.value =
+      "等待 AGY 接收" + (action === "stop" ? "停止请求" : "追加指令") + "…";
+    try {
+      const result = await invoke<string>("control_agy", {
+        control: {
+          thread: op.thread,
+          turn: op.turnId,
+          key: ticket,
+          action,
+          text,
+        },
+      });
+      if (run === epoch) controlNote.value = result;
+    } catch (e) {
+      if (run === epoch) controlNote.value = String(e);
+    } finally {
+      if (run === epoch) controlling.value = false;
+    }
+  }
   function clearPrompts() {
+    agyTicket.value = undefined;
     prompts.value = [];
     supplement.value = undefined;
     answering.value = false;
@@ -127,6 +172,9 @@ export function useTurn(
   }
   function clearTurn() {
     epoch++;
+    controlling.value = false;
+    controlNote.value = "";
+    controlFeedback.value = false;
     clearPrompts();
     running.value = false;
     operation.value = undefined;
@@ -138,6 +186,9 @@ export function useTurn(
   async function track(op: Pending, write: boolean) {
     if (running.value) return;
     const run = ++epoch;
+    controlling.value = false;
+    controlNote.value = "";
+    controlFeedback.value = false;
     operation.value = op;
     notice.value = "";
     running.value = true;
@@ -149,13 +200,13 @@ export function useTurn(
       if (run !== epoch) return;
       scroll();
     }
-    const parts = new Map(replies.value.map((p) => [p.id, p.text]));
+    const parts = new Map(replies.value.map((p) => [p.id, p]));
     let frame = 0;
     function render() {
       frame = 0;
       if (run !== epoch) return;
       const follow = visible.value && nearEnd();
-      replies.value = Array.from(parts, ([id, text]) => ({ id, text }));
+      replies.value = Array.from(parts.values());
       if (follow)
         void nextTick(() => {
           if (run === epoch && visible.value) scroll();
@@ -215,34 +266,38 @@ export function useTurn(
       }
       if (e.type === "agy") {
         operation.value.turnId = e.turn;
+        agyTicket.value = e.ticket ?? undefined;
         status.value = e.waiting
-          ? "请在 Mac 上处理待确认操作"
-          : e.partial
-            ? "最新回复暂不完整，正在同步…"
-            : !e.confirmed
-              ? e.items.length
-                ? "正在回复，等待 AGY 回执…"
-                : "正在核对 AGY 回执…"
-              : e.items.length
-                ? "已送达，正在回复…"
-                : "已送达，等待回复…";
+          ? "已有操作等待 AGY 接收"
+          : op.observing && !e.partial
+            ? "正在跟踪 AGY 本轮…"
+            : e.partial
+              ? "最新回复暂不完整，正在同步…"
+              : !e.confirmed
+                ? e.items.length
+                  ? "正在回复，等待 AGY 回执…"
+                  : "正在核对 AGY 回执…"
+                : e.items.length
+                  ? "已送达，正在回复…"
+                  : "已送达，等待回复…";
         if (!e.partial) {
           parts.clear();
-          for (const item of e.items) parts.set(item.id, item.text);
+          for (const item of e.items) parts.set(item.id, item);
         }
       } else if (e.type === "accepted" || e.type === "snapshot") {
         operation.value.turnId = e.turn;
         status.value = "已受理，等待回复…";
         if (e.type === "snapshot") {
           parts.clear();
-          for (const item of e.items) parts.set(item.id, item.text);
+          for (const item of e.items) parts.set(item.id, item);
         }
       } else {
         status.value = "正在回复…";
-        parts.set(
-          e.id,
-          (e.type === "delta" ? (parts.get(e.id) ?? "") : "") + e.text,
-        );
+        parts.set(e.id, {
+          id: e.id,
+          text:
+            (e.type === "delta" ? (parts.get(e.id)?.text ?? "") : "") + e.text,
+        });
       }
       if (!frame) frame = requestAnimationFrame(render);
     };
@@ -263,9 +318,13 @@ export function useTurn(
       if (run !== epoch) return;
       const final = result.page.data.find((t) => t.id === result.turn);
       noticeTarget.value = key(op);
-      notice.value =
-        final?.status === "completed"
-          ? ""
+      controlFeedback.value =
+        !!result.page.stoppedByHook ||
+        (!!controlNote.value && final?.status === "completed");
+      notice.value = result.page.stoppedByHook
+        ? "AGY 本轮已停止"
+        : final?.status === "completed"
+          ? controlNote.value
           : final?.status === "interrupted"
             ? "本轮已中断"
             : "本轮失败，请在 Mac 上检查";
@@ -275,6 +334,7 @@ export function useTurn(
         try {
           await finish(result.page);
         } catch {
+          controlFeedback.value = false;
           notice.value = "本轮已结束，请刷新会话核对正文";
         }
       }
@@ -326,7 +386,7 @@ export function useTurn(
     if (
       running.value ||
       operation.value ||
-      target().engine !== "codex" ||
+      !["codex", "agy"].includes(target().engine) ||
       !target().thread ||
       !turnId
     )
@@ -353,6 +413,9 @@ export function useTurn(
     operation,
     prompts,
     supplement,
+    control,
+    activeTicket,
+    controlNote,
     answer,
     answering,
     observe,
@@ -365,6 +428,7 @@ export function useTurn(
     recover,
     dismiss,
     clearTurn,
+    controlFeedback,
     feedback: computed(() =>
       key(target()) === noticeTarget.value ? notice.value : "",
     ),

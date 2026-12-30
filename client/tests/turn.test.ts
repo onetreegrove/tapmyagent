@@ -254,3 +254,88 @@ test("desktop observation, resolution and reconnect never reapply an old answer"
     globalThis.requestAnimationFrame = frame;
   }
 });
+
+test("AGY control is single-use, scoped to the visible task and independent of delivery", async () => {
+  const target = ref("a");
+  const w = useTurn(
+    () => ({ engine: "agy", thread: target.value }),
+    () => false,
+    () => {},
+    async () => {},
+    () => {},
+  );
+  let resolve!: (v: unknown) => void;
+  let dispatch!: (v: unknown) => void;
+  const frame = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = () => 1;
+  invoke.mockClear();
+  try {
+    invoke.mockImplementationOnce(async (_, args) => {
+      dispatch = (args as { events: { onmessage: (v: unknown) => void } })
+        .events.onmessage;
+      return new Promise((done) => {
+        resolve = done;
+      });
+    });
+    const follow = w.observe("turn-2");
+    const live = (ticket: string) =>
+      dispatch({
+        type: "agy",
+        turn: "turn-2",
+        ticket,
+        items: [],
+        confirmed: true,
+        waiting: false,
+        partial: false,
+      });
+    live("old");
+    target.value = "b";
+    await w.control("old", "stop");
+    expect(w.activeTicket.value).toBeUndefined();
+    target.value = "a";
+    dispatch({ type: "reconnecting", delay: 1 });
+    await w.control("old", "stop");
+    live("new");
+    await w.control("old", "steer", "ab");
+    expect(invoke).toHaveBeenCalledTimes(1);
+    invoke.mockResolvedValueOnce("已转交");
+    const sent = w.control("new", "steer", "ab");
+    await w.control("new", "stop");
+    await sent;
+    expect(invoke.mock.calls[1]).toEqual([
+      "control_agy",
+      {
+        control: {
+          thread: "a",
+          turn: "turn-2",
+          key: "new",
+          action: "steer",
+          text: "ab",
+        },
+      },
+    ]);
+    expect(w.controlNote.value).toBe("已转交");
+    expect(w.running.value).toBe(true);
+    live("third");
+    invoke.mockResolvedValueOnce("等待 AGY 结束");
+    await w.control("third", "stop");
+    expect(w.feedback.value).toBe("");
+    resolve({
+      turn: "turn-2",
+      page: {
+        stoppedByHook: true,
+        data: [{ id: "turn-2", status: "completed" }],
+      },
+    });
+    await follow;
+    expect(w.feedback.value).toBe("AGY 本轮已停止");
+    expect(w.activeTicket.value).toBeUndefined();
+    expect(invoke.mock.calls.map(([method]) => method)).toEqual([
+      "send_turn",
+      "control_agy",
+      "control_agy",
+    ]);
+  } finally {
+    globalThis.requestAnimationFrame = frame;
+  }
+});

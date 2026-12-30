@@ -54,6 +54,17 @@ const more = ref<string>(),
 const { main, nearEnd, timeline, chat, unread, show, jump, scrolled, reset } =
   useReader();
 const operator = ref(false);
+const agyDialog = ref<HTMLDialogElement>();
+const action = ref<"stop" | "steer">("steer");
+const instruction = ref("");
+const validInstruction = computed(() => {
+  const value = instruction.value.trim();
+  return (
+    !!value &&
+    !value.includes("\0") &&
+    new TextEncoder().encode(value).length <= 8192
+  );
+});
 const promptDialog = ref<HTMLDialogElement>();
 const dismissDialog = ref<HTMLDialogElement>();
 function revoke(message?: string) {
@@ -69,6 +80,9 @@ const {
   operation,
   prompts,
   supplement,
+  control,
+  activeTicket,
+  controlNote,
   answer,
   answering,
   observe,
@@ -83,6 +97,7 @@ const {
   dismiss,
   clearTurn,
   feedback,
+  controlFeedback,
 } = useTurn(
   () => ({
     engine: engine.value,
@@ -110,7 +125,12 @@ const list = ref<Engine[]>(engines),
   engine = ref("codex"),
   rows = shallowRef<Thread[]>([]),
   selected = ref<Thread>();
-useMobile(android, drawer, [modal, dismissDialog, promptDialog], busy);
+useMobile(
+  android,
+  drawer,
+  [modal, dismissDialog, promptDialog, agyDialog],
+  busy,
+);
 const current = computed(() => list.value.find((e) => e.id === engine.value));
 const composer = computed(() => {
   const e = current.value;
@@ -132,11 +152,24 @@ const composer = computed(() => {
 const activeTurn = computed(() => {
   const row = timeline.value.rows.at(-1);
   return composer.value &&
-    engine.value === "codex" &&
+    (engine.value === "codex" ||
+      current.value?.capabilities.includes("desktop.control")) &&
     row?.status === "inProgress"
     ? row.id
     : undefined;
 });
+watch(
+  activeTicket,
+  () => {
+    agyDialog.value?.close();
+    instruction.value = "";
+  },
+  { flush: "sync" },
+);
+function openControl(kind: "steer" | "stop") {
+  action.value = kind;
+  agyDialog.value?.showModal();
+}
 const prompt = computed(() =>
   visible.value ? (prompts.value[0] ?? supplement.value) : undefined,
 );
@@ -159,13 +192,21 @@ const writable = computed(
 const rendered = computed(() => {
   const op = operation.value;
   if (!op || !visible.value) return chat.value;
+  // Reopening a running AGY conversation can also load injected steps
+  // in the history page. Render each of those only once, in stream order.
+  const injected = new Set(
+    replies.value.filter((p) => p.user).map((p) => p.turn),
+  );
+  const rows = injected.size
+    ? timeline.value.rows.filter((r) => !injected.has(r.id))
+    : timeline.value.rows;
   if (op.observing)
-    return timeline.value.rows.flatMap((r) =>
+    return rows.flatMap((r) =>
       r.id === op.turnId && replies.value.length
         ? r.messages.filter((m) => m.user)
         : r.messages,
     );
-  return timeline.value.rows
+  return rows
     .filter((r) =>
       op.engine === "agy"
         ? r.id !== op.turnId || r.messages[0]?.text !== op.text
@@ -523,8 +564,12 @@ onMounted(() =>
             <article v-if="!operation.observing" class="mine outgoing">
               <div>{{ operation.text }}</div>
             </article>
-            <article v-for="part in replies" :key="part.id" class="stream">
-              <b><Terminal />{{ current?.name }}</b
+            <article
+              v-for="part in replies"
+              :key="part.id"
+              :class="part.user ? 'mine' : 'stream'"
+            >
+              <b v-if="!part.user"><Terminal />{{ current?.name }}</b
               ><MessageBody :text="part.text" />
             </article>
           </template>
@@ -535,7 +580,12 @@ onMounted(() =>
           </p>
         </div>
       </main>
-      <div class="turn-status" v-if="operation" role="status">
+      <div
+        class="turn-status"
+        :class="{ controllable: activeTicket }"
+        v-if="operation"
+        role="status"
+      >
         <div>
           {{
             visible
@@ -550,7 +600,14 @@ onMounted(() =>
                 : "有待处理请求"
               : status || "有待核对消息"
           }}
+          <div v-if="controlNote">{{ controlNote }}</div>
         </div>
+        <template v-if="activeTicket">
+          <button class="primary steer" @click="openControl('steer')">
+            追加指令
+          </button>
+          <button class="stop" @click="openControl('stop')">停止本轮</button>
+        </template>
         <button
           :class="prompt.card.kind === 'steer' ? 'steer' : 'primary review'"
           v-if="prompt"
@@ -570,9 +627,15 @@ onMounted(() =>
           <button @click="dismissDialog?.showModal()">移除</button>
         </template>
       </div>
-      <div v-else-if="feedback" class="error">{{ feedback }}</div>
+      <div
+        v-else-if="feedback"
+        role="status"
+        :class="controlFeedback ? 'control-feedback' : 'error'"
+      >
+        {{ feedback }}
+      </div>
       <div class="turn-status" v-if="activeTurn && !operation">
-        Codex 正在运行<button
+        {{ current?.name }} 正在运行<button
           class="primary observe"
           :disabled="busy || !!error"
           @click="observe(activeTurn)"
@@ -642,6 +705,49 @@ onMounted(() =>
         :answer="answer"
         @close="promptDialog?.close()"
       />
+    </dialog>
+    <dialog ref="agyDialog" aria-labelledby="agyTitle">
+      <template v-if="activeTicket && selected">
+        <div class="heading" id="agyTitle">
+          {{ action === "stop" ? "停止 AGY 本轮？" : "向 AGY 追加指令" }}
+        </div>
+        <p>{{ title(selected) }}</p>
+        <p v-if="action === 'stop'">
+          AGY
+          会在模型调用前后处理停止请求。当前回复可能完整输出，已执行的操作不会撤销。
+        </p>
+        <template v-else>
+          <p>
+            指令将在下一次模型调用前交给 AGY。如果本轮提前结束，指令将失效。
+          </p>
+          <textarea
+            v-model="instruction"
+            aria-label="追加指令"
+            placeholder="仅追加到当前轮次…"
+            rows="3"
+          ></textarea>
+          <small v-if="instruction.trim() && !validInstruction" role="alert"
+            >请填写不超过 8192 字节的纯文本</small
+          >
+        </template>
+        <div class="choices">
+          <button @click="agyDialog?.close()">取消</button>
+          <button
+            class="primary"
+            :data-choice="action"
+            :disabled="action === 'steer' && !validInstruction"
+            @click="
+              control(
+                activeTicket,
+                action,
+                action === 'steer' ? instruction.trim() : undefined,
+              )
+            "
+          >
+            {{ action === "stop" ? "确认停止" : "发送指令" }}
+          </button>
+        </div>
+      </template>
     </dialog>
     <dialog ref="dismissDialog">
       <div class="heading">移除本地发送记录？</div>

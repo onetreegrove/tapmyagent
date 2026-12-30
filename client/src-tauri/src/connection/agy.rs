@@ -1,5 +1,6 @@
 // AGY confirms delivery separately from the public reply. Reconnecting
 // must work even when the desktop extension no longer accepts new messages.
+pub(crate) mod control;
 use super::*;
 use tauri::ipc::Channel;
 use tokio::time::Instant;
@@ -42,6 +43,7 @@ fn page(mut snapshot: Value, thread: &str) -> Result<Value> {
 pub(crate) struct Link {
     ws: Socket,
     seq: u32,
+    controls: bool,
 }
 
 impl Client {
@@ -58,33 +60,35 @@ impl Client {
             return Err(NO_WRITE);
         }
         let catalog = self.call("/gateway", "engines/list", json!({})).await?;
-        let capable = catalog["engines"].as_array().is_some_and(|entries| {
-            entries.iter().any(|e| {
-                let has = |cap: &str| {
-                    e["capabilities"]
-                        .as_array()
-                        .is_some_and(|a| a.iter().any(|v| v == cap))
-                };
-                e["id"] == "agy"
-                    && e["protocol"] == "agent-v1"
-                    && has("message.receipt")
-                    && (!writing
-                        || (e["status"] == "online"
-                            && has("message.submit")
-                            && has("thread.watch")))
+        let engine = catalog["engines"]
+            .as_array()
+            .and_then(|entries| {
+                entries
+                    .iter()
+                    .find(|e| e["id"] == "agy" && e["protocol"] == "agent-v1")
             })
-        });
-        if !capable {
-            return Err(if writing {
-                NO_WRITE
-            } else {
-                "AGY 回执服务不可用"
-            });
+            .ok_or(NO_WRITE)?;
+        let has = |cap: &str| {
+            engine["capabilities"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v == cap))
+        };
+        let live = engine["status"] == "online" && has("thread.watch");
+        let controls = live && has("desktop.control");
+        if writing && (!live || !has("message.submit")) {
+            return Err(NO_WRITE);
+        }
+        if !has("message.receipt") {
+            return Err("AGY 回执服务不可用");
         }
         let ws = timeout(DEADLINE, self.open(ROUTE))
             .await
             .map_err(|_| TIMEOUT)??;
-        Ok(Link { ws, seq: 1 })
+        Ok(Link {
+            ws,
+            seq: 1,
+            controls,
+        })
     }
 
     pub(crate) async fn agy_prepare(
@@ -102,8 +106,9 @@ impl Client {
         &self,
         op: &Operation,
         events: &Channel<Value>,
+        run: &mut control::Run<'_>,
     ) -> Result<Value> {
-        self.agy_link(false).await?.follow(op, events).await
+        self.agy_link(false).await?.follow(op, events, run).await
     }
 }
 
@@ -134,43 +139,110 @@ fn receipt(v: &Value) -> Result<bool> {
     }
 }
 
-fn matching<'a>(page: &'a Value, op: &Operation) -> Option<&'a Value> {
-    let id = op.turn_id.as_deref()?;
-    let step = id.strip_prefix("turn-")?;
-    page["data"].as_array()?.iter().find(|t| {
-        let u = &t["items"][0];
-        t["id"] == id
-            && u["type"] == "userMessage"
-            && u["id"] == format!("step-{step}")
-            && u["content"][0]["text"] == op.text
-    })
+fn user_step(t: &Value) -> Option<(u64, &str)> {
+    let step = t["id"]
+        .as_str()?
+        .strip_prefix("turn-")?
+        .parse::<u64>()
+        .ok()?;
+    let u = &t["items"][0];
+    if u["type"] != "userMessage" || u["id"] != format!("step-{step}") {
+        return None;
+    }
+    Some((step, u["content"][0]["text"].as_str()?))
+}
+
+fn matches_turn(t: &Value, op: &Operation) -> bool {
+    t["id"].as_str() == op.turn_id.as_deref()
+        && user_step(t).is_some_and(|(_, text)| op.client_id.is_empty() || text == op.text)
+}
+
+// AGY indexes each injected instruction as a separate user step, even when
+// execution continues in the same run. Never follow an unrelated newer turn.
+fn current_run(rows: &[Value], op: &Operation, offered: &[String]) -> Option<usize> {
+    // History is newest first. An offered step may not have been indexed yet.
+    let index = rows.iter().position(|t| matches_turn(t, op))?;
+    if index > offered.len() {
+        return None;
+    }
+    let (mut at, _) = user_step(&rows[index])?;
+    for (t, expected) in rows[..index].iter().rev().zip(offered) {
+        let (step, text) = user_step(t)?;
+        if step <= at || text != expected {
+            return None;
+        }
+        at = step;
+    }
+    Some(index)
 }
 
 enum Update {
-    Progress(Value),
+    Progress(Value, Option<String>),
     Complete(Value),
 }
 
-fn update(snapshot: Value, op: &Operation, confirmed: bool) -> Result<Update> {
+fn update(snapshot: Value, op: &Operation, confirmed: bool, offered: &[String]) -> Result<Update> {
+    let hook = control::hook(&snapshot).map(String::from);
     let waiting = snapshot["desktopLive"]["waiting"] == true;
-    let page = page(snapshot, &op.thread)?;
+    let idle = snapshot["thread"]["status"]["type"] == "idle";
+    let terminated = idle
+        && snapshot["desktopLive"]["phase"] == "Stop"
+        && snapshot["desktopLive"]["reason"] == "TERMINAL_CUSTOM_HOOK";
+    let mut page = page(snapshot, &op.thread)?;
     let partial = page["historyPartial"] == true;
     let mut items = vec![];
-    if let Some(turn) = matching(&page, op) {
-        items = turn["items"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|i| i["type"] == "agentMessage" && i["text"].is_string() && i["id"].is_string())
-            .map(|i| json!({"id":i["id"],"text":i["text"]}))
-            .collect();
-        if confirmed && !partial && turn["status"] == "completed" && !items.is_empty() {
+    let observing = op.client_id.is_empty();
+    let rows = page["data"].as_array().ok_or(UNKNOWN)?;
+    let matched = current_run(rows, op, offered);
+    let latest = matched.is_some();
+    if observing && !latest && !partial {
+        return Err("AGY 本轮已变化，请刷新会话");
+    }
+    if let Some(original) = rows.iter().find(|t| matches_turn(t, op)) {
+        let scope = if let Some(index) = matched {
+            &rows[..=index]
+        } else {
+            std::slice::from_ref(original)
+        };
+        let turn = &scope[0];
+        for t in scope.iter().rev() {
+            for i in t["items"].as_array().into_iter().flatten() {
+                if i["type"] == "agentMessage" && i["text"].is_string() && i["id"].is_string() {
+                    items.push(json!({"id":i["id"],"text":i["text"]}));
+                } else if i["type"] == "userMessage" && t["id"] != original["id"] {
+                    items.push(json!({"id":i["id"],"turn":t["id"],"user":true,"text":i["content"][0]["text"]}));
+                }
+            }
+        }
+        // A stopped run can have only its user step. For older stops the
+        // gateway issues a writable revision only after checking its stop record.
+        let stopped = latest
+            && idle
+            && (terminated
+                || (turn["items"].as_array().is_some_and(|a| a.len() == 1)
+                    && page["inputRevision"].is_string()));
+        if confirmed
+            && !partial
+            && turn["status"] == "completed"
+            && (turn["items"].as_array().is_some_and(|a| {
+                a.iter()
+                    .any(|i| i["type"] == "agentMessage" && i["text"].is_string())
+            }) || stopped
+                || (!latest && idle && page["inputRevision"].is_string())
+                || observing)
+        {
+            if stopped {
+                page["stoppedByHook"] = json!(true);
+            }
             return Ok(Update::Complete(page));
         }
     }
     let event = json!({"type":"agy","turn":op.turn_id,"confirmed":confirmed,"partial":partial,
                 "waiting":waiting,"items":items});
-    Ok(Update::Progress(event))
+    Ok(Update::Progress(
+        event,
+        hook.filter(|_| matched == Some(offered.len())),
+    ))
 }
 
 impl Link {
@@ -185,6 +257,7 @@ impl Link {
         &mut self,
         op: &Operation,
         events: &Channel<Value>,
+        run: &mut control::Run<'_>,
     ) -> Result<Value> {
         let result = self
             .call(
@@ -201,7 +274,7 @@ impl Link {
             Err(REJECTED) => {}
             Err(e) => return Err(e),
         }
-        self.follow(op, events).await
+        self.follow(op, events, run).await
     }
 
     async fn changed(&mut self, thread: &str, wait: u64) -> Result<()> {
@@ -220,8 +293,15 @@ impl Link {
             .unwrap_or(Ok(()))
     }
 
-    async fn follow(&mut self, op: &Operation, events: &Channel<Value>) -> Result<Value> {
-        let mut confirmed = false;
+    async fn follow(
+        &mut self,
+        op: &Operation,
+        events: &Channel<Value>,
+        run: &mut control::Run<'_>,
+    ) -> Result<Value> {
+        let mut confirmed = op.client_id.is_empty();
+        let mut requests = run.subscribe();
+        let mut slot = control::Slot::default();
         let mut last = Value::Null;
         let mut progress = Instant::now();
         loop {
@@ -235,10 +315,13 @@ impl Link {
                 confirmed = receipt(&r)?;
             }
             let snapshot = self.call("thread/resume", params(&op.thread)).await?;
-            let event = match update(snapshot, op, confirmed)? {
+            let (mut event, hook) = match update(snapshot, op, confirmed, &run.offered)? {
                 Update::Complete(page) => return Ok(page),
-                Update::Progress(event) => event,
+                Update::Progress(event, hook) => (event, hook),
             };
+            if self.controls {
+                event["ticket"] = json!(slot.refresh(hook.as_deref()));
+            }
             if event != last {
                 last = event;
                 progress = Instant::now();
@@ -254,8 +337,13 @@ impl Link {
             if progress.elapsed() > Duration::from_secs(limit) {
                 return Err(UNKNOWN);
             }
-            self.changed(&op.thread, if confirmed { 3 } else { 1 })
-                .await?;
+            tokio::select! {
+                changed = self.changed(&op.thread, if confirmed { 3 } else { 1 }) => changed?,
+                Some(request) = requests.recv() => {
+                    slot.send(self, op, request, run).await?;
+                    progress = Instant::now();
+                }
+            }
         }
     }
 }
@@ -307,16 +395,19 @@ mod tests {
     fn receipt_and_complete_matching_history_are_both_required() {
         let op = operation();
         assert!(matches!(
-            update(thread(), &op, true),
+            update(thread(), &op, true, &[]),
             Ok(Update::Complete(_))
         ));
-        let Ok(Update::Progress(e)) = update(thread(), &op, false) else {
+        let Ok(Update::Progress(e, _)) = update(thread(), &op, false, &[]) else {
             panic!()
         };
         assert_eq!(e["items"][0]["text"], "answer");
         let mut s = thread();
         s["historyPartial"] = json!(true);
-        assert!(matches!(update(s, &op, true), Ok(Update::Progress(_))));
+        assert!(matches!(
+            update(s, &op, true, &[]),
+            Ok(Update::Progress(..))
+        ));
         for (pointer, value) in [
             ("/initialTurnsPage/data/0/status", json!("inProgress")),
             ("/initialTurnsPage/data/0/id", json!("turn-6")),
@@ -329,11 +420,14 @@ mod tests {
         ] {
             let mut s = thread();
             *s.pointer_mut(pointer).unwrap() = value;
-            assert!(matches!(update(s, &op, true), Ok(Update::Progress(_))));
+            assert!(matches!(
+                update(s, &op, true, &[]),
+                Ok(Update::Progress(..))
+            ));
         }
         let mut s = thread();
         s["thread"]["id"] = json!("other");
-        assert!(update(s, &op, true).is_err());
+        assert!(update(s, &op, true, &[]).is_err());
     }
 
     #[test]
@@ -365,5 +459,116 @@ mod tests {
         let old: Operation =
             serde_json::from_value(json!({"thread":"a","clientId":"c","text":"x"})).unwrap();
         assert!(old.engine == Engine::Codex);
+    }
+
+    fn running() -> Value {
+        let mut s = thread();
+        s["thread"]["status"]["type"] = json!("active");
+        s["initialTurnsPage"]["data"][0]["status"] = json!("inProgress");
+        s["desktopLive"] = json!({"key":"live","phase":"PreInvocation","waiting":false});
+        s
+    }
+
+    #[test]
+    fn hook_requires_an_active_complete_matching_snapshot() {
+        let op = operation();
+        let Ok(Update::Progress(_, Some(key))) = update(running(), &op, false, &[]) else {
+            panic!()
+        };
+        assert_eq!(key, "live");
+        for (pointer, v) in [
+            ("/desktopLive", Value::Null),
+            ("/desktopLive/waiting", json!(true)),
+            ("/desktopLive/phase", json!("Stop")),
+            ("/desktopQueue", json!(false)),
+            ("/thread/status/type", json!("idle")),
+            (
+                "/initialTurnsPage/data/0/items/0/content/0/text",
+                json!("other"),
+            ),
+        ] {
+            let mut s = running();
+            *s.pointer_mut(pointer).unwrap() = v;
+            assert!(matches!(
+                update(s, &op, false, &[]),
+                Ok(Update::Progress(_, None))
+            ));
+        }
+        let mut s = running();
+        s["historyPartial"] = json!(true);
+        assert!(matches!(
+            update(s, &op, false, &[]),
+            Ok(Update::Progress(_, None))
+        ));
+    }
+
+    #[test]
+    fn injected_step_is_followed_only_after_an_exact_offer() {
+        let mut op = operation();
+        let mut s = running();
+        let rows = s["initialTurnsPage"]["data"].as_array_mut().unwrap();
+        rows[0]["status"] = json!("completed");
+        rows.insert(
+            0,
+            json!({"id":"turn-7","status":"inProgress","items":[
+                {"type":"userMessage","id":"step-7","content":[{"text":"follow"}]},
+                {"type":"agentMessage","id":"step-8","text":"second"}
+            ]}),
+        );
+        let offered = ["follow".into()];
+        assert_eq!(current_run(rows, &op, &[]), None);
+        assert_eq!(current_run(rows, &op, &["other".into()]), None);
+        assert_eq!(current_run(rows, &op, &offered), Some(1));
+        let Ok(Update::Progress(event, Some(_))) = update(s.clone(), &op, true, &offered) else {
+            panic!()
+        };
+        assert_eq!(
+            event["items"][1],
+            json!({"user":true,"id":"step-7","turn":"turn-7","text":"follow"})
+        );
+        assert_eq!(event["items"][2]["text"], "second");
+        // While a second injection is being indexed, keep the first one
+        // visible but do not let the old control key escape to the webview.
+        let Ok(Update::Progress(lag, None)) =
+            update(s.clone(), &op, true, &["follow".into(), "again".into()])
+        else {
+            panic!()
+        };
+        assert_eq!(lag["items"], event["items"]);
+        op.client_id.clear();
+        op.text.clear();
+        assert!(update(s.clone(), &op, true, &[]).is_err());
+        assert!(matches!(
+            update(s, &op, true, &offered),
+            Ok(Update::Progress(_, Some(_)))
+        ));
+    }
+
+    #[test]
+    fn empty_reply_requires_stop_evidence_and_delivery_confirmation() {
+        let mut s = thread();
+        s["initialTurnsPage"]["data"][0]["items"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+        let op = operation();
+        let Ok(Update::Complete(p)) = update(s.clone(), &op, true, &[]) else {
+            panic!()
+        };
+        assert_eq!(p["stoppedByHook"], true);
+        s["inputRevision"] = Value::Null;
+        assert!(matches!(
+            update(s.clone(), &op, true, &[]),
+            Ok(Update::Progress(..))
+        ));
+        s["desktopLive"] = json!({"phase":"Stop","reason":"TERMINAL_CUSTOM_HOOK"});
+        assert!(matches!(
+            update(s.clone(), &op, false, &[]),
+            Ok(Update::Progress(..))
+        ));
+        let Ok(Update::Complete(p)) = update(s, &op, true, &[]) else {
+            panic!()
+        };
+        assert_eq!(p["stoppedByHook"], true);
     }
 }

@@ -1,6 +1,6 @@
 # TapMyAgent 引擎接入协议
 
-本页描述网关契约。当前客户端已实现配对、发现、会话列表、文字历史，以及 [Codex](../client/src-tauri/src/connection/codex.rs) 与 [AGY](../client/src-tauri/src/connection/agy.rs) 的原会话发送与恢复，其他能力按[路线图](roadmap.md)分阶段接入。设备授权由网关管理。客户端应按网关 UUID、引擎 ID 和原会话 ID 隔离数据，显示名或在线状态变化不影响身份。
+本页描述网关契约。当前客户端已实现配对、发现、会话列表、文字历史，以及 [Codex](../client/src-tauri/src/connection/codex.rs) 与 [AGY](../client/src-tauri/src/connection/agy.rs) 的原会话发送与恢复、Codex 审批与补充输入、AGY 本轮控制。其他能力按[路线图](roadmap.md)分阶段接入。设备授权由网关管理。客户端应按网关 UUID、引擎 ID 和原会话 ID 隔离数据，显示名或在线状态变化不影响身份。
 
 ## 连接与发现
 
@@ -110,6 +110,10 @@
 `history.dailyUsageBuckets` 仅包含按 Mac 日期聚合的 `startDate` 和 `tokens`，文件不可读或触及扫描上限时标注 `partial`。会话恢复结果中的 `desktopModel` 可用于选择额度分组，不修改用户下一轮的模型设置。
 
 `desktop/control` 只接受当前连接已订阅的普通项目顶层会话。传入 threadId、key、action。steer 另需 text，限制为 8192 UTF-8 字节。stop 不传 text。服务端按项目及最新用户步骤复核轮次，按调用序号检查连续性，等待上限 45 秒。offered 表示已向 Hook 输出操作意图，expired 表示失效。网络超时后结果未知，禁止自动重投。此调用与 message/submit 的持久回执和下一轮队列相互独立。
+
+操作设备需有 `desktop.control`。在同一连接上通过 `thread/resume` 订阅后，从顶层 `desktopLive.key` 读取当前操作键。`waiting` 表示已有操作在等待 Hook。新一轮、断线、键变化或不完整的实时历史都会让旧操作入口失效。停止请求可在 `PreInvocation` 或 `PostInvocation` 处理，追加指令只在 `PreInvocation` 注入。
+
+手机把空闲会话中匹配的 `Stop` 事件和 `TERMINAL_CUSTOM_HOOK` 作为停止依据。没有公开回复时，若最新轮次只剩用户消息，也可通过网关核验停止记录后签发的 `inputRevision` 确认。手机发起的原消息仍需独立核对 `message/receipt`。
 
 ### AGY 实时历史降级
 

@@ -104,12 +104,7 @@ pub(crate) async fn send_turn(
     // Explicitly follow an existing desktop turn. Never journal this as a
     // submitted message or enter the turn/start path.
     if let Some(turn) = observe {
-        if engine != Engine::Codex
-            || client.pending.is_some()
-            || text.is_some()
-            || turn.is_empty()
-            || thread.is_empty()
-        {
+        if client.pending.is_some() || text.is_some() || turn.is_empty() || thread.is_empty() {
             return Err(connection::read_failure("无法接入该轮次"));
         }
         let mut op = Operation {
@@ -175,8 +170,10 @@ async fn drive(
 ) -> Result<Value> {
     // Only a freshly prepared link can submit. Every retry below is read-only.
     let inbox = app.state::<codex::prompts::Inbox>();
+    let agy_inbox = app.state::<agy::control::Inbox>();
+    let mut run = agy_inbox.run();
     let first = match link {
-        Some(Link::Agy(mut link)) => link.submit(op, events).await,
+        Some(Link::Agy(mut link)) => link.submit(op, events, &mut run).await,
         Some(Link::Codex(mut link)) => match link.start(op).await {
             Ok(()) => {
                 journal(app, state, Some(op.clone())).await?;
@@ -188,7 +185,7 @@ async fn drive(
             }
             Err(e) => Err(e),
         },
-        None => recover(client, op, events, &inbox).await,
+        None => recover(client, op, events, &inbox, &mut run).await,
     };
     let mut result = first;
     for seconds in [1, 3, 8] {
@@ -198,7 +195,7 @@ async fn drive(
         }
         let _ = events.send(json!({"type":"reconnecting","delay":seconds}));
         sleep(Duration::from_secs(seconds)).await;
-        result = recover(client, op, events, &inbox).await;
+        result = recover(client, op, events, &inbox, &mut run).await;
     }
     if matches!(
         result,
@@ -214,9 +211,10 @@ async fn recover(
     op: &mut Operation,
     events: &Channel<Value>,
     inbox: &codex::prompts::Inbox,
+    run: &mut agy::control::Run<'_>,
 ) -> Result<Value> {
     if op.engine == Engine::Agy {
-        return client.agy_recover(op, events).await;
+        return client.agy_recover(op, events, run).await;
     }
     client
         .attach(op, false)

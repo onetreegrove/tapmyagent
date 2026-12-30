@@ -546,3 +546,24 @@ textarea {
   border-radius: 50%;
   background: #155c51;
 }
+.turn-status.controllable {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.controllable > div {
+  width: 100%;
+  text-align: center;
+}
+.turn-status .stop {
+  color: #a13327;
+}
+button[data-choice="stop"] {
+  background: #a13327;
+}
+.control-feedback {
+  text-align: center;
+  color: #155c51;
+  background: #e7f4ee;
+  padding: 8px 14px;
+  font-size: 13px;
+}

@@ -141,9 +141,11 @@ pub fn run() {
     builder
         .manage(Session::default())
         .manage(turn::Writer::default())
+        .manage(connection::agy::control::Inbox::default())
         .manage(connection::codex::prompts::Inbox::default())
         .invoke_handler(tauri::generate_handler![
             connection::codex::prompts::answer_codex,
+            connection::agy::control::control_agy,
             turn::send_turn,
             turn::pause_turn,
             turn::dismiss_turn,

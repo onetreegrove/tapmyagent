@@ -1,5 +1,9 @@
 // The wire order is newest first. Keep only displayable text in memory.
-type Snapshot = { inputRevision?: string | null; historyPartial?: boolean };
+type Snapshot = {
+  stoppedByHook?: boolean;
+  inputRevision?: string | null;
+  historyPartial?: boolean;
+};
 export type Page<T> = Snapshot & { data: T[]; nextCursor?: string | null };
 export type Msg = { key: string; user: boolean; text: string };
 type Item = {
