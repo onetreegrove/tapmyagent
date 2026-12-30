@@ -1,5 +1,6 @@
 """Build local, non-debuggable ARM64 APKs from committed client revisions."""
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -84,6 +85,10 @@ def stage(work, revision, package, code):
     app = tauri / "gen/android/app"
     # Rust registers this plugin by its fully qualified Java name.
     (app / "bridge.pro").write_text("-keep class com.tapmyagent.mobile.AndroidBridge { *; }\n")
+    # Tauri 2.12 watches the old generated TauriActivity.kt but not the
+    # destination directory. Invalidate only that package for a fresh project.
+    subprocess.run(["cargo", "clean", "--release", "--target", "aarch64-linux-android",
+                    "--offline", "-p", "tauri"], cwd=tauri, env=env, check=True)
     bun("run", "tauri", "android", "build", "--ci", "--target", "aarch64", "--apk")
     apk = app / "build/outputs/apk/universal/release/app-universal-release-unsigned.apk"
     require(apk.is_file(), "未找到未签名的 Release APK")
@@ -172,4 +177,7 @@ def main():
 
 if __name__ == "__main__":
     os.umask(0o077)
-    main()
+    # Gradle reads the shared ARM64 library after Cargo releases its lock.
+    with (ROOT / "artifacts/mobile/.android-release.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        main()
