@@ -567,3 +567,13 @@ button[data-choice="stop"] {
   padding: 8px 14px;
   font-size: 13px;
 }
+.pair-fields {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.pair-status {
+  color: #155c51;
+  margin-bottom: 10px;
+}

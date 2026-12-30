@@ -14,7 +14,7 @@ use tokio_rustls::{
 };
 use tokio_tungstenite::{
     client_async,
-    tungstenite::{client::IntoClientRequest, Message},
+    tungstenite::{client::IntoClientRequest, error::ProtocolError, Error as WsError, Message},
 };
 use url::Url;
 
@@ -22,15 +22,36 @@ pub(super) type Result<T> = std::result::Result<T, &'static str>;
 const REVOKED: &str = "设备授权已失效，请在管理中断开并重新配对";
 const DENIED: &str = "无法访问该引擎，请检查设备权限";
 const INTERRUPTED: &str = "连接中断";
+const TCP_TIMEOUT: &str = "连接网关端口超时，请检查地址和网络";
+const TLS_INTERRUPTED: &str = "TLS 握手中断，请检查网络后重试";
+const WS_INTERRUPTED: &str = "WebSocket 握手中断，请检查网络后重试";
+const INIT_INTERRUPTED: &str = "网关初始化中断，请重试";
+const HANDSHAKE_TIMEOUT: &str = "网关握手超时，请检查网络后重试";
+const CLAIM_UNKNOWN: &str = "未确认配对结果，配对码可能已使用。请在 Mac 核对设备，必要时申请新码";
 const UNREACHABLE: &str = "无法连接网关，请检查地址和网络";
 const TIMEOUT: &str = "网关响应超时，请刷新重试";
 const OVERLOADED: &str = "网关繁忙，请稍后再试";
+
+fn transient(message: &str) -> bool {
+    matches!(
+        message,
+        UNREACHABLE
+            | TCP_TIMEOUT
+            | TLS_INTERRUPTED
+            | WS_INTERRUPTED
+            | INIT_INTERRUPTED
+            | HANDSHAKE_TIMEOUT
+            | TIMEOUT
+            | INTERRUPTED
+            | OVERLOADED
+    )
+}
 
 pub(super) fn read_failure(message: &str) -> Value {
     let kind = match message {
         REVOKED => "revoked",
         DENIED => "denied",
-        UNREACHABLE | TIMEOUT | INTERRUPTED | OVERLOADED => "transient",
+        _ if transient(message) => "transient",
         _ => "other",
     };
     json!({"kind":kind,"message":message})
@@ -181,8 +202,10 @@ impl Client {
             TcpStream::connect((host.as_str(), url.port_or_known_default().unwrap_or(443))),
         )
         .await
-        .map_err(|_| TIMEOUT)?
+        .map_err(|_| TCP_TIMEOUT)?
         .map_err(|_| UNREACHABLE)?;
+        // Initialization and the request are small consecutive frames.
+        let _ = tcp.set_nodelay(true);
         let tls = TlsConnector::from(self.tls.clone())
             .connect(ServerName::try_from(host).map_err(|_| "主机名无效")?, tcp)
             .await
@@ -190,7 +213,8 @@ impl Client {
                 std::io::ErrorKind::UnexpectedEof
                 | std::io::ErrorKind::ConnectionReset
                 | std::io::ErrorKind::TimedOut
-                | std::io::ErrorKind::ConnectionAborted => INTERRUPTED,
+                | std::io::ErrorKind::BrokenPipe
+                | std::io::ErrorKind::ConnectionAborted => TLS_INTERRUPTED,
                 _ => "TLS 验证失败，请核对域名和证书",
             })?;
         let mut request = url.as_str().into_client_request().map_err(|_| "地址无效")?;
@@ -201,17 +225,17 @@ impl Client {
                 .map_err(|_| "凭据格式错误")?,
         );
         let (mut ws, _) = client_async(request, tls).await.map_err(|err| match err {
-            tokio_tungstenite::tungstenite::Error::Http(response) if response.status() == 401 => {
-                match route {
-                    "/pair" => "配对码无效、已使用或已过期",
-                    "/gateway" => REVOKED,
-                    _ => DENIED,
-                }
-            }
-            tokio_tungstenite::tungstenite::Error::Http(response) if response.status() == 503 => {
-                OVERLOADED
-            }
-            tokio_tungstenite::tungstenite::Error::Io(_) => INTERRUPTED,
+            WsError::Http(response) if response.status() == 401 => match route {
+                "/pair" => "配对码无效、已使用或已过期",
+                "/gateway" => REVOKED,
+                _ => DENIED,
+            },
+            WsError::Http(response) if response.status() == 503 => OVERLOADED,
+            WsError::Io(_)
+            | WsError::ConnectionClosed
+            | WsError::Protocol(
+                ProtocolError::HandshakeIncomplete | ProtocolError::ResetWithoutClosingHandshake,
+            ) => WS_INTERRUPTED,
             _ => "网关握手失败，请检查网络和服务状态",
         })?;
         let mut capabilities = json!({"experimentalApi":true});
@@ -227,7 +251,14 @@ impl Client {
                 "capabilities":capabilities
             }),
         )
-        .await?;
+        .await
+        .map_err(|e| {
+            if e == INTERRUPTED {
+                INIT_INTERRUPTED
+            } else {
+                e
+            }
+        })?;
         let valid = if let Some(engine) = route.strip_prefix("/engines/") {
             info["protocol"] == "agent-v1" && info["engineId"] == engine
         } else {
@@ -238,7 +269,7 @@ impl Client {
         }
         ws.send(Message::Text(json!({"method":"initialized"}).to_string()))
             .await
-            .map_err(|_| INTERRUPTED)?;
+            .map_err(|_| INIT_INTERRUPTED)?;
         Ok(ws)
     }
 }
@@ -318,9 +349,48 @@ impl Client {
         client.saved = true;
         Ok(client)
     }
-    pub(super) async fn pair(address: &str, code: String, pem: &str) -> Result<Self> {
-        let mut client = Self::new(address, code, pem)?;
-        let device = client.call("/pair", "device/pair", json!({})).await?;
+    pub(super) async fn pair(
+        address: &str,
+        code: String,
+        pem: &str,
+        progress: impl Fn(String),
+    ) -> Result<Self> {
+        let mut client = Client::new(address, code, pem)?;
+        // The gateway checks authorization at upgrade, but only device/pair
+        // consumes the code. Never retry that RPC, even on a lost response.
+        const DELAYS: [u64; 2] = [1, 3];
+        let mut delays = DELAYS.into_iter().enumerate();
+        let mut ws = loop {
+            let result = timeout(Duration::from_secs(20), client.open("/pair"))
+                .await
+                .unwrap_or(Err(HANDSHAKE_TIMEOUT));
+            match result {
+                Ok(ws) => break ws,
+                Err(e) if transient(e) => {
+                    let Some((index, delay)) = delays.next() else {
+                        return Err(e);
+                    };
+                    progress(format!(
+                        "{e}。{delay} 秒后自动重连（{}/{}）",
+                        index + 1,
+                        DELAYS.len()
+                    ));
+                    tokio::time::sleep(Duration::from_secs(delay)).await;
+                    progress("正在重新连接网关…".into());
+                }
+                Err(e) => return Err(e),
+            }
+        };
+        progress("正在确认配对…".into());
+        let device = timeout(
+            Duration::from_secs(20),
+            rpc(&mut ws, 2, "device/pair", json!({})),
+        )
+        .await
+        .map_err(|_| CLAIM_UNKNOWN)?
+        .map_err(|e| if e == REJECTED { e } else { CLAIM_UNKNOWN })?;
+        // Closing a slow socket must not discard a successful claim.
+        let _ = timeout(Duration::from_millis(250), ws.close(None)).await;
         client.token = device["token"]
             .as_str()
             .filter(|s| hex(s, 64))
@@ -384,10 +454,27 @@ mod tests {
     use super::*;
     #[test]
     fn only_retry_transport_failures() {
-        for message in [INTERRUPTED, TIMEOUT, UNREACHABLE, OVERLOADED] {
+        for message in [
+            INTERRUPTED,
+            TIMEOUT,
+            UNREACHABLE,
+            OVERLOADED,
+            TCP_TIMEOUT,
+            TLS_INTERRUPTED,
+            WS_INTERRUPTED,
+            INIT_INTERRUPTED,
+            HANDSHAKE_TIMEOUT,
+        ] {
             assert_eq!(read_failure(message)["kind"], "transient");
         }
-        for message in [REVOKED, DENIED, "TLS 验证失败", "响应无效"] {
+        for message in [
+            REVOKED,
+            DENIED,
+            CLAIM_UNKNOWN,
+            REJECTED,
+            "TLS 验证失败",
+            "响应无效",
+        ] {
             assert_ne!(read_failure(message)["kind"], "transient");
         }
     }
@@ -436,19 +523,44 @@ mod tests {
         let var = |k| std::env::var(k).unwrap();
         let url = format!("wss://127.0.0.1:{}", var("TEST_PORT"));
         let code = var("TEST_PAIR");
-        let wrong = Client::new(&url, code.clone(), "").unwrap();
-        assert!(wrong
-            .call("/pair", "device/pair", json!({}))
+        let pem = std::fs::read_to_string(var("TEST_PEM")).unwrap();
+        assert!(matches!(
+            Client::pair(&url, code.clone(), "", |_| panic!("never retry invalid trust")).await,
+            Err(e) if e.contains("TLS")
+        ));
+
+        let faulty = format!("wss://127.0.0.1:{}", var("TEST_FAULT_PORT"));
+        assert!(matches!(
+            Client::pair(&faulty, "a".repeat(32), &pem, |_| {}).await,
+            Err(CLAIM_UNKNOWN)
+        ));
+
+        // Pause the first TLS flight past the legacy five-second deadline.
+        // Do not allow a successful retry to hide a server timeout.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let slow = format!("wss://{}", listener.local_addr().unwrap());
+        let port = var("TEST_PORT").parse::<u16>().unwrap();
+        let relay = tokio::spawn(async move {
+            let (mut inbound, _) = listener.accept().await.unwrap();
+            let mut upstream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            let _ = tokio::io::copy_bidirectional(&mut inbound, &mut upstream).await;
+        });
+        let preflight = Client::new(&slow, code.clone(), &pem).unwrap();
+        let mut ws = timeout(Duration::from_secs(15), preflight.open("/pair"))
             .await
-            .unwrap_err()
-            .contains("TLS"));
-        let c = Client::pair(
-            &url,
-            code,
-            &std::fs::read_to_string(var("TEST_PEM")).unwrap(),
-        )
-        .await
-        .unwrap();
+            .unwrap()
+            .unwrap();
+        let _ = ws.close(None).await;
+        relay.abort();
+
+        let c = Client::pair(&url, code.clone(), &pem, |_| {})
+            .await
+            .unwrap();
+        assert!(matches!(
+            Client::pair(&url, code, &pem, |_| panic!("never retry a used pairing code")).await,
+            Err(e) if e.contains("配对码")
+        ));
         let d = c.info();
         let c = Client::restore(c.credentials(&std::fs::read_to_string(var("TEST_PEM")).unwrap()))
             .unwrap();

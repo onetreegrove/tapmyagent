@@ -38,6 +38,12 @@ cargo build --release --locked
 
 配对码五分钟内有效一次，新码会使旧码失效。使用自签名证书时，从可信 Mac 向客户端提供安装目录下 server/mac-public.pem 的公开证书。详见[客户端说明](../client/README.md)。
 
+## 连接诊断
+
+本分支的网关为 TLS 握手和 WebSocket 升级合计预留 12 秒，已连接会话的单次写入超时仍为 5 秒。同时最多处理 32 个握手和 24 条已认证连接。
+
+用 `~/.local/bin/tapmyagent logs` 查看时间和分类。`TlsTimeout` 或 `UpgradeTimeout` 表示对应阶段超时，`Authorization` 表示鉴权未通过，`Capacity` 表示连接数达到上限。同一类别每分钟最多输出一次，计数从进程启动时累积。状态检查本身会触发匿名拒绝。诊断不记录地址、配对码、令牌和会话内容。
+
 ## 维护与测试
 
 代码变更不会替换已安装服务。当前分支只提供本地升级与回退，不跟随其他分支的发布通道。已有 Rust 安装可在确认空闲、有备份且信任候选二进制后，先构建 release，再运行 `bash upgrade-local.sh`。该脚本会重启服务。手动回退时先 stop，执行 rollback 后 start 并用 doctor 检查。旧 Python 安装的迁移工具保留在 main。

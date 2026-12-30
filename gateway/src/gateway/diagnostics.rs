@@ -7,7 +7,10 @@ use std::{
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 pub(super) enum Outcome {
-    Handshake,
+    Tls,
+    TlsTimeout,
+    Upgrade,
+    UpgradeTimeout,
     Authorization,
     Upstream,
     Timeout,
@@ -42,7 +45,7 @@ pub(super) struct Counters(HashMap<Outcome, (u64, Option<Instant>)>);
 impl Counters {
     pub(super) fn record(&mut self, outcome: Outcome) {
         if let Some(line) = self.sample(outcome, Instant::now()) {
-            eprintln!("{line}");
+            eprintln!("{} {line}", chrono::Local::now().to_rfc3339());
         }
     }
     fn sample(&mut self, outcome: Outcome, now: Instant) -> Option<String> {
@@ -71,7 +74,10 @@ mod tests {
         assert!(counters.sample(Outcome::Upstream, t).is_none());
         for item in [
             Outcome::Authorization,
-            Outcome::Handshake,
+            Outcome::Tls,
+            Outcome::TlsTimeout,
+            Outcome::Upgrade,
+            Outcome::UpgradeTimeout,
             Outcome::Timeout,
             Outcome::Closed,
         ] {

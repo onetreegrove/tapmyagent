@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, shallowRef, watch } from "vue";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import {
   Search,
   Menu,
@@ -369,9 +369,16 @@ async function refresh() {
   }
   await load(id, true, catalog);
 }
+const connectionStatus = ref("");
 async function connect() {
   const ok = await run(async () => {
+    connectionStatus.value = "正在连接网关…";
+    const progress = new Channel<string>();
+    progress.onmessage = (message) => {
+      connectionStatus.value = message;
+    };
     const d = await invoke<SessionInfo>("pair", {
+      progress,
       remember: remember.value,
       address: address.value.trim(),
       code: code.value.trim(),
@@ -796,37 +803,42 @@ onMounted(() =>
         </button></template
       >
       <form v-else @submit.prevent="connect">
-        <p>
-          只读码仅能查看 AGY。操作码允许向 Codex 和 AGY 原会话发送消息，任务沿用
-          Mac 上的权限。
-        </p>
-        <label
-          >网关地址<input
-            v-model="address"
-            required
-            placeholder="wss://mac.local:8393"
-        /></label>
-        <label
-          >一次性配对码<input
-            type="password"
-            v-model="code"
-            autocomplete="off"
-            required
-            placeholder="32 位配对码"
-        /></label>
-        <label
-          >自签名公开证书（可选）<textarea
-            v-model="pem"
-            placeholder="粘贴可信 Mac 的 mac-public.pem 内容，切勿粘贴私钥"
-          ></textarea>
-        </label>
-        <label v-if="android" class="remember"
-          ><input
-            type="checkbox"
-            v-model="remember"
-          />加密保存配对和待核对的发送内容，启动时重连</label
-        >
-        <div v-if="error" class="error">{{ error }}</div>
+        <fieldset class="pair-fields" :disabled="busy">
+          <p>
+            只读码仅能查看 AGY。操作码允许向 Codex 和 AGY
+            原会话发送消息，任务沿用 Mac 上的权限。
+          </p>
+          <label
+            >网关地址<input
+              v-model="address"
+              required
+              placeholder="wss://mac.local:8393"
+          /></label>
+          <label
+            >一次性配对码<input
+              type="password"
+              v-model="code"
+              autocomplete="off"
+              required
+              placeholder="32 位配对码"
+          /></label>
+          <label
+            >自签名公开证书（可选）<textarea
+              v-model="pem"
+              placeholder="粘贴可信 Mac 的 mac-public.pem 内容，切勿粘贴私钥"
+            ></textarea>
+          </label>
+          <label v-if="android" class="remember"
+            ><input
+              type="checkbox"
+              v-model="remember"
+            />加密保存配对和待核对的发送内容，启动时重连</label
+          >
+        </fieldset>
+        <div v-if="busy" role="status" class="pair-status">
+          {{ connectionStatus }}
+        </div>
+        <div v-else-if="error" class="error" role="alert">{{ error }}</div>
         <button class="primary" :disabled="busy">
           {{ busy ? "正在连接…" : "配对并读取会话" }}
         </button>

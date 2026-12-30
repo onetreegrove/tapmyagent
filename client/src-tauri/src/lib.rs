@@ -33,6 +33,7 @@ async fn pair(
     code: String,
     pem: String,
     remember: bool,
+    progress: tauri::ipc::Channel<String>,
 ) -> Result<Value> {
     let mut session = state.lock().await;
     if session.is_some() {
@@ -45,7 +46,10 @@ async fn pair(
             .await
             .map_err(|_| "请在系统设置中允许访问本地网络，然后重试配对")?;
     }
-    let mut client = Client::pair(&address, code, &pem).await?;
+    let mut client = Client::pair(&address, code, &pem, |message| {
+        let _ = progress.send(message);
+    })
+    .await?;
     client.saved = remember && {
         #[cfg(target_os = "android")]
         {

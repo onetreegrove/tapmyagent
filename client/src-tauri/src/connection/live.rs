@@ -45,7 +45,7 @@ async fn live_gateway() {
         .find(|v| v.starts_with("wss://"))
         .unwrap();
     let code = text.lines().last().unwrap().trim().to_owned();
-    let client = Client::pair(addr, code, &pem).await.unwrap();
+    let client = Client::pair(addr, code, &pem, |_| {}).await.unwrap();
     let device = client.info();
     let grant = Grant {
         cli,

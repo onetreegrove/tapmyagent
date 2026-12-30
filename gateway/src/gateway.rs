@@ -35,6 +35,9 @@ use tokio_tungstenite::{
 mod diagnostics;
 use diagnostics::{Counters, Outcome, Upstream};
 
+// TLS and the HTTP upgrade share a budget, separate from writes on an
+// established session. The handshake semaphore bounds outstanding work.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
 const TIMEOUT: Duration = Duration::from_secs(5);
 type Client = WebSocketStream<tokio_rustls::server::TlsStream<TcpStream>>;
 struct Session {
@@ -163,11 +166,16 @@ async fn serve(
         let slots = slots.clone();
         peer += 1;
         tasks.spawn(async move {
-            let mut phase = Outcome::Handshake;
-            let established = timeout(TIMEOUT, handshake(tcp, &state, &slots, &mut phase)).await;
+            let mut phase = Outcome::Tls;
+            let established = timeout(
+                HANDSHAKE_TIMEOUT,
+                handshake(tcp, &state, &slots, &mut phase),
+            )
+            .await;
             drop(permit);
             match established {
-                Err(_) => Outcome::Timeout,
+                Err(_) if phase == Outcome::Tls => Outcome::TlsTimeout,
+                Err(_) => Outcome::UpgradeTimeout,
                 Ok(Err(_)) => phase,
                 Ok(Ok((ws, session, _slot))) => run(ws, session, &state, peer)
                     .await
@@ -219,6 +227,7 @@ async fn handshake(
 ) -> Result<(Client, Session, tokio::sync::OwnedSemaphorePermit)> {
     tcp.set_nodelay(true)?;
     let tls = state.tls.accept(tcp).await?;
+    *phase = Outcome::Upgrade;
     let mut accepted = None;
     let config = WebSocketConfig {
         max_message_size: Some(42 << 20),

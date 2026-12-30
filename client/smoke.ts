@@ -76,6 +76,39 @@ try {
   fixture();
   run([...gateway, "init"]);
   const code = run([...gateway, "pair", "--read-only"]);
+  // A disconnected initialization is safe to retry. A lost claim response
+  // is ambiguous, so the client must stop after exactly one device/pair.
+  let opens = 0,
+    claims = 0;
+  const faulty = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    tls: { key: Bun.file(file("tls.key")), cert: Bun.file(file("tls.pem")) },
+    fetch(req, server) {
+      if (server.upgrade(req)) return;
+      return new Response(null, { status: 400 });
+    },
+    websocket: {
+      open() {
+        opens++;
+      },
+      message(socket, raw) {
+        const { method, id } = JSON.parse(String(raw));
+        if (method === "initialize") {
+          if (opens === 1) return socket.terminate();
+          socket.send(
+            JSON.stringify({
+              id,
+              result: { protocol: "gateway-v1", channel: "pair" },
+            }),
+          );
+        } else if (method === "device/pair") {
+          claims++;
+          socket.terminate();
+        }
+      },
+    },
+  });
   const child = Bun.spawn(
     [
       ...gateway,
@@ -110,13 +143,16 @@ try {
         env: {
           ...process.env,
           TEST_PORT: port,
+          TEST_FAULT_PORT: String(faulty.port),
           TEST_PEM: file("tls.pem"),
           TEST_PAIR: code,
         },
       },
     );
     if (await test.exited) throw Error("配对与读取测试失败");
+    if (opens !== 2 || claims !== 1) throw Error("配对重试次数异常");
   } finally {
+    faulty.stop(true);
     child.stdin.end();
     if (await child.exited) throw Error("隔离网关异常退出");
   }
