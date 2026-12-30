@@ -179,3 +179,78 @@ test("AGY replaces snapshots and recovery cannot submit or overwrite Codex with 
     globalThis.requestAnimationFrame = frame;
   }
 });
+
+test("desktop observation, resolution and reconnect never reapply an old answer", async () => {
+  const w = setup();
+  w.draft.value = "unsent";
+  let resolve!: (v: unknown) => void;
+  let dispatch!: (v: unknown) => void;
+  const frame = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = () => 1;
+  try {
+    invoke.mockImplementationOnce(async (_, args) => {
+      dispatch = (args as { events: { onmessage: (v: unknown) => void } })
+        .events.onmessage;
+      return new Promise((done) => {
+        resolve = done;
+      });
+    });
+    const follow = w.observe("turn");
+    expect(invoke.mock.calls[0][1]).toMatchObject({
+      request: { engine: "codex", thread: "a", text: null, observe: "turn" },
+    });
+    const ask = (key: string, turn = "turn") =>
+      dispatch({
+        type: "prompt",
+        key,
+        turn,
+        card: { kind: "command", choices: ["accept"] },
+      });
+    ask("other", "wrong");
+    expect(w.prompts.value).toHaveLength(0);
+    ask("first");
+    ask("second");
+    const first = w.prompts.value[0];
+    dispatch({ type: "resolved", keys: ["first"] });
+    await w.answer(first, "accept", []);
+    const second = w.prompts.value[0];
+    w.target.value = "b";
+    await w.answer(second, "accept", []);
+    w.target.value = "a";
+    dispatch({ type: "reconnecting", delay: 1 });
+    expect(w.prompts.value).toHaveLength(0);
+    ask("fresh");
+    await w.answer(second, "accept", []);
+    expect(invoke.mock.calls).toHaveLength(1);
+    const fresh = w.prompts.value[0];
+    invoke.mockResolvedValueOnce(undefined);
+    await Promise.all([
+      w.answer(fresh, "accept", []),
+      w.answer(fresh, "accept", []),
+    ]);
+    expect(invoke.mock.calls[1]).toEqual([
+      "answer_codex",
+      {
+        answer: {
+          key: "fresh",
+          thread: "a",
+          turn: "turn",
+          decision: "accept",
+          answers: [],
+        },
+      },
+    ]);
+    expect(invoke.mock.calls).toHaveLength(2);
+    dispatch({ type: "steer", key: "live", turn: "turn" });
+    resolve({
+      turn: "turn",
+      page: { data: [{ id: "turn", status: "completed" }] },
+    });
+    await follow;
+    expect(w.supplement.value).toBeUndefined();
+    expect(w.draft.value).toBe("unsent");
+    expect(w.operation.value).toBeUndefined();
+  } finally {
+    globalThis.requestAnimationFrame = frame;
+  }
+});

@@ -9,7 +9,7 @@ type Item = {
   content?: { text?: string }[];
 };
 export type Turn = { status?: string; id: string; items?: Item[] };
-type Row = { clientId?: string; id: string; messages: Msg[] };
+type Row = { status?: string; clientId?: string; id: string; messages: Msg[] };
 export type Timeline = Snapshot & { rows: Row[]; cursor?: string };
 
 export function distinct<T extends { id: string }>(rows: T[]): T[] {
@@ -24,7 +24,8 @@ export function distinct<T extends { id: string }>(rows: T[]): T[] {
 export function decode(page: Page<Turn>): Timeline {
   const rows = distinct(page.data)
     .reverse()
-    .map(({ id, items }) => ({
+    .map(({ id, status, items }) => ({
+      status,
       id,
       clientId: items?.find((i) => i.type === "userMessage")?.clientId,
       messages: (items ?? []).flatMap((item, index) => {

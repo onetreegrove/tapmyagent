@@ -8,9 +8,42 @@ export type Pending = Target & {
   text: string;
   clientId: string;
   turnId?: string;
+  observing?: boolean;
 };
 type Part = { id: string; text: string };
+export type Prompt = {
+  key: string;
+  turn: string;
+  card: {
+    kind: "steer" | "command" | "file" | "permissions" | "input";
+    choices: string[];
+    action?: string;
+    command?: string;
+    reason?: string;
+    cwd?: string;
+    environment?: string;
+    permissions?: unknown;
+    network?: unknown;
+    root?: string;
+    changes?: {
+      path: string;
+      kind: { type: string; move_path?: string };
+      diff: string;
+    }[];
+    questions?: {
+      id: string;
+      header: string;
+      question: string;
+      isOther?: boolean;
+      isSecret?: boolean;
+      options?: { label: string; description: string }[] | null;
+    }[];
+  };
+};
 type Event =
+  | { type: "steer"; key: string; turn: string; problem?: string }
+  | ({ type: "prompt" } & Prompt)
+  | { type: "resolved"; keys: string[] }
   | { type: "accepted"; turn: string }
   | { type: "record"; clientId: string }
   | { type: "snapshot"; turn: string; items: Part[] }
@@ -47,9 +80,54 @@ export function useTurn(
     () => !!operation.value && key(operation.value) === key(target()),
   );
   const replies = shallowRef<Part[]>([]);
+  const prompts = shallowRef<Prompt[]>([]);
+  const supplement = shallowRef<Prompt>();
+  const answering = ref(false);
   let epoch = 0;
+  function clearPrompts() {
+    prompts.value = [];
+    supplement.value = undefined;
+    answering.value = false;
+  }
+  async function answer(prompt: Prompt, decision: string, answers: string[]) {
+    const op = operation.value;
+    if (
+      !visible.value ||
+      !op ||
+      op.engine !== "codex" ||
+      op.turnId !== prompt.turn ||
+      answering.value ||
+      !running.value ||
+      (prompts.value[0] ?? supplement.value)?.key !== prompt.key
+    )
+      return;
+    const run = epoch;
+    answering.value = true;
+    try {
+      await invoke("answer_codex", {
+        answer: {
+          thread: op.thread,
+          turn: prompt.turn,
+          key: prompt.key,
+          decision,
+          answers,
+        },
+      });
+      if (run === epoch && decision === "steer") {
+        status.value = "已补充到本轮";
+        return;
+      }
+      if (run !== epoch || !prompts.value.some((p) => p.key === prompt.key))
+        return;
+      prompts.value = prompts.value.filter((p) => p.key !== prompt.key);
+      status.value = "答复已发出，等待 Codex 更新…";
+    } finally {
+      if (run === epoch) answering.value = false;
+    }
+  }
   function clearTurn() {
     epoch++;
+    clearPrompts();
     running.value = false;
     operation.value = undefined;
     replies.value = [];
@@ -86,11 +164,48 @@ export function useTurn(
     const events = new Channel<Event>();
     events.onmessage = (e) => {
       if (run !== epoch || !running.value || !operation.value) return;
+      if (e.type === "steer") {
+        if (op.engine === "codex" && operation.value.turnId === e.turn) {
+          if (e.problem) status.value = e.problem;
+          supplement.value = {
+            key: e.key,
+            turn: e.turn,
+            card: {
+              kind: "steer",
+              choices: ["steer"],
+              questions: [
+                {
+                  id: "text",
+                  header: "",
+                  question: "发送给当前运行中的 Codex 轮次",
+                },
+              ],
+            },
+          };
+        }
+        return;
+      }
+      if (e.type === "prompt") {
+        if (
+          op.engine === "codex" &&
+          operation.value.turnId === e.turn &&
+          !prompts.value.some((p) => p.key === e.key)
+        ) {
+          prompts.value = [...prompts.value, e];
+        }
+        return;
+      }
+      if (e.type === "resolved") {
+        prompts.value = prompts.value.filter((p) => !e.keys.includes(p.key));
+        status.value = "请求已处理，等待 Codex 更新…";
+        return;
+      }
       if (e.type === "record") {
         operation.value.clientId = e.clientId;
         return;
       }
       if (e.type === "reconnecting") {
+        clearPrompts();
         status.value = "连接中断，" + e.delay + " 秒后核对";
         return;
       }
@@ -140,6 +255,7 @@ export function useTurn(
             thread: op.thread,
             revision: write ? op.revision : null,
             text: write ? op.text : null,
+            observe: op.observing ? op.turnId : null,
           },
           events,
         },
@@ -169,6 +285,13 @@ export function useTurn(
         revoke(failure.message ?? "设备授权已失效，请在管理中断开并重新配对");
         return;
       }
+      if (op.observing) {
+        operation.value = undefined;
+        replies.value = [];
+        noticeTarget.value = key(op);
+        notice.value = failure.message ?? String(e);
+        return;
+      }
       let record: Pending | undefined;
       try {
         record = (await invoke<{ pending?: Pending }>("session_info"))?.pending;
@@ -188,13 +311,30 @@ export function useTurn(
       }
     } finally {
       cancelAnimationFrame(frame);
-      if (run === epoch) running.value = false;
+      if (run === epoch) {
+        clearPrompts();
+        running.value = false;
+      }
     }
   }
   function send() {
     const text = draft.value.trim();
     if (!text || running.value || operation.value || !target().thread) return;
     return track({ ...target(), text, clientId: "" }, true);
+  }
+  function observe(turnId: string) {
+    if (
+      running.value ||
+      operation.value ||
+      target().engine !== "codex" ||
+      !target().thread ||
+      !turnId
+    )
+      return;
+    return track(
+      { ...target(), turnId, clientId: "", text: "", observing: true },
+      false,
+    );
   }
   function recover() {
     if (operation.value && !running.value) return track(operation.value, false);
@@ -211,6 +351,11 @@ export function useTurn(
   }
   return {
     operation,
+    prompts,
+    supplement,
+    answer,
+    answering,
+    observe,
     running,
     visible,
     replies,

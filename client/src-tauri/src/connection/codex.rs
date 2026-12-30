@@ -1,7 +1,7 @@
 // One interactive turn at a time. Only start() can write to Codex.
 // Reconciliation uses server identities, never message text or timestamps.
+pub(crate) mod prompts;
 use super::*;
-
 use tauri::ipc::Channel;
 
 const ROUTE: &str = "/engines/codex";
@@ -64,8 +64,9 @@ impl Client {
             return Err(NO_WRITE);
         }
         timeout(DEADLINE, async {
-            let mut ws = self.open(ROUTE).await?;
-            let mut result = rpc(
+            let mut ws = self.open_with_capabilities(ROUTE, true).await?;
+            let mut early = Default::default();
+            let mut result = rpc_with_events(
                 &mut ws,
                 2,
                 "thread/resume",
@@ -73,6 +74,7 @@ impl Client {
                     "threadId":op.thread,"excludeTurns":true,
                     "initialTurnsPage":{"limit":20,"sortDirection":"desc","itemsView":"summary"}
                 }),
+                |msg| buffer(&mut early, op, msg),
             )
             .await?;
             let thread = &result["thread"];
@@ -85,7 +87,7 @@ impl Client {
             Ok(Link {
                 ws,
                 page: result["initialTurnsPage"].take(),
-                early: Default::default(),
+                early,
             })
         })
         .await
@@ -120,10 +122,29 @@ fn event(op: &Operation, msg: &Value) -> Option<Value> {
         "item/completed" if p["item"]["type"] == "agentMessage" => Some(
             json!({"type":"replace","id":p["item"]["id"].as_str()?,"text":p["item"]["text"].as_str()?}),
         ),
-        "item/commandExecution/requestApproval"
-        | "item/fileChange/requestApproval"
-        | "item/tool/requestUserInput" => Some(json!({"type":"waiting"})),
         _ => None,
+    }
+}
+
+// A server request, its matching patch or its resolution can precede
+// the acknowledgement for turn/start or thread/resume.
+fn buffer(queue: &mut std::collections::VecDeque<Value>, op: &Operation, msg: Value) {
+    if msg["params"]["threadId"] != op.thread || queue.len() >= 128 {
+        return;
+    }
+    if !msg["id"].is_null()
+        || matches!(
+            msg["method"].as_str(),
+            Some(
+                "serverRequest/resolved"
+                    | "item/started"
+                    | "item/agentMessage/delta"
+                    | "item/completed"
+                    | "turn/completed"
+            )
+        )
+    {
+        queue.push_back(msg)
     }
 }
 
@@ -139,18 +160,7 @@ impl Link {
                     "threadId":op.thread,"clientUserMessageId":op.client_id,
                     "input":[{"type":"text","text":op.text}]
                 }),
-                |msg| {
-                    // Some runtimes send events before acknowledging turn/start.
-                    if msg["params"]["threadId"] == op.thread
-                        && self.early.len() < 64
-                        && matches!(
-                            msg["method"].as_str(),
-                            Some("item/agentMessage/delta" | "item/completed" | "turn/completed")
-                        )
-                    {
-                        self.early.push_back(msg);
-                    }
-                },
+                |msg| buffer(&mut self.early, op, msg),
             ),
         )
         .await
@@ -185,6 +195,7 @@ impl Link {
         op: &mut Operation,
         channel: &Channel<Value>,
         recover: bool,
+        inbox: &prompts::Inbox,
     ) -> Result<Value> {
         if recover {
             if !self.page["data"].is_array() {
@@ -205,6 +216,9 @@ impl Link {
         } else {
             let _ = channel.send(json!({"type":"accepted","turn":op.turn_id}));
         }
+        let mut replies = inbox.subscribe();
+        let mut prompts = prompts::Prompts::default();
+        let _ = channel.send(prompts.offer_steer(op));
         // Periodically reattach if the peer went silent, including a lost
         // completion event. Never assume that a closed socket ends a turn.
         let mut ping = tokio::time::interval_at(
@@ -218,15 +232,25 @@ impl Link {
                 msg
             } else {
                 tokio::select! {
+                    biased;
                     _=&mut idle=>return Err(TIMEOUT),
                     _=ping.tick()=>{
                         timeout(Duration::from_secs(5),self.ws.send(Message::Ping(vec![]))).await.map_err(|_|TIMEOUT)?.map_err(|_|INTERRUPTED)?;
                         continue;
                     }
                     msg=next_json(&mut self.ws)=>msg?,
+                    Some(reply)=replies.recv()=>{
+                        prompts.respond(&mut self.ws,op,reply).await?;
+                        idle.as_mut().reset(tokio::time::Instant::now()+Duration::from_secs(60));
+                        continue;
+                    }
                 }
             };
-            if let Some(e) = event(op, &msg) {
+            if msg.is_null() && prompts.waiting() {
+                idle.as_mut()
+                    .reset(tokio::time::Instant::now() + Duration::from_secs(60));
+            }
+            if let Some(e) = prompts.observe(op, &msg).or_else(|| event(op, &msg)) {
                 idle.as_mut()
                     .reset(tokio::time::Instant::now() + Duration::from_secs(60));
                 if e["type"] == "ended" {

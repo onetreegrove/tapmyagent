@@ -2,7 +2,7 @@
 
 在手机或另一台电脑上查看 Mac 上的 Codex 与 Antigravity（AGY）会话，向原会话发送文字并查看流式回复。连接中断后，客户端会回到原会话核对结果。无法确认时会提示你处理，不会自动重发。
 
-当前为 Tauri 预览版，已在 Android 模拟器上验证真实会话。支持搜索已加载的会话、翻阅历史和复制代码。AGY 续聊需要 Mac 上的桌面扩展，仅支持普通项目的顶层会话。审批和补充输入仍需在 Mac 上处理。
+当前为 Tauri 预览版，已在 Android 模拟器上验证真实会话。支持搜索已加载的会话、翻阅历史和复制代码。AGY 续聊需要 Mac 上的桌面扩展，仅支持普通项目的顶层会话。使用操作码配对后，可以[处理 Codex 审批与补充输入](client/README.md#codex-审批与补充输入)，也可以接入 Mac 上正在运行的轮次。
 
 [实施路线图](docs/roadmap.md) · [架构决策](docs/cross-platform.md) · [网关协议](docs/engine-protocol.md)
 

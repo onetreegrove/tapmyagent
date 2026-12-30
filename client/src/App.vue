@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, shallowRef } from "vue";
+import { ref, computed, onMounted, shallowRef, watch } from "vue";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   Search,
@@ -29,6 +29,7 @@ import {
   type Turn,
   type Timeline,
 } from "./timeline";
+import PromptForm from "./PromptForm.vue";
 import MessageBody from "./MessageBody.vue";
 import { useMobile } from "./useMobile";
 import { useReader } from "./useReader";
@@ -53,6 +54,7 @@ const more = ref<string>(),
 const { main, nearEnd, timeline, chat, unread, show, jump, scrolled, reset } =
   useReader();
 const operator = ref(false);
+const promptDialog = ref<HTMLDialogElement>();
 const dismissDialog = ref<HTMLDialogElement>();
 function revoke(message?: string) {
   revoked.value = true;
@@ -65,6 +67,11 @@ function revoke(message?: string) {
 }
 const {
   operation,
+  prompts,
+  supplement,
+  answer,
+  answering,
+  observe,
   running,
   visible,
   replies,
@@ -103,7 +110,7 @@ const list = ref<Engine[]>(engines),
   engine = ref("codex"),
   rows = shallowRef<Thread[]>([]),
   selected = ref<Thread>();
-useMobile(android, drawer, [modal, dismissDialog], busy);
+useMobile(android, drawer, [modal, dismissDialog, promptDialog], busy);
 const current = computed(() => list.value.find((e) => e.id === engine.value));
 const composer = computed(() => {
   const e = current.value;
@@ -122,9 +129,26 @@ const composer = computed(() => {
     )
   );
 });
+const activeTurn = computed(() => {
+  const row = timeline.value.rows.at(-1);
+  return composer.value &&
+    engine.value === "codex" &&
+    row?.status === "inProgress"
+    ? row.id
+    : undefined;
+});
+const prompt = computed(() =>
+  visible.value ? (prompts.value[0] ?? supplement.value) : undefined,
+);
+watch(
+  () => prompt.value?.key,
+  () => promptDialog.value?.close(),
+  { flush: "sync" },
+);
 const writable = computed(
   () =>
     composer.value &&
+    !activeTurn.value &&
     (engine.value === "agy"
       ? !!timeline.value.inputRevision && !timeline.value.historyPartial
       : selected.value?.canAcceptDirectInput !== false &&
@@ -135,6 +159,12 @@ const writable = computed(
 const rendered = computed(() => {
   const op = operation.value;
   if (!op || !visible.value) return chat.value;
+  if (op.observing)
+    return timeline.value.rows.flatMap((r) =>
+      r.id === op.turnId && replies.value.length
+        ? r.messages.filter((m) => m.user)
+        : r.messages,
+    );
   return timeline.value.rows
     .filter((r) =>
       op.engine === "agy"
@@ -490,7 +520,7 @@ onMounted(() =>
             <MessageBody :text="m.text" />
           </article>
           <template v-if="visible && operation">
-            <article class="mine outgoing">
+            <article v-if="!operation.observing" class="mine outgoing">
               <div>{{ operation.text }}</div>
             </article>
             <article v-for="part in replies" :key="part.id" class="stream">
@@ -513,8 +543,27 @@ onMounted(() =>
               : operation.engine === "agy"
                 ? "其他 AGY 会话 · "
                 : "其他 Codex 会话 · "
-          }}{{ status || "有待核对消息" }}
+          }}{{
+            prompts.length
+              ? prompt?.card.kind === "input"
+                ? "等待补充输入"
+                : "有待处理请求"
+              : status || "有待核对消息"
+          }}
         </div>
+        <button
+          :class="prompt.card.kind === 'steer' ? 'steer' : 'primary review'"
+          v-if="prompt"
+          @click="promptDialog?.showModal()"
+        >
+          {{
+            prompt.card.kind === "steer"
+              ? "补充输入"
+              : prompt.card.kind === "input"
+                ? "填写答案"
+                : "查看审批"
+          }}{{ prompts.length > 1 ? " (" + prompts.length + ")" : "" }}
+        </button>
         <button v-if="running" @click="pause">暂停跟踪</button>
         <template v-else>
           <button :disabled="busy" @click="recover">核对结果</button>
@@ -522,8 +571,17 @@ onMounted(() =>
         </template>
       </div>
       <div v-else-if="feedback" class="error">{{ feedback }}</div>
+      <div class="turn-status" v-if="activeTurn && !operation">
+        Codex 正在运行<button
+          class="primary observe"
+          :disabled="busy || !!error"
+          @click="observe(activeTurn)"
+        >
+          接入本轮
+        </button>
+      </div>
       <form
-        v-if="composer && !operation"
+        v-if="composer && !operation && !activeTurn"
         class="composer"
         @submit.prevent="submit"
       >
@@ -553,7 +611,12 @@ onMounted(() =>
           <LockKeyhole v-if="!composer" />{{
             composer ? current?.name : "只读预览"
           }}
-          · {{ rendered.length + (visible ? 1 + replies.length : 0) }} 条消息
+          ·
+          {{
+            rendered.length +
+            (visible ? (operation?.observing ? 0 : 1) + replies.length : 0)
+          }}
+          条消息
         </div>
         <button
           title="跳至底部"
@@ -565,6 +628,21 @@ onMounted(() =>
         </button>
       </footer>
     </section>
+    <dialog
+      ref="promptDialog"
+      class="prompt-sheet"
+      aria-labelledby="promptTitle"
+    >
+      <PromptForm
+        v-if="prompt && selected"
+        :key="prompt.key"
+        :prompt="prompt"
+        :title="title(selected)"
+        :sending="answering"
+        :answer="answer"
+        @close="promptDialog?.close()"
+      />
+    </dialog>
     <dialog ref="dismissDialog">
       <div class="heading">移除本地发送记录？</div>
       <p>
@@ -604,7 +682,7 @@ onMounted(() =>
             saved ? "已在 Android 加密保存。" : "凭据仅在本次进程有效。"
           }}断开将清除本地凭据。请在 Mac 上撤销不再使用的设备授权。
         </p>
-        <p v-if="operation">
+        <p v-if="operation && !operation.observing">
           断开会移除本地发送记录，桌面任务仍可能继续。请先核对结果。
         </p>
         <button class="primary" :disabled="busy || running" @click="run(leave)">

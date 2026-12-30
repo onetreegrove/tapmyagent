@@ -3,7 +3,7 @@ use crate::{
     Session,
 };
 use serde_json::{json, Value};
-use tauri::ipc::Channel;
+use tauri::{ipc::Channel, Manager};
 use tokio::{
     sync::{watch, Mutex},
     time::{sleep, Duration},
@@ -72,6 +72,7 @@ pub(crate) struct TurnRequest {
     engine: Engine,
     thread: String,
     revision: Option<String>,
+    observe: Option<String>,
     text: Option<String>,
 }
 
@@ -91,6 +92,7 @@ pub(crate) async fn send_turn(
         engine,
         thread,
         revision,
+        observe,
         text,
     } = request;
     let mut stop = writer.pause.subscribe();
@@ -99,6 +101,31 @@ pub(crate) async fn send_turn(
         .await
         .clone()
         .ok_or_else(|| connection::read_failure("请先配对"))?;
+    // Explicitly follow an existing desktop turn. Never journal this as a
+    // submitted message or enter the turn/start path.
+    if let Some(turn) = observe {
+        if engine != Engine::Codex
+            || client.pending.is_some()
+            || text.is_some()
+            || turn.is_empty()
+            || thread.is_empty()
+        {
+            return Err(connection::read_failure("无法接入该轮次"));
+        }
+        let mut op = Operation {
+            engine,
+            thread,
+            text: String::new(),
+            turn_id: Some(turn),
+            client_id: String::new(),
+            revision: None,
+        };
+        let page = tokio::select! {
+            r=drive(&app,&state,&client,&mut op,None,&events)=>r.map_err(connection::read_failure)?,
+            _=stop.changed()=>return Err(connection::read_failure("已暂停跟踪，桌面任务仍可能继续")),
+        };
+        return Ok(json!({"page":page,"turn":op.turn_id}));
+    }
     let mut op = match (text, client.pending.clone()) {
         (Some(text), None) => {
             Operation::new(engine, thread, text).map_err(connection::read_failure)?
@@ -147,12 +174,13 @@ async fn drive(
     events: &Channel<Value>,
 ) -> Result<Value> {
     // Only a freshly prepared link can submit. Every retry below is read-only.
+    let inbox = app.state::<codex::prompts::Inbox>();
     let first = match link {
         Some(Link::Agy(mut link)) => link.submit(op, events).await,
         Some(Link::Codex(mut link)) => match link.start(op).await {
             Ok(()) => {
                 journal(app, state, Some(op.clone())).await?;
-                link.follow(op, events, false).await
+                link.follow(op, events, false, &inbox).await
             }
             Err(connection::REJECTED) => {
                 journal(app, state, None).await?;
@@ -160,7 +188,7 @@ async fn drive(
             }
             Err(e) => Err(e),
         },
-        None => recover(client, op, events).await,
+        None => recover(client, op, events, &inbox).await,
     };
     let mut result = first;
     for seconds in [1, 3, 8] {
@@ -170,7 +198,7 @@ async fn drive(
         }
         let _ = events.send(json!({"type":"reconnecting","delay":seconds}));
         sleep(Duration::from_secs(seconds)).await;
-        result = recover(client, op, events).await;
+        result = recover(client, op, events, &inbox).await;
     }
     if matches!(
         result,
@@ -181,13 +209,18 @@ async fn drive(
     result
 }
 
-async fn recover(client: &Client, op: &mut Operation, events: &Channel<Value>) -> Result<Value> {
+async fn recover(
+    client: &Client,
+    op: &mut Operation,
+    events: &Channel<Value>,
+    inbox: &codex::prompts::Inbox,
+) -> Result<Value> {
     if op.engine == Engine::Agy {
         return client.agy_recover(op, events).await;
     }
     client
         .attach(op, false)
         .await?
-        .follow(op, events, true)
+        .follow(op, events, true, inbox)
         .await
 }

@@ -166,6 +166,9 @@ impl Client {
         result
     }
     async fn open(&self, route: &str) -> Result<Socket> {
+        self.open_with_capabilities(route, false).await
+    }
+    async fn open_with_capabilities(&self, route: &str, interactive: bool) -> Result<Socket> {
         let mut url = self.base.clone();
         url.set_path(route);
         let host = url
@@ -211,7 +214,20 @@ impl Client {
             tokio_tungstenite::tungstenite::Error::Io(_) => INTERRUPTED,
             _ => "网关握手失败，请检查网络和服务状态",
         })?;
-        let info=rpc(&mut ws,1,"initialize",json!({"clientInfo":{"name":"tapmyagent_preview","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}})).await?;
+        let mut capabilities = json!({"experimentalApi":true});
+        if interactive {
+            capabilities["requiredHumanApproval"] = json!(true)
+        }
+        let info = rpc(
+            &mut ws,
+            1,
+            "initialize",
+            json!({
+                "clientInfo":{"name":"tapmyagent_preview","version":env!("CARGO_PKG_VERSION")},
+                "capabilities":capabilities
+            }),
+        )
+        .await?;
         let valid = if let Some(engine) = route.strip_prefix("/engines/") {
             info["protocol"] == "agent-v1" && info["engineId"] == engine
         } else {
@@ -237,7 +253,7 @@ async fn next_json(ws: &mut Socket) -> Result<Value> {
                 return Err(REVOKED)
             }
             Some(Ok(Message::Ping(_))) => ws.flush().await.map_err(|_| INTERRUPTED)?,
-            Some(Ok(Message::Pong(_))) => continue,
+            Some(Ok(Message::Pong(_))) => return Ok(Value::Null),
             _ => return Err(INTERRUPTED),
         }
     }

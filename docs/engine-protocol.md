@@ -90,6 +90,19 @@
 3. 运行 `tapmyagent engines` 检查两种角色的目录。为[隔离联调](../client/smoke.ts)增加新引擎的数据，验证权限、列表和状态变化。
 4. 若增加新的交互类型，需扩展客户端支持的能力。不要把未实现的功能声明为可用，也不要把上游任意地址交给 客户端 携带设备 token 访问。
 
+## Codex 审批与补充输入
+
+仅在操作设备的 `runtime.full` 交互连接声明 `requiredHumanApproval`。[Rust 请求处理](../client/src-tauri/src/connection/codex/prompts.rs)按连接、会话和轮次校验反向请求，保留原始 JSON-RPC ID 类型。界面拿到一次性标识和展示内容。Rust 根据服务端提供的选项和问题 ID 生成答复。
+
+| 方法 | 处理 |
+| --- | --- |
+| `item/commandExecution/requestApproval` | 展示命令、目录及附加权限。只提供 `availableDecisions` 允许的 `accept`、`decline`、`cancel`。不写入持久规则。 |
+| `item/fileChange/requestApproval` | 通过同轮同项的 `item/started` 获取差异。未取得差异或请求包含 `grantRoot` 时不提供批准按钮。 |
+| `item/permissions/requestApproval` | 仅可按请求原样授予本轮权限，或返回空权限。 |
+| `item/tool/requestUserInput` | 答案按原问题 ID 放入 `answers`，每题一个字符串。无选项或允许其他答案时可填写文本。 |
+| `serverRequest/resolved` | 按原请求 ID 移除待处理项。连接关闭时整批失效。 |
+| `turn/steer` | 用户主动补充文字时携带 `expectedTurnId` 和唯一的 `clientUserMessageId`，校验返回的轮次。该请求不代替结构化答复。 |
+
 ## AGY 本轮操作
 
 `desktop/quota` 返回 `updatedAt`（Unix 秒）、`rateLimitsByLimitId` 和可选的 `history`。模型组 ID 以 `agy:` 开头，名称使用官方 `limitName`。周窗口放在 `primary`，5 小时放在 `secondary`，只返回实际提供剩余比例的窗口。以 `usedPercent`、`windowDurationMins` 和可选的 `resetsAt`（Unix 秒）复用现有额度展示。并发读取合并，普通读取缓存 60 秒，手动刷新最短间隔 5 秒。仅应用活跃页面发起读取。失败不更新缓存时间，也不透传 CLI 输出。
