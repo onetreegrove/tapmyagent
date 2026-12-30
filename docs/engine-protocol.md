@@ -90,6 +90,12 @@
 3. 运行 `tapmyagent engines` 检查两种角色的目录。为[隔离联调](../client/smoke.ts)增加新引擎的数据，验证权限、列表和状态变化。
 4. 若增加新的交互类型，需扩展客户端支持的能力。不要把未实现的功能声明为可用，也不要把上游任意地址交给 客户端 携带设备 token 访问。
 
+## 跨会话任务列表
+
+[任务扫描](../client/src-tauri/src/connection/tasks.rs)复用各引擎已有的 `thread/list`，传入 `archived: false`，在同一连接上按 `nextCursor` 翻页。只保留 `status.type === "active"` 的会话摘要。Codex 的 `status.activeFlags` 中，`waitingOnApproval` 和 `waitingOnUserInput` 分别标记待审批和待输入。AGY 的 `desktopLive.waiting` 表示等待 Hook 处理控制请求，不能据此显示审批。
+
+扫描不调用 `thread/resume`，也不声明接管人工审批。接入后以当前交互连接上的请求为准。不同会话可出现相同的请求 ID，暂停、取消和应答均按引擎及会话路由，连接内再核验轮次和一次性操作标识。
+
 ## Codex 审批与补充输入
 
 仅在操作设备的 `runtime.full` 交互连接声明 `requiredHumanApproval`。[Rust 请求处理](../client/src-tauri/src/connection/codex/prompts.rs)按连接、会话和轮次校验反向请求，保留原始 JSON-RPC ID 类型。界面拿到一次性标识和展示内容。Rust 根据服务端提供的选项和问题 ID 生成答复。

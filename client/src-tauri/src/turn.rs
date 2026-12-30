@@ -3,16 +3,56 @@ use crate::{
     Session,
 };
 use serde_json::{json, Value};
-use tauri::{ipc::Channel, Manager};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Weak},
+};
+use tauri::ipc::Channel;
 use tokio::{
-    sync::{watch, Mutex},
+    sync::{watch, Mutex, RwLock},
     time::{sleep, Duration},
 };
 
 #[derive(Default)]
 pub(crate) struct Writer {
-    pub gate: Mutex<()>,
+    pub gate: RwLock<()>,
+    writing: Mutex<()>,
+    tracks: std::sync::Mutex<HashMap<(Engine, String), Weak<Track>>>,
+}
+
+// Each socket owns its reply queues. Only a new message or receipt recovery
+// can hold the single durable journal. Observers never write to it.
+#[derive(Default)]
+pub(crate) struct Track {
+    pub codex: codex::prompts::Inbox,
+    pub agy: agy::control::Inbox,
     pause: watch::Sender<bool>,
+}
+
+impl Writer {
+    fn register(
+        &self,
+        engine: Engine,
+        thread: &str,
+    ) -> Result<(Arc<Track>, watch::Receiver<bool>)> {
+        let mut tracks = self.tracks.lock().unwrap();
+        tracks.retain(|_, v| v.strong_count() > 0);
+        let key = (engine, thread.to_owned());
+        if tracks.contains_key(&key) {
+            return Err("该会话正在跟踪");
+        }
+        let track = Arc::new(Track::default());
+        let stop = track.pause.subscribe();
+        tracks.insert(key, Arc::downgrade(&track));
+        Ok((track, stop))
+    }
+    pub(crate) fn find(&self, engine: Engine, thread: &str) -> Option<Arc<Track>> {
+        self.tracks
+            .lock()
+            .unwrap()
+            .get(&(engine, thread.to_owned()))
+            .and_then(Weak::upgrade)
+    }
 }
 
 // Store the operation alongside its credentials, never in web storage.
@@ -38,8 +78,10 @@ async fn journal(
 }
 
 #[tauri::command]
-pub(crate) fn pause_turn(writer: tauri::State<'_, Writer>) {
-    writer.pause.send_replace(true);
+pub(crate) fn pause_turn(writer: tauri::State<'_, Writer>, engine: Engine, thread: String) {
+    if let Some(track) = writer.find(engine, &thread) {
+        track.pause.send_replace(true);
+    }
 }
 
 #[tauri::command]
@@ -49,7 +91,8 @@ pub(crate) async fn dismiss_turn(
     writer: tauri::State<'_, Writer>,
     client_id: String,
 ) -> Result<()> {
-    let _lock = writer.gate.try_lock().map_err(|_| "请先暂停跟踪")?;
+    let _gate = writer.gate.try_read().map_err(|_| "正在断开")?;
+    let _lock = writer.writing.try_lock().map_err(|_| "请先暂停跟踪")?;
     if state
         .lock()
         .await
@@ -86,7 +129,7 @@ pub(crate) async fn send_turn(
 ) -> std::result::Result<Value, Value> {
     let _lock = writer
         .gate
-        .try_lock()
+        .try_read()
         .map_err(|_| connection::read_failure("已有操作正在进行"))?;
     let TurnRequest {
         engine,
@@ -95,7 +138,19 @@ pub(crate) async fn send_turn(
         observe,
         text,
     } = request;
-    let mut stop = writer.pause.subscribe();
+    let _writing = if observe.is_none() {
+        Some(
+            writer
+                .writing
+                .try_lock()
+                .map_err(|_| connection::read_failure("已有消息正在发送或核对"))?,
+        )
+    } else {
+        None
+    };
+    let (track, mut stop) = writer
+        .register(engine, &thread)
+        .map_err(connection::read_failure)?;
     let client = state
         .lock()
         .await
@@ -104,7 +159,14 @@ pub(crate) async fn send_turn(
     // Explicitly follow an existing desktop turn. Never journal this as a
     // submitted message or enter the turn/start path.
     if let Some(turn) = observe {
-        if client.pending.is_some() || text.is_some() || turn.is_empty() || thread.is_empty() {
+        if client
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.engine == engine && p.thread == thread)
+            || text.is_some()
+            || turn.is_empty()
+            || thread.is_empty()
+        {
             return Err(connection::read_failure("无法接入该轮次"));
         }
         let mut op = Operation {
@@ -116,7 +178,7 @@ pub(crate) async fn send_turn(
             revision: None,
         };
         let page = tokio::select! {
-            r=drive(&app,&state,&client,&mut op,None,&events)=>r.map_err(connection::read_failure)?,
+            r=drive(&app,&state,&client,&track,&mut op,None,&events)=>r.map_err(connection::read_failure)?,
             _=stop.changed()=>return Err(connection::read_failure("已暂停跟踪，桌面任务仍可能继续")),
         };
         return Ok(json!({"page":page,"turn":op.turn_id}));
@@ -146,7 +208,7 @@ pub(crate) async fn send_turn(
     }
     let _ = events.send(json!({"type":"record","clientId":op.client_id}));
     let result = tokio::select! {
-        result=drive(&app,&state,&client,&mut op,link,&events)=>result,
+        result=drive(&app,&state,&client,&track,&mut op,link,&events)=>result,
         _=stop.changed()=>Err("已暂停跟踪，桌面任务可能仍在继续")
     };
     match result {
@@ -164,20 +226,20 @@ async fn drive(
     app: &tauri::AppHandle,
     state: &Session,
     client: &Client,
+    track: &Track,
     op: &mut Operation,
     link: Option<Link>,
     events: &Channel<Value>,
 ) -> Result<Value> {
     // Only a freshly prepared link can submit. Every retry below is read-only.
-    let inbox = app.state::<codex::prompts::Inbox>();
-    let agy_inbox = app.state::<agy::control::Inbox>();
-    let mut run = agy_inbox.run();
+    let inbox = &track.codex;
+    let mut run = track.agy.run();
     let first = match link {
         Some(Link::Agy(mut link)) => link.submit(op, events, &mut run).await,
         Some(Link::Codex(mut link)) => match link.start(op).await {
             Ok(()) => {
                 journal(app, state, Some(op.clone())).await?;
-                link.follow(op, events, false, &inbox).await
+                link.follow(op, events, false, inbox).await
             }
             Err(connection::REJECTED) => {
                 journal(app, state, None).await?;
@@ -185,7 +247,7 @@ async fn drive(
             }
             Err(e) => Err(e),
         },
-        None => recover(client, op, events, &inbox, &mut run).await,
+        None => recover(client, op, events, inbox, &mut run).await,
     };
     let mut result = first;
     for seconds in [1, 3, 8] {
@@ -195,12 +257,14 @@ async fn drive(
         }
         let _ = events.send(json!({"type":"reconnecting","delay":seconds}));
         sleep(Duration::from_secs(seconds)).await;
-        result = recover(client, op, events, &inbox, &mut run).await;
+        result = recover(client, op, events, inbox, &mut run).await;
     }
-    if matches!(
-        result,
-        Err(agy::CONFLICT | agy::BUSY | agy::OFFLINE | agy::CANCELLED)
-    ) {
+    if !op.client_id.is_empty()
+        && matches!(
+            result,
+            Err(agy::CONFLICT | agy::BUSY | agy::OFFLINE | agy::CANCELLED)
+        )
+    {
         journal(app, state, None).await?;
     }
     result
@@ -221,4 +285,31 @@ async fn recover(
         .await?
         .follow(op, events, true, inbox)
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn independent_routes_and_pause_are_scoped_to_engine_and_thread() {
+        let writer = Writer::default();
+        let (one, mut stop_one) = writer.register(Engine::Codex, "a").unwrap();
+        let (two, stop_two) = writer.register(Engine::Codex, "b").unwrap();
+        let (agy, stop_agy) = writer.register(Engine::Agy, "a").unwrap();
+        assert!(writer.register(Engine::Codex, "a").is_err());
+        assert!(Arc::ptr_eq(&writer.find(Engine::Codex, "b").unwrap(), &two));
+        assert!(Arc::ptr_eq(&writer.find(Engine::Agy, "a").unwrap(), &agy));
+        writer
+            .find(Engine::Codex, "a")
+            .unwrap()
+            .pause
+            .send_replace(true);
+        assert!(*stop_one.borrow_and_update());
+        assert!(!stop_two.has_changed().unwrap());
+        assert!(!stop_agy.has_changed().unwrap());
+        drop(one);
+        assert!(writer.find(Engine::Codex, "a").is_none());
+        let (_new, fresh) = writer.register(Engine::Codex, "a").unwrap();
+        assert!(!*fresh.borrow());
+    }
 }

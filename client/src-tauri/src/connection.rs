@@ -60,8 +60,9 @@ pub(super) fn read_failure(message: &str) -> Value {
 use serde::{Deserialize, Serialize};
 pub(crate) mod agy;
 pub(crate) mod codex;
+mod tasks;
 
-#[derive(Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Engine {
     #[default]

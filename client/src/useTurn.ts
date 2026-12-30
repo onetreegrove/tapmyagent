@@ -3,7 +3,7 @@ import { computed, nextTick, reactive, ref, shallowRef } from "vue";
 import type { Page, Turn } from "./timeline";
 
 type Target = { engine: string; thread: string; revision?: string | null };
-const key = (t: Target) => t.engine + ":" + t.thread;
+export const key = (t: Target) => t.engine + ":" + t.thread;
 export type Pending = Target & {
   text: string;
   clientId: string;
@@ -133,6 +133,13 @@ export function useTurn(
     prompts.value = [];
     supplement.value = undefined;
     answering.value = false;
+  }
+  function prioritize(promptKey: string) {
+    if (!visible.value || answering.value) return;
+    const list = prompts.value;
+    const selected = list.find((p) => p.key === promptKey);
+    if (selected && list[0] !== selected)
+      prompts.value = [selected, ...list.filter((p) => p !== selected)];
   }
   async function answer(prompt: Prompt, decision: string, answers: string[]) {
     const op = operation.value;
@@ -412,6 +419,7 @@ export function useTurn(
   return {
     operation,
     prompts,
+    prioritize,
     supplement,
     control,
     activeTicket,
@@ -432,6 +440,10 @@ export function useTurn(
     feedback: computed(() =>
       key(target()) === noticeTarget.value ? notice.value : "",
     ),
-    pause: () => invoke("pause_turn"),
+    pause: () => {
+      const op = operation.value;
+      if (op && running.value)
+        return invoke("pause_turn", { engine: op.engine, thread: op.thread });
+    },
   };
 }

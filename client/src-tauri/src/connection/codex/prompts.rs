@@ -43,9 +43,14 @@ impl Inbox {
 }
 
 #[tauri::command]
-pub(crate) async fn answer_codex(inbox: tauri::State<'_, Inbox>, answer: Answer) -> Result<()> {
+pub(crate) async fn answer_codex(
+    writer: tauri::State<'_, crate::turn::Writer>,
+    answer: Answer,
+) -> Result<()> {
     let (done, rx) = oneshot::channel();
-    inbox
+    let track = writer.find(Engine::Codex, &answer.thread).ok_or(STALE)?;
+    track
+        .codex
         .0
         .lock()
         .unwrap()

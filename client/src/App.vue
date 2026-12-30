@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, shallowRef, watch } from "vue";
+import { ref, computed, onMounted, nextTick, shallowRef, watch } from "vue";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import {
+  ListChecks,
   Search,
   Menu,
   RefreshCw,
@@ -34,7 +35,10 @@ import MessageBody from "./MessageBody.vue";
 import { useMobile } from "./useMobile";
 import { useReader } from "./useReader";
 import { useRecovery } from "./useRecovery";
-import { useTurn, type Pending } from "./useTurn";
+import { key, type Pending } from "./useTurn";
+import { useTracks } from "./useTracks";
+import { useTasks, attention, type Task } from "./useTasks";
+import TaskList from "./TaskList.vue";
 type SessionInfo = {
   pending?: Pending;
   address: string;
@@ -54,6 +58,7 @@ const more = ref<string>(),
 const { main, nearEnd, timeline, chat, unread, show, jump, scrolled, reset } =
   useReader();
 const operator = ref(false);
+const taskDialog = ref<HTMLDialogElement>();
 const agyDialog = ref<HTMLDialogElement>();
 const action = ref<"stop" | "steer">("steer");
 const instruction = ref("");
@@ -75,8 +80,12 @@ function revoke(message?: string) {
   list.value = [];
   drawer.value = false;
   dismissDialog.value?.close();
+  taskDialog.value?.close();
 }
 const {
+  primary,
+  anyRunning,
+  tracking,
   operation,
   prompts,
   supplement,
@@ -94,11 +103,13 @@ const {
   send,
   recover,
   pause,
+  pauseTask,
+  prioritize,
   dismiss,
   clearTurn,
   feedback,
   controlFeedback,
-} = useTurn(
+} = useTracks(
   () => ({
     engine: engine.value,
     thread: selected.value?.id ?? "",
@@ -107,7 +118,20 @@ const {
   nearEnd,
   () => jump(true),
   async (page) => {
-    await show(update(timeline.value, decode(page)), "refresh");
+    const latest = decode(page);
+    const t = selected.value;
+    if (
+      engine.value === "codex" &&
+      t?.status?.type === "active" &&
+      ["completed", "failed", "interrupted"].includes(
+        latest.rows.at(-1)?.status ?? "",
+      )
+    ) {
+      // The task summary predates the terminal snapshot. Sending still
+      // checks the authoritative thread state on the new socket.
+      selected.value = { ...t, status: { type: "idle" } };
+    }
+    await show(update(timeline.value, latest), "refresh");
   },
   revoke,
 );
@@ -128,10 +152,30 @@ const list = ref<Engine[]>(engines),
 useMobile(
   android,
   drawer,
-  [modal, dismissDialog, promptDialog, agyDialog],
+  [modal, dismissDialog, promptDialog, agyDialog, taskDialog],
   busy,
 );
 const current = computed(() => list.value.find((e) => e.id === engine.value));
+const { tasks, opened, loading, issues, refreshTasks, known } = useTasks(
+  () => (live.value && !revoked.value ? device.value : ""),
+  list,
+  tracking,
+  revoke,
+);
+const taskError = ref("");
+const needsAction = computed(() => tasks.value.filter(attention).length);
+watch([selected, tracking], () => {
+  if (selected.value) {
+    const id = key({ engine: engine.value, thread: selected.value.id });
+    if (tracking.value.some((t) => key(t.op) === id))
+      known.set(id, selected.value);
+  }
+});
+function showTasks() {
+  taskError.value = "";
+  opened.value = true;
+  taskDialog.value?.showModal();
+}
 const composer = computed(() => {
   const e = current.value;
   if (
@@ -178,6 +222,15 @@ watch(
   () => promptDialog.value?.close(),
   { flush: "sync" },
 );
+async function showRequest(promptKey: string) {
+  prioritize(promptKey);
+  await nextTick();
+  if (
+    prompt.value?.key === promptKey &&
+    !document.querySelector("dialog[open]")
+  )
+    promptDialog.value?.showModal();
+}
 const writable = computed(
   () =>
     composer.value &&
@@ -344,6 +397,82 @@ async function load(id: string, keep = false, catalog = list.value) {
   if (!retained) reset();
   await show(fresh, !live.value ? "demo" : retained ? "refresh" : "first");
 }
+// Open by exact engine and thread, including entries beyond the first
+// page. Never attach to a different conversation as a fallback.
+async function openTask(task: Task, inputOnly?: boolean) {
+  if (busy.value || !opened.value) return;
+  const id = task.engine,
+    thread = task.thread;
+  taskError.value = "";
+  const ok = await run(async () => {
+    const same = engine.value === id;
+    if (same && selected.value?.id === thread.id && visible.value) return;
+    const [latest, first] = await Promise.all([
+      history(id, thread),
+      same ? undefined : page(id),
+    ]);
+    if (revoked.value || !opened.value) return;
+    const base = first?.data ?? rows.value;
+    if (first) more.value = first.nextCursor ?? undefined;
+    query.value = "";
+    engine.value = id;
+    rows.value = distinct([thread, ...base]);
+    selected.value = thread;
+    reset();
+    await show(latest, "first");
+  });
+  if (!ok) {
+    taskError.value = error.value;
+    return;
+  }
+  if (
+    !opened.value ||
+    revoked.value ||
+    selected.value?.id !== thread.id ||
+    engine.value !== id
+  )
+    return;
+  taskDialog.value?.close();
+  drawer.value = false;
+  if (!visible.value && activeTurn.value) void observe(activeTurn.value);
+  if (visible.value && !running.value) void recover();
+  if (visible.value && (task.approval || task.input)) {
+    const op = operation.value;
+    // A summary flag is only a hint. Open a real card received for
+    // this subscription, and only while the chosen session is still visible.
+    const match = () =>
+      prompts.value.find(
+        (p) =>
+          inputOnly === undefined || (p.card.kind === "input") === inputOnly,
+      );
+    const reveal = () => {
+      const item = match();
+      if (
+        item &&
+        visible.value &&
+        operation.value === op &&
+        !document.querySelector("dialog[open]")
+      )
+        void showRequest(item.key);
+    };
+    if (match()) reveal();
+    else {
+      const stop = watch(
+        [match, visible, running],
+        () => {
+          if (match() || !visible.value || !running.value) {
+            stop();
+            reveal();
+          }
+        },
+        { flush: "post" },
+      );
+      window.setTimeout(stop, 5000);
+    }
+  }
+  if (!visible.value && !activeTurn.value) void refreshTasks();
+}
+
 async function refresh() {
   const catalog = live.value
     ? (await invoke<{ engines: Engine[] }>("browse")).engines
@@ -421,7 +550,7 @@ onMounted(() =>
           list.value = [];
           live.value = info.address;
           operator.value = info.role === "operator";
-          operation.value = info.pending || undefined;
+          primary.operation.value = info.pending || undefined;
           device.value = info.id;
           saved.value = info.saved;
         }
@@ -519,6 +648,24 @@ onMounted(() =>
             {{ selected ? " / " + project(selected) : "" }}</span
           >
         </div>
+        <button
+          v-if="live && !revoked"
+          class="icon task-button"
+          :class="{ attention: needsAction }"
+          title="任务列表"
+          :aria-label="
+            '任务列表，' +
+            needsAction +
+            ' 条待处理，' +
+            tasks.length +
+            ' 个会话'
+          "
+          @click="showTasks"
+        >
+          <ListChecks /><small v-if="tasks.length">{{
+            tasks.length > 99 ? "99+" : tasks.length
+          }}</small>
+        </button>
         <button
           class="icon"
           title="刷新会话"
@@ -628,7 +775,8 @@ onMounted(() =>
                 : "查看审批"
           }}{{ prompts.length > 1 ? " (" + prompts.length + ")" : "" }}
         </button>
-        <button v-if="running" @click="pause">暂停跟踪</button>
+        <button v-if="!visible" @click="showTasks">查看任务</button>
+        <button v-else-if="running" @click="pause">暂停跟踪</button>
         <template v-else>
           <button :disabled="busy" @click="recover">核对结果</button>
           <button @click="dismissDialog?.showModal()">移除</button>
@@ -641,7 +789,7 @@ onMounted(() =>
       >
         {{ feedback }}
       </div>
-      <div class="turn-status" v-if="activeTurn && !operation">
+      <div class="turn-status" v-if="activeTurn && !visible">
         {{ current?.name }} 正在运行<button
           class="primary observe"
           :disabled="busy || !!error"
@@ -699,10 +847,42 @@ onMounted(() =>
       </footer>
     </section>
     <dialog
+      ref="taskDialog"
+      class="task-sheet"
+      aria-labelledby="task-title"
+      @close="opened = false"
+      @cancel="busy && $event.preventDefault()"
+    >
+      <TaskList
+        v-if="opened"
+        :tasks="tasks"
+        :loading="loading"
+        :issues="issues"
+        :operator="operator"
+        :busy="busy"
+        :error="taskError"
+        @refresh="refreshTasks"
+        @select="openTask"
+        @pause="pauseTask"
+        @close="taskDialog?.close()"
+      />
+    </dialog>
+    <dialog
       ref="promptDialog"
       class="prompt-sheet"
       aria-labelledby="promptTitle"
     >
+      <div v-if="visible && prompts.length > 1" class="request-tabs">
+        <button
+          v-for="(item, index) in prompts"
+          :key="item.key"
+          :disabled="answering"
+          :aria-pressed="item.key === prompt?.key"
+          @click="showRequest(item.key)"
+        >
+          {{ index + 1 }} · {{ item.card.kind === "input" ? "输入" : "审批" }}
+        </button>
+      </div>
       <PromptForm
         v-if="prompt && selected"
         :key="prompt.key"
@@ -784,7 +964,11 @@ onMounted(() =>
       <p v-if="!isTauri()">浏览器仅展示离线示例。请在 Tauri 应用中连接网关。</p>
       <template v-else-if="damaged"
         ><p>无法读取已保存的配对。请在 Mac 上核对旧设备授权。</p>
-        <button class="primary" :disabled="busy || running" @click="run(leave)">
+        <button
+          class="primary"
+          :disabled="busy || anyRunning"
+          @click="run(leave)"
+        >
           移除本地凭据
         </button>
       </template>
@@ -795,10 +979,15 @@ onMounted(() =>
             saved ? "已在 Android 加密保存。" : "凭据仅在本次进程有效。"
           }}断开将清除本地凭据。请在 Mac 上撤销不再使用的设备授权。
         </p>
-        <p v-if="operation && !operation.observing">
+        <p v-if="anyRunning">请先在任务列表逐项暂停跟踪，再断开网关。</p>
+        <p v-if="primary.operation.value">
           断开会移除本地发送记录，桌面任务仍可能继续。请先核对结果。
         </p>
-        <button class="primary" :disabled="busy || running" @click="run(leave)">
+        <button
+          class="primary"
+          :disabled="busy || anyRunning"
+          @click="run(leave)"
+        >
           断开并返回示例
         </button></template
       >

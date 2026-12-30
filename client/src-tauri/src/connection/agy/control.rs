@@ -48,11 +48,13 @@ impl Run<'_> {
 
 #[tauri::command]
 pub(crate) async fn control_agy(
-    inbox: tauri::State<'_, Inbox>,
+    writer: tauri::State<'_, crate::turn::Writer>,
     control: Control,
 ) -> Result<&'static str> {
     let (done, rx) = oneshot::channel();
-    inbox
+    let track = writer.find(Engine::Agy, &control.thread).ok_or(STALE)?;
+    track
+        .agy
         .0
         .lock()
         .unwrap()

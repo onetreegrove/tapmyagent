@@ -1,4 +1,4 @@
-// One interactive turn at a time. Only start() can write to Codex.
+// Each interactive link follows one turn. Only start() creates a turn.
 // Reconciliation uses server identities, never message text or timestamps.
 pub(crate) mod prompts;
 use super::*;

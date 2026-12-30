@@ -577,3 +577,44 @@ button[data-choice="stop"] {
   color: #155c51;
   margin-bottom: 10px;
 }
+.task-button {
+  position: relative;
+  color: #155c51;
+}
+.task-button small {
+  position: absolute;
+  top: 1px;
+  right: 0;
+  font-size: 10px;
+  background: #155c51;
+  color: white;
+  border-radius: 10px;
+  min-width: 18px;
+  text-align: center;
+  letter-spacing: 0;
+}
+.task-button.attention small {
+  background: #ad4c0d;
+}
+.task-sheet[open] {
+  display: flex;
+  flex-direction: column;
+  width: min(480px, 96vw);
+  margin: auto;
+  bottom: 0;
+  max-height: calc(var(--screen, 100dvh) - 36px);
+}
+.request-tabs {
+  display: flex;
+  gap: 6px;
+  overflow: auto;
+  margin-bottom: 8px;
+}
+.request-tabs button {
+  flex: none;
+  min-height: 40px;
+}
+.request-tabs [aria-pressed="true"] {
+  background: #e7f4ee;
+  color: #155c51;
+}

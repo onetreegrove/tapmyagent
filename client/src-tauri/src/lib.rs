@@ -74,7 +74,7 @@ async fn disconnect(
     _app: tauri::AppHandle,
     state: tauri::State<'_, Session>,
 ) -> Result<()> {
-    let _lock = writer.gate.try_lock().map_err(|_| "请先暂停跟踪")?;
+    let _lock = writer.gate.try_write().map_err(|_| "请先暂停跟踪")?;
     let mut guard = state.lock().await;
     #[cfg(target_os = "android")]
     android(&_app)
@@ -112,6 +112,19 @@ async fn session_info(
 }
 
 #[tauri::command]
+async fn running_tasks(
+    state: tauri::State<'_, Session>,
+    engine: connection::Engine,
+) -> std::result::Result<Value, Value> {
+    let client = state
+        .lock()
+        .await
+        .clone()
+        .ok_or_else(|| connection::read_failure("请先配对"))?;
+    client.tasks(engine).await.map_err(connection::read_failure)
+}
+
+#[tauri::command]
 async fn browse(
     state: tauri::State<'_, Session>,
     engine: Option<String>,
@@ -145,8 +158,6 @@ pub fn run() {
     builder
         .manage(Session::default())
         .manage(turn::Writer::default())
-        .manage(connection::agy::control::Inbox::default())
-        .manage(connection::codex::prompts::Inbox::default())
         .invoke_handler(tauri::generate_handler![
             connection::codex::prompts::answer_codex,
             connection::agy::control::control_agy,
@@ -156,6 +167,7 @@ pub fn run() {
             copy_code,
             pair,
             browse,
+            running_tasks,
             disconnect,
             session_info
         ])

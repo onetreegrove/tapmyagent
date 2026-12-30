@@ -3,7 +3,8 @@ export type Thread = {
   name?: string;
   preview?: string;
   canAcceptDirectInput?: boolean | null;
-  status?: { type: string };
+  status?: { type: string; activeFlags?: string[] };
+  updatedAt?: number;
   cwd?: string;
 };
 export type Engine = {

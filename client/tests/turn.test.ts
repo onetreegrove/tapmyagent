@@ -339,3 +339,142 @@ test("AGY control is single-use, scoped to the visible task and independent of d
     globalThis.requestAnimationFrame = frame;
   }
 });
+
+test("task list separates identical engine-local IDs and prioritizes live requests over flags", async () => {
+  const { mergeTasks, attention } = await import("../src/useTasks");
+  const thread = {
+    id: "same",
+    status: { type: "active", activeFlags: ["waitingOnUserInput"] },
+  };
+  const pending = {
+    engine: "codex",
+    thread: "same",
+    turnId: "t",
+    clientId: "",
+    text: "",
+    observing: true,
+  };
+  const sources = [
+    { engine: "agy", data: [thread] },
+    { engine: "codex", data: [thread] },
+  ];
+  const flags = mergeTasks(sources, [], new Map());
+  expect(flags.filter(attention).map((t) => t.engine)).toEqual(["codex"]);
+  const combined = mergeTasks(
+    sources,
+    [
+      {
+        op: pending,
+        running: true,
+        prompts: [
+          {
+            key: "prompt",
+            turn: "t",
+            card: { kind: "command", choices: ["accept"] },
+          },
+        ],
+      },
+      {
+        op: {
+          ...pending,
+          observing: false,
+          thread: "older",
+          clientId: "saved",
+        },
+        running: false,
+        prompts: [],
+      },
+    ],
+    new Map([
+      ["codex:older", { id: "older", name: "previous", status: thread.status }],
+    ]),
+  );
+  expect(combined).toHaveLength(3);
+  expect(combined[0]).toMatchObject({
+    engine: "codex",
+    input: false,
+    approval: true,
+    attached: true,
+    requests: 1,
+  });
+  expect(combined[1]).toMatchObject({
+    check: true,
+    thread: { name: "previous" },
+    input: false,
+  });
+  expect(combined[2].engine).toBe("agy");
+});
+
+test("parallel observations keep mixed questions and answers scoped to the selected thread", async () => {
+  const { useTracks } = await import("../src/useTracks");
+  const thread = ref("a");
+  const finish = mock(async () => {});
+  const w = useTracks(
+    () => ({ engine: "codex", thread: thread.value }),
+    () => false,
+    () => {},
+    finish,
+    () => {},
+  );
+  const channels = new Map<string, (msg: unknown) => void>();
+  const done = new Map<string, (value: unknown) => void>();
+  const open = async (_: string, args: unknown) => {
+    const { request, events } = args as {
+      request: { thread: string };
+      events: { onmessage: (msg: unknown) => void };
+    };
+    channels.set(request.thread, events.onmessage);
+    return new Promise((resolve) => done.set(request.thread, resolve));
+  };
+  invoke.mockClear();
+  invoke.mockImplementationOnce(open).mockImplementationOnce(open);
+  const a = w.observe("t");
+  const ask = (id: string, k: string, kind: string) =>
+    channels.get(id)!({
+      type: "prompt",
+      key: k,
+      turn: "t",
+      card: { kind, choices: [] },
+    });
+  ask("a", "first", "command");
+  ask("a", "second", "input");
+  const old = w.prompts.value[0];
+  thread.value = "b";
+  const b = w.observe("t");
+  await w.observe("t");
+  ask("b", "other", "command");
+  expect(w.tracking.value).toHaveLength(2);
+  expect(w.prompts.value.map((p) => p.key)).toEqual(["other"]);
+  await w.answer(old, "accept", []);
+  expect(invoke.mock.calls).toHaveLength(2);
+  thread.value = "a";
+  w.prioritize("second");
+  expect(w.prompts.value[0].card.kind).toBe("input");
+  invoke.mockResolvedValueOnce(undefined);
+  await w.answer(w.prompts.value[0], "answer", ["ok"]);
+  expect(invoke.mock.calls[2][1]).toMatchObject({
+    answer: { key: "second", thread: "a", answers: ["ok"] },
+  });
+  expect(w.prompts.value[0].key).toBe("first");
+  channels.get("b")!({ type: "reconnecting", delay: 1 });
+  expect(w.prompts.value[0].key).toBe("first");
+  invoke.mockResolvedValueOnce(undefined);
+  await w.pauseTask("codex:b");
+  expect(invoke.mock.calls[3]).toEqual([
+    "pause_turn",
+    { engine: "codex", thread: "b" },
+  ]);
+  const completed = {
+    turn: "t",
+    page: { data: [{ id: "t", status: "completed" }] },
+  };
+  done.get("b")!(completed);
+  await b;
+  expect(finish).not.toHaveBeenCalled();
+  expect(w.anyRunning.value).toBe(true);
+  done.get("a")!(completed);
+  await a;
+  expect(finish).toHaveBeenCalledTimes(1);
+  expect(w.tracking.value).toHaveLength(0);
+  expect(w.anyRunning.value).toBe(false);
+});
