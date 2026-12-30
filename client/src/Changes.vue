@@ -4,7 +4,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { X, RefreshCw } from "lucide-vue-next";
 import DiffBlock from "./DiffBlock.vue";
 import { literal, type Change, type ChangePage } from "./project";
-const props = defineProps<{ engine: string; thread: string; title: string }>();
+const props = defineProps<{
+  profile: string;
+  engine: string;
+  thread: string;
+  title: string;
+}>();
 const emit = defineEmits<{ close: []; revoke: [string] }>();
 const rows = ref<Change[]>([]),
   cursor = ref<string | null>(null),
@@ -41,6 +46,7 @@ async function load(reset = false) {
   error.value = "";
   try {
     const page = await invoke<ChangePage>("project_read", {
+      profile: props.profile,
       engine: props.engine,
       thread: props.thread,
       request: { kind: "changes", cursor: cursor.value },

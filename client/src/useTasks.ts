@@ -115,7 +115,7 @@ export function useTasks(
         try {
           const page = await invoke<{ data: Thread[]; partial: boolean }>(
             "running_tasks",
-            { engine: e.id },
+            { profile: session(), engine: e.id },
           );
           if (run !== generation) return;
           sources.set(e.id, {

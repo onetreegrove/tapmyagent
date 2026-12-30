@@ -588,6 +588,35 @@ mod tests {
             .unwrap()
             .iter()
             .any(|t| t["id"] == "one"));
+        // Same thread ID, different certificates, roles and histories.
+        let other = format!("wss://127.0.0.1:{}", var("TEST_OTHER_PORT"));
+        let code = var("TEST_OTHER_PAIR");
+        let other_pem = std::fs::read_to_string(var("TEST_OTHER_PEM")).unwrap();
+        assert!(matches!(
+            Client::pair(&other, code.clone(), &pem, |_| panic!("wrong gateway certificate")).await,
+            Err(e) if e.contains("TLS")
+        ));
+        let second = Client::pair(&other, code, &other_pem, |_| {})
+            .await
+            .unwrap();
+        let mut profiles = profiles::Profiles::default();
+        profiles.add(c);
+        let first = profiles.info().unwrap()["profile"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        profiles.add(second);
+        assert!(profiles.client(&first).is_err());
+        assert_eq!(profiles.info().unwrap()["role"], "operator");
+        check_reply(profiles.current().unwrap(), "second reply").await;
+        profiles.activate(&first).unwrap();
+        assert_eq!(profiles.info().unwrap()["role"], "viewer");
+        check_reply(&profiles.client(&first).unwrap(), "answer").await;
+        profiles.remove_current();
+        check_reply(profiles.current().unwrap(), "second reply").await;
+    }
+
+    async fn check_reply(c: &Client, reply: &str) {
         let turns = c
             .browse(Some("agy".into()), Some("one".into()))
             .await
@@ -596,7 +625,7 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .any(|i| i["text"] == "answer"));
+            .any(|i| i["text"] == reply));
     }
 }
 

@@ -24,6 +24,7 @@ pub(crate) struct Writer {
 // can hold the single durable journal. Observers never write to it.
 #[derive(Default)]
 pub(crate) struct Track {
+    profile: String,
     pub codex: codex::prompts::Inbox,
     pub agy: agy::control::Inbox,
     pause: watch::Sender<bool>,
@@ -32,6 +33,7 @@ pub(crate) struct Track {
 impl Writer {
     fn register(
         &self,
+        profile: &str,
         engine: Engine,
         thread: &str,
     ) -> Result<(Arc<Track>, watch::Receiver<bool>)> {
@@ -41,17 +43,21 @@ impl Writer {
         if tracks.contains_key(&key) {
             return Err("该会话正在跟踪");
         }
-        let track = Arc::new(Track::default());
+        let track = Arc::new(Track {
+            profile: profile.into(),
+            ..Track::default()
+        });
         let stop = track.pause.subscribe();
         tracks.insert(key, Arc::downgrade(&track));
         Ok((track, stop))
     }
-    pub(crate) fn find(&self, engine: Engine, thread: &str) -> Option<Arc<Track>> {
+    pub(crate) fn find(&self, profile: &str, engine: Engine, thread: &str) -> Option<Arc<Track>> {
         self.tracks
             .lock()
             .unwrap()
             .get(&(engine, thread.to_owned()))
             .and_then(Weak::upgrade)
+            .filter(|track| track.profile == profile)
     }
 }
 
@@ -74,8 +80,13 @@ async fn journal(
 }
 
 #[tauri::command]
-pub(crate) fn pause_turn(writer: tauri::State<'_, Writer>, engine: Engine, thread: String) {
-    if let Some(track) = writer.find(engine, &thread) {
+pub(crate) fn pause_turn(
+    writer: tauri::State<'_, Writer>,
+    profile: String,
+    engine: Engine,
+    thread: String,
+) {
+    if let Some(track) = writer.find(&profile, engine, &thread) {
         track.pause.send_replace(true);
     }
 }
@@ -85,19 +96,21 @@ pub(crate) async fn dismiss_turn(
     app: tauri::AppHandle,
     state: tauri::State<'_, Session>,
     writer: tauri::State<'_, Writer>,
+    profile: String,
     client_id: String,
 ) -> Result<()> {
     let _gate = writer.gate.try_read().map_err(|_| "正在断开")?;
     let _lock = writer.writing.try_lock().map_err(|_| "请先暂停跟踪")?;
-    if state
-        .lock()
-        .await
+    let guard = state.lock().await;
+    guard.check(Some(&profile))?;
+    if guard
         .current()
         .and_then(|c| c.pending.as_ref())
         .is_none_or(|op| op.client_id != client_id)
     {
         return Err("发送记录不匹配");
     }
+    drop(guard);
     journal(&app, &state, None).await
 }
 
@@ -151,19 +164,14 @@ pub(crate) async fn send_turn(
     } else {
         None
     };
-    let (track, mut stop) = writer
-        .register(engine, &thread)
+    let client = state
+        .lock()
+        .await
+        .client(&profile)
         .map_err(connection::read_failure)?;
-    let client = {
-        let guard = state.lock().await;
-        guard
-            .check(Some(&profile))
-            .map_err(connection::read_failure)?;
-        guard
-            .current()
-            .cloned()
-            .ok_or_else(|| connection::read_failure("请先配对"))?
-    };
+    let (track, mut stop) = writer
+        .register(&profile, engine, &thread)
+        .map_err(connection::read_failure)?;
     // Explicitly follow an existing desktop turn. Never journal this as a
     // submitted message or enter the turn/start path.
     if let Some(turn) = observe {
@@ -301,16 +309,22 @@ async fn recover(
 mod tests {
     use super::*;
     #[test]
-    fn independent_routes_and_pause_are_scoped_to_engine_and_thread() {
+    fn routes_and_pause_are_scoped_to_pairing_engine_and_thread() {
         let writer = Writer::default();
-        let (one, mut stop_one) = writer.register(Engine::Codex, "a").unwrap();
-        let (two, stop_two) = writer.register(Engine::Codex, "b").unwrap();
-        let (agy, stop_agy) = writer.register(Engine::Agy, "a").unwrap();
-        assert!(writer.register(Engine::Codex, "a").is_err());
-        assert!(Arc::ptr_eq(&writer.find(Engine::Codex, "b").unwrap(), &two));
-        assert!(Arc::ptr_eq(&writer.find(Engine::Agy, "a").unwrap(), &agy));
+        let (one, mut stop_one) = writer.register("first", Engine::Codex, "a").unwrap();
+        let (two, stop_two) = writer.register("first", Engine::Codex, "b").unwrap();
+        let (agy, stop_agy) = writer.register("first", Engine::Agy, "a").unwrap();
+        assert!(writer.register("first", Engine::Codex, "a").is_err());
+        assert!(Arc::ptr_eq(
+            &writer.find("first", Engine::Codex, "b").unwrap(),
+            &two
+        ));
+        assert!(Arc::ptr_eq(
+            &writer.find("first", Engine::Agy, "a").unwrap(),
+            &agy
+        ));
         writer
-            .find(Engine::Codex, "a")
+            .find("first", Engine::Codex, "a")
             .unwrap()
             .pause
             .send_replace(true);
@@ -318,8 +332,10 @@ mod tests {
         assert!(!stop_two.has_changed().unwrap());
         assert!(!stop_agy.has_changed().unwrap());
         drop(one);
-        assert!(writer.find(Engine::Codex, "a").is_none());
-        let (_new, fresh) = writer.register(Engine::Codex, "a").unwrap();
+        assert!(writer.find("first", Engine::Codex, "a").is_none());
+        let (_new, fresh) = writer.register("second", Engine::Codex, "a").unwrap();
+        assert!(writer.find("first", Engine::Codex, "a").is_none());
+        assert!(writer.find("second", Engine::Codex, "a").is_some());
         assert!(!*fresh.borrow());
     }
 }

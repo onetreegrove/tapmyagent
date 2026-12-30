@@ -60,7 +60,7 @@ const profile = ref(""),
 type SessionInfo = {
   profile: string;
   others: OtherGateway[];
-  pending?: Pending;
+  pending?: Omit<Pending, "profile">;
   address: string;
   id: string;
   role: string;
@@ -336,7 +336,11 @@ const {
       )
     )
       return;
-    return { engine: engine.value, thread: selected.value.id };
+    return {
+      profile: profile.value,
+      engine: engine.value,
+      thread: selected.value.id,
+    };
   },
   draft,
   revoke,
@@ -397,7 +401,11 @@ function clear() {
   reset();
 }
 function page(id: string, cursor?: string) {
-  return invoke<Page<Thread>>("browse", { engine: id, cursor });
+  return invoke<Page<Thread>>("browse", {
+    profile: profile.value,
+    engine: id,
+    cursor,
+  });
 }
 async function threads() {
   const next = await page(engine.value, more.value);
@@ -425,7 +433,12 @@ async function history(
       ],
     };
   return decode(
-    await invoke<Page<Turn>>("browse", { engine: id, thread: t.id, cursor }),
+    await invoke<Page<Turn>>("browse", {
+      profile: profile.value,
+      engine: id,
+      thread: t.id,
+      cursor,
+    }),
   );
 }
 async function historyPage() {
@@ -574,7 +587,11 @@ async function openTask(task: Task, inputOnly?: boolean) {
 
 async function refresh() {
   const catalog = live.value
-    ? (await invoke<{ engines: Engine[] }>("browse")).engines
+    ? (
+        await invoke<{ engines: Engine[] }>("browse", {
+          profile: profile.value,
+        })
+      ).engines
     : engines;
   const preferred =
     !selected.value && operation.value ? operation.value.engine : engine.value;
@@ -667,12 +684,16 @@ async function switchTo(destination: string) {
     await run(reloadGateway);
 }
 async function leave() {
-  const info = await invoke<SessionInfo | null>("disconnect", {
-    profile: profile.value || null,
+  // Only the read can be retried. A second disconnect would remove the
+  // next pairing if its gateway were temporarily unreachable.
+  const removed = await run(async () => {
+    const info = await invoke<SessionInfo | null>("disconnect", {
+      profile: profile.value || null,
+    });
+    activate(info, false);
+    remember.value = false;
   });
-  activate(info, false);
-  remember.value = false;
-  await reloadGateway();
+  if (removed) await run(reloadGateway);
 }
 onMounted(() =>
   run(async () => {
@@ -1053,6 +1074,7 @@ onMounted(() =>
     >
       <Changes
         v-if="viewingChanges && selected"
+        :profile="profile"
         :engine="engine"
         :thread="selected.id"
         :title="title(selected)"
@@ -1067,6 +1089,7 @@ onMounted(() =>
     >
       <ModelPicker
         v-if="pickingModel"
+        :profile="profile"
         :engine="engine"
         :enabled="canChoose"
         :selection="selection"
@@ -1204,11 +1227,7 @@ onMounted(() =>
           无法读取已保存的配对。移除将清除本机所有配对和待核对记录，请先在各台
           Mac 上核对。
         </p>
-        <button
-          class="primary"
-          :disabled="busy || anyRunning"
-          @click="run(leave)"
-        >
+        <button class="primary" :disabled="busy || anyRunning" @click="leave()">
           移除本地凭据
         </button>
       </template>
@@ -1254,9 +1273,7 @@ onMounted(() =>
         </div>
         <p v-if="removing" role="alert">
           移除
-          {{
-            live
-          }}
+          {{ live }}
           的本地配对、草稿和待核对记录？桌面任务仍会继续，其他网关不受影响。
         </p>
         <p v-else>移除只清除本地记录。请在 Mac 上撤销不再使用的授权。</p>
@@ -1269,7 +1286,7 @@ onMounted(() =>
           @click="
             !removing && (others.length || primary.operation.value)
               ? (removing = true)
-              : run(leave)
+              : leave()
           "
         >
           {{

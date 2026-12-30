@@ -11,6 +11,7 @@ type Model = {
   efforts: string[];
 };
 const props = defineProps<{
+  profile: string;
   engine: string;
   enabled: boolean;
   selection?: ModelSelection;
@@ -79,6 +80,7 @@ async function load() {
   error.value = "";
   try {
     models.value = await invoke<Model[]>("list_models", {
+      profile: props.profile,
       engine: props.engine,
     });
   } catch (e) {

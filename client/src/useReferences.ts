@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { referenceAt, insertPath } from "./project";
 
 export function useReferences(
-  target: () => { engine: string; thread: string } | undefined,
+  target: () => { profile: string; engine: string; thread: string } | undefined,
   draft: Ref<string>,
   revoke: (message: string) => void,
 ) {

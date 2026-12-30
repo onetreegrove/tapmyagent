@@ -114,6 +114,7 @@ async fn disconnect(
 #[tauri::command]
 async fn session_info(
     _app: tauri::AppHandle,
+    profile: Option<String>,
     state: tauri::State<'_, Session>,
 ) -> Result<Option<Value>> {
     #[allow(unused_mut)]
@@ -129,12 +130,16 @@ async fn session_info(
             *session = Profiles::restore(serde_json::from_str(&record).map_err(|_| err)?)?;
         }
     }
+    if profile.is_some() {
+        session.check(profile.as_deref())?;
+    }
     Ok(session.info())
 }
 
 #[tauri::command]
 async fn project_read(
     state: tauri::State<'_, Session>,
+    profile: String,
     engine: connection::Engine,
     thread: String,
     request: connection::project::Query,
@@ -142,9 +147,8 @@ async fn project_read(
     let client = state
         .lock()
         .await
-        .current()
-        .cloned()
-        .ok_or_else(|| connection::read_failure("请先配对"))?;
+        .client(&profile)
+        .map_err(connection::read_failure)?;
     client
         .project(engine, thread, request)
         .await
@@ -154,14 +158,14 @@ async fn project_read(
 #[tauri::command]
 async fn list_models(
     state: tauri::State<'_, Session>,
+    profile: String,
     engine: connection::Engine,
 ) -> std::result::Result<Vec<connection::models::Model>, Value> {
     let client = state
         .lock()
         .await
-        .current()
-        .cloned()
-        .ok_or_else(|| connection::read_failure("请先配对"))?;
+        .client(&profile)
+        .map_err(connection::read_failure)?;
     client
         .models(engine)
         .await
@@ -171,20 +175,21 @@ async fn list_models(
 #[tauri::command]
 async fn running_tasks(
     state: tauri::State<'_, Session>,
+    profile: String,
     engine: connection::Engine,
 ) -> std::result::Result<Value, Value> {
     let client = state
         .lock()
         .await
-        .current()
-        .cloned()
-        .ok_or_else(|| connection::read_failure("请先配对"))?;
+        .client(&profile)
+        .map_err(connection::read_failure)?;
     client.tasks(engine).await.map_err(connection::read_failure)
 }
 
 #[tauri::command]
 async fn browse(
     state: tauri::State<'_, Session>,
+    profile: String,
     engine: Option<String>,
     thread: Option<String>,
     cursor: Option<String>,
@@ -192,9 +197,8 @@ async fn browse(
     let client = state
         .lock()
         .await
-        .current()
-        .cloned()
-        .ok_or_else(|| connection::read_failure("请先配对"))?;
+        .client(&profile)
+        .map_err(connection::read_failure)?;
     client
         .page(engine, thread, cursor)
         .await

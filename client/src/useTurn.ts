@@ -3,13 +3,14 @@ import { computed, nextTick, reactive, ref, shallowRef } from "vue";
 import type { Page, Turn } from "./timeline";
 
 type Target = {
-  profile?: string;
+  profile: string;
   engine: string;
   thread: string;
   revision?: string | null;
 };
-export const key = (t: Target) => t.engine + ":" + t.thread;
-const draftKey = (t: Target) => (t.profile ?? "") + ":" + key(t);
+export const key = (t: Pick<Target, "engine" | "thread">) =>
+  t.engine + ":" + t.thread;
+const scopedKey = (t: Target) => t.profile + ":" + key(t);
 export type ModelSelection = { model: string; effort?: string };
 export type Pending = Target & {
   selection?: ModelSelection;
@@ -77,14 +78,14 @@ export function useTurn(
 ) {
   const drafts = reactive(new Map<string, string>());
   const draft = computed({
-    get: () => drafts.get(draftKey(target())) ?? "",
-    set: (s: string) => drafts.set(draftKey(target()), s),
+    get: () => drafts.get(scopedKey(target())) ?? "",
+    set: (s: string) => drafts.set(scopedKey(target()), s),
   });
   const selections = reactive(new Map<string, ModelSelection>());
   const selection = computed({
-    get: () => selections.get(draftKey(target())),
+    get: () => selections.get(scopedKey(target())),
     set: (value: ModelSelection | undefined) => {
-      const id = draftKey(target());
+      const id = scopedKey(target());
       if (value) selections.set(id, value);
       else selections.delete(id);
     },
@@ -95,7 +96,8 @@ export function useTurn(
     notice = ref(""),
     noticeTarget = ref("");
   const visible = computed(
-    () => !!operation.value && key(operation.value) === key(target()),
+    () =>
+      !!operation.value && scopedKey(operation.value) === scopedKey(target()),
   );
   const replies = shallowRef<Part[]>([]);
   const prompts = shallowRef<Prompt[]>([]);
@@ -130,6 +132,7 @@ export function useTurn(
       "等待 AGY 接收" + (action === "stop" ? "停止请求" : "追加指令") + "…";
     try {
       const result = await invoke<string>("control_agy", {
+        profile: op.profile,
         control: {
           thread: op.thread,
           turn: op.turnId,
@@ -174,6 +177,7 @@ export function useTurn(
     answering.value = true;
     try {
       await invoke("answer_codex", {
+        profile: op.profile,
         answer: {
           thread: op.thread,
           turn: prompt.turn,
@@ -206,7 +210,7 @@ export function useTurn(
     status.value = "";
     notice.value = "";
     if (!keepDrafts) {
-      const prefix = (target().profile ?? "") + ":";
+      const prefix = target().profile + ":";
       for (const map of [drafts, selections])
         for (const id of map.keys()) if (id.startsWith(prefix)) map.delete(id);
     }
@@ -222,8 +226,8 @@ export function useTurn(
     running.value = true;
     status.value = write ? "正在提交…" : "正在核对原会话…";
     if (write) {
-      drafts.delete(draftKey(op));
-      selections.delete(draftKey(op));
+      drafts.delete(scopedKey(op));
+      selections.delete(scopedKey(op));
       replies.value = [];
       await nextTick();
       if (run !== epoch) return;
@@ -348,7 +352,7 @@ export function useTurn(
       );
       if (run !== epoch) return;
       const final = result.page.data.find((t) => t.id === result.turn);
-      noticeTarget.value = key(op);
+      noticeTarget.value = scopedKey(op);
       controlFeedback.value =
         !!result.page.stoppedByHook ||
         (!!controlNote.value && final?.status === "completed");
@@ -361,7 +365,7 @@ export function useTurn(
             : "本轮失败，请在 Mac 上检查";
       operation.value = undefined;
       replies.value = [];
-      if (key(target()) === key(op)) {
+      if (scopedKey(target()) === scopedKey(op)) {
         try {
           await finish(result.page);
         } catch {
@@ -379,13 +383,17 @@ export function useTurn(
       if (op.observing) {
         operation.value = undefined;
         replies.value = [];
-        noticeTarget.value = key(op);
+        noticeTarget.value = scopedKey(op);
         notice.value = failure.message ?? String(e);
         return;
       }
-      let record: Pending | undefined;
+      let record: Omit<Pending, "profile"> | undefined;
       try {
-        record = (await invoke<{ pending?: Pending }>("session_info"))?.pending;
+        record = (
+          await invoke<{ pending?: Omit<Pending, "profile"> }>("session_info", {
+            profile: op.profile,
+          })
+        )?.pending;
       } catch {
         record = op;
       }
@@ -396,9 +404,9 @@ export function useTurn(
           (failure?.message ?? "连接中断") + "。结果待核对，不会自动重发。";
       } else {
         operation.value = undefined;
-        drafts.set(draftKey(op), op.text);
-        if (op.selection) selections.set(draftKey(op), op.selection);
-        noticeTarget.value = key(op);
+        drafts.set(scopedKey(op), op.text);
+        if (op.selection) selections.set(scopedKey(op), op.selection);
+        noticeTarget.value = scopedKey(op);
         notice.value = failure?.message ?? String(e);
       }
     } finally {
@@ -436,12 +444,17 @@ export function useTurn(
   }
   async function dismiss() {
     if (!operation.value || running.value) return;
+    const run = epoch;
     try {
-      await invoke("dismiss_turn", { clientId: operation.value.clientId });
+      await invoke("dismiss_turn", {
+        profile: operation.value.profile,
+        clientId: operation.value.clientId,
+      });
+      if (run !== epoch) return;
       operation.value = undefined;
       replies.value = [];
     } catch (e) {
-      status.value = String(e);
+      if (run === epoch) status.value = String(e);
     }
   }
   return {
@@ -467,12 +480,16 @@ export function useTurn(
     clearTurn,
     controlFeedback,
     feedback: computed(() =>
-      key(target()) === noticeTarget.value ? notice.value : "",
+      scopedKey(target()) === noticeTarget.value ? notice.value : "",
     ),
     pause: () => {
       const op = operation.value;
       if (op && running.value)
-        return invoke("pause_turn", { engine: op.engine, thread: op.thread });
+        return invoke("pause_turn", {
+          profile: op.profile,
+          engine: op.engine,
+          thread: op.thread,
+        });
     },
   };
 }

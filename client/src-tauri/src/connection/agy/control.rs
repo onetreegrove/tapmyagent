@@ -49,10 +49,13 @@ impl Run<'_> {
 #[tauri::command]
 pub(crate) async fn control_agy(
     writer: tauri::State<'_, crate::turn::Writer>,
+    profile: String,
     control: Control,
 ) -> Result<&'static str> {
     let (done, rx) = oneshot::channel();
-    let track = writer.find(Engine::Agy, &control.thread).ok_or(STALE)?;
+    let track = writer
+        .find(&profile, Engine::Agy, &control.thread)
+        .ok_or(STALE)?;
     track
         .agy
         .0

@@ -22,7 +22,7 @@ function setup() {
   const finish = mock(async () => {});
   const revoke = mock((_message: string) => {});
   const writer = useTurn(
-    () => ({ engine: "codex", thread: target.value }),
+    () => ({ profile: "first", engine: "codex", thread: target.value }),
     () => false,
     () => {},
     finish,
@@ -34,7 +34,7 @@ function setup() {
 
 test("a double tap sends once, a missing acknowledgement only retries reads", async () => {
   const w = setup();
-  const pending: Pending = {
+  const pending: Omit<Pending, "profile"> = {
     engine: "codex",
     thread: "a",
     text: "repeat",
@@ -110,13 +110,18 @@ test("AGY replaces snapshots and recovery cannot submit or overwrite Codex with 
   const engine = ref("agy");
   const finish = mock(async () => {});
   const w = useTurn(
-    () => ({ engine: engine.value, thread: "same", revision: "v1" }),
+    () => ({
+      profile: "first",
+      engine: engine.value,
+      thread: "same",
+      revision: "v1",
+    }),
     () => false,
     () => {},
     finish,
     () => {},
   );
-  const pending: Pending = {
+  const pending: Omit<Pending, "profile"> = {
     engine: "agy",
     thread: "same",
     clientId: "client",
@@ -241,6 +246,7 @@ test("desktop observation, resolution and reconnect never reapply an old answer"
     expect(invoke.mock.calls[1]).toEqual([
       "answer_codex",
       {
+        profile: "first",
         answer: {
           key: "fresh",
           thread: "a",
@@ -268,7 +274,7 @@ test("desktop observation, resolution and reconnect never reapply an old answer"
 test("AGY control is single-use, scoped to the visible task and independent of delivery", async () => {
   const target = ref("a");
   const w = useTurn(
-    () => ({ engine: "agy", thread: target.value }),
+    () => ({ profile: "first", engine: "agy", thread: target.value }),
     () => false,
     () => {},
     async () => {},
@@ -315,6 +321,7 @@ test("AGY control is single-use, scoped to the visible task and independent of d
     expect(invoke.mock.calls[1]).toEqual([
       "control_agy",
       {
+        profile: "first",
         control: {
           thread: "a",
           turn: "turn-2",
@@ -357,6 +364,7 @@ test("task list separates identical engine-local IDs and prioritizes live reques
     status: { type: "active", activeFlags: ["waitingOnUserInput"] },
   };
   const pending = {
+    profile: "first",
     engine: "codex",
     thread: "same",
     turnId: "t",
@@ -420,7 +428,7 @@ test("parallel observations keep mixed questions and answers scoped to the selec
   const thread = ref("a");
   const finish = mock(async () => {});
   const w = useTracks(
-    () => ({ engine: "codex", thread: thread.value }),
+    () => ({ profile: "first", engine: "codex", thread: thread.value }),
     () => false,
     () => {},
     finish,
@@ -472,7 +480,7 @@ test("parallel observations keep mixed questions and answers scoped to the selec
   await w.pauseTask("codex:b");
   expect(invoke.mock.calls[3]).toEqual([
     "pause_turn",
-    { engine: "codex", thread: "b" },
+    { profile: "first", engine: "codex", thread: "b" },
   ]);
   const completed = {
     turn: "t",
@@ -562,4 +570,65 @@ test("identical engine/thread IDs never share drafts or model selections across 
   profile.value = "first";
   expect(w.draft.value).toBe("first text");
   expect(w.selection.value?.model).toBe("first model");
+});
+
+test("a delayed dismissal cannot clear the next gateway's receipt", async () => {
+  const profile = ref("A");
+  const target = () => ({
+    profile: profile.value,
+    engine: "codex",
+    thread: "same",
+  });
+  const w = useTurn(
+    target,
+    () => false,
+    () => {},
+    async () => {},
+    () => {},
+  );
+  const receipt = () => ({ ...target(), clientId: "id", text: "same" });
+  w.operation.value = receipt();
+  let complete!: () => void;
+  invoke.mockClear();
+  invoke.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        complete = resolve;
+      }),
+  );
+  const dismissing = w.dismiss();
+  expect(invoke.mock.calls[0]).toEqual([
+    "dismiss_turn",
+    { profile: "A", clientId: "id" },
+  ]);
+  w.clearTurn(true);
+  profile.value = "B";
+  w.operation.value = receipt();
+  complete();
+  await dismissing;
+  expect(w.operation.value).toEqual(receipt());
+});
+
+test("late replies and notices are scoped to their original pairing", async () => {
+  const profile = ref("A");
+  const finish = mock(async () => {});
+  const w = useTurn(
+    () => ({ profile: profile.value, engine: "codex", thread: "same" }),
+    () => false,
+    () => {},
+    finish,
+    () => {},
+  );
+  invoke.mockResolvedValueOnce({
+    turn: "t",
+    page: { data: [{ id: "t", status: "interrupted" }] },
+  });
+  const observing = w.observe("t");
+  profile.value = "B";
+  expect(w.visible.value).toBe(false);
+  await observing;
+  expect(finish).not.toHaveBeenCalled();
+  expect(w.feedback.value).toBe("");
+  profile.value = "A";
+  expect(w.feedback.value).toBe("本轮已中断");
 });

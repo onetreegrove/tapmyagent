@@ -19,6 +19,11 @@ impl Profiles {
         }
         Ok(())
     }
+    // Resolve the caller's pairing and copy its client under the same lock.
+    pub fn client(&self, profile: &str) -> Result<Client> {
+        self.check(Some(profile))?;
+        self.current().cloned().ok_or("请先配对")
+    }
     pub fn available(&self, address: &str) -> Result<()> {
         let base = Url::parse(address).map_err(|_| "网关地址无效")?;
         if self.0.iter().any(|(_, c)| c.base == base) {
@@ -134,10 +139,14 @@ mod tests {
         assert_eq!(info["others"][0]["pending"], true);
         assert!(!info.to_string().contains("private draft"));
         assert!(!info.to_string().contains(&"a".repeat(64)));
-        assert!(profiles.check(Some(&first)).is_err());
+        assert!(profiles.client(&first).is_err());
         assert!(profiles.available("wss://FIRST:443/").is_err());
         let mut profiles = Profiles::restore(profiles.record()).unwrap();
         profiles.activate(&first).unwrap();
+        assert_eq!(
+            profiles.client(&first).unwrap().base.as_str(),
+            "wss://first/"
+        );
         assert_eq!(profiles.info().unwrap()["pending"]["text"], "private draft");
         profiles.remove_current();
         let restored = Profiles::restore(profiles.record()).unwrap();

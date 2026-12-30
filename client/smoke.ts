@@ -6,19 +6,12 @@ import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 
 process.umask(0o077);
-const root = mkdtempSync("/tmp/tapmyagent-");
-const file = (name: string) => join(root, name);
-const gateway = [
-  join(import.meta.dir, "../gateway/target/debug/tapmyagent"),
-  "--isolated",
-  root,
-];
 function run(args: string[]) {
   const result = Bun.spawnSync(args, { stderr: "pipe" });
   if (result.exitCode !== 0) throw Error(result.stderr.toString());
   return result.stdout.toString().trim();
 }
-function fixture() {
+function fixture(file: (name: string) => string, reply: string) {
   mkdirSync(file("config/projects"), { recursive: true });
   mkdirSync(file("antigravity/conversations"), { recursive: true });
   writeFileSync(
@@ -34,7 +27,11 @@ function fixture() {
  CREATE TABLE conversation_summaries(conversation_id,project_id,title,last_modified_time,not_fully_idle,status,step_count,source,app_data_dir,nesting_depth);
  CREATE TABLE conversations_fts(conversation_id,chunk_index,user_body,agent_body,user_step_byte_offsets,agent_step_byte_offsets,archived,chunk_first_step,chunk_last_step);
  INSERT INTO conversation_summaries VALUES('one','one','demo','2026-12-26',0,'CASCADE_RUN_STATUS_IDLE',2,'','antigravity',0);
- INSERT INTO conversations_fts VALUES('one',0,'question','answer',cast('[[0,0]]' as blob),cast('[[1,0]]' as blob),0,0,1);`);
+ `);
+  db.run(
+    `INSERT INTO conversations_fts VALUES('one',0,'question',?,cast('[[0,0]]' as blob),cast('[[1,0]]' as blob),0,0,1);`,
+    [reply],
+  );
   db.close();
   const steps = new Database(file("antigravity/conversations/one.db"));
   steps.exec(
@@ -72,10 +69,57 @@ extendedKeyUsage=serverAuth
     file("tls.pem"),
   ]);
 }
-try {
-  fixture();
-  run([...gateway, "init"]);
-  const code = run([...gateway, "pair", "--read-only"]);
+
+type Gateway = {
+  port: string;
+  file: (name: string) => string;
+  cli: (...args: string[]) => string;
+};
+export async function withGateway(
+  reply: string,
+  test: (server: Gateway) => Promise<void>,
+) {
+  const root = mkdtempSync("/tmp/tapmyagent-");
+  const file = (name: string) => join(root, name);
+  const gateway = [
+    join(import.meta.dir, "../gateway/target/debug/tapmyagent"),
+    "--isolated",
+    root,
+  ];
+
+  const cli = (...args: string[]) => run([...gateway, ...args]);
+  try {
+    fixture(file, reply);
+    cli("init");
+    const child = Bun.spawn(
+      [
+        ...gateway,
+        "serve",
+        root,
+        root,
+        root,
+        file("app.plist"),
+        "2.43.1",
+        "synthetic",
+      ],
+      { stdin: "pipe", stdout: "pipe", stderr: "inherit" },
+    );
+    try {
+      const lines = createInterface({ input: Readable.fromWeb(child.stdout) });
+      const port = (await lines[Symbol.asyncIterator]().next()).value;
+      if (!port || !/^\d+$/.test(port)) throw Error("隔离网关启动失败");
+
+      await test({ port, file, cli });
+    } finally {
+      child.stdin.end();
+      if (await child.exited) throw Error("隔离网关异常退出");
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function smoke({ file, port, cli }: Gateway, other: Gateway) {
   // A disconnected initialization is safe to retry. A lost claim response
   // is ambiguous, so the client must stop after exactly one device/pair.
   let opens = 0,
@@ -109,23 +153,7 @@ try {
       },
     },
   });
-  const child = Bun.spawn(
-    [
-      ...gateway,
-      "serve",
-      root,
-      root,
-      root,
-      file("app.plist"),
-      "2.43.1",
-      "synthetic",
-    ],
-    { stdin: "pipe", stdout: "pipe", stderr: "inherit" },
-  );
   try {
-    const lines = createInterface({ input: Readable.fromWeb(child.stdout) });
-    const port = (await lines[Symbol.asyncIterator]().next()).value;
-    if (!port || !/^\d+$/.test(port)) throw Error("隔离网关启动失败");
     const test = Bun.spawn(
       [
         "cargo",
@@ -145,7 +173,10 @@ try {
           TEST_PORT: port,
           TEST_FAULT_PORT: String(faulty.port),
           TEST_PEM: file("tls.pem"),
-          TEST_PAIR: code,
+          TEST_PAIR: cli("pair", "--read-only"),
+          TEST_OTHER_PORT: other.port,
+          TEST_OTHER_PEM: other.file("tls.pem"),
+          TEST_OTHER_PAIR: other.cli("pair"),
         },
       },
     );
@@ -153,9 +184,11 @@ try {
     if (opens !== 2 || claims !== 1) throw Error("配对重试次数异常");
   } finally {
     faulty.stop(true);
-    child.stdin.end();
-    if (await child.exited) throw Error("隔离网关异常退出");
   }
-} finally {
-  rmSync(root, { recursive: true, force: true });
+}
+
+if (import.meta.main) {
+  await withGateway("answer", (first) =>
+    withGateway("second reply", (second) => smoke(first, second)),
+  );
 }
