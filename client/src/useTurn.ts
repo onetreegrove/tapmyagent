@@ -2,8 +2,9 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { computed, nextTick, reactive, ref, shallowRef } from "vue";
 import type { Page, Turn } from "./timeline";
 
-export type Pending = {
-  thread: string;
+type Target = { engine: string; thread: string; revision?: string | null };
+const key = (t: Target) => t.engine + ":" + t.thread;
+export type Pending = Target & {
   text: string;
   clientId: string;
   turnId?: string;
@@ -15,10 +16,18 @@ type Event =
   | { type: "snapshot"; turn: string; items: Part[] }
   | { type: "delta" | "replace"; id: string; text: string }
   | { type: "reconnecting"; delay: number }
+  | {
+      type: "agy";
+      confirmed: boolean;
+      partial: boolean;
+      waiting: boolean;
+      turn: string;
+      items: Part[];
+    }
   | { type: "waiting" };
 
-export function useCodex(
-  target: () => string,
+export function useTurn(
+  target: () => Target,
   nearEnd: () => boolean,
   scroll: () => void,
   finish: (page: Page<Turn>) => Promise<void>,
@@ -26,15 +35,17 @@ export function useCodex(
 ) {
   const drafts = reactive(new Map<string, string>());
   const draft = computed({
-    get: () => drafts.get(target()) ?? "",
-    set: (s: string) => drafts.set(target(), s),
+    get: () => drafts.get(key(target())) ?? "",
+    set: (s: string) => drafts.set(key(target()), s),
   });
   const operation = ref<Pending>();
   const running = ref(false),
     status = ref(""),
     notice = ref(""),
     noticeTarget = ref("");
-  const visible = computed(() => operation.value?.thread === target());
+  const visible = computed(
+    () => !!operation.value && key(operation.value) === key(target()),
+  );
   const replies = shallowRef<Part[]>([]);
   let epoch = 0;
   function clearTurn() {
@@ -54,7 +65,7 @@ export function useCodex(
     running.value = true;
     status.value = write ? "正在提交…" : "正在核对原会话…";
     if (write) {
-      drafts.delete(op.thread);
+      drafts.delete(key(op));
       replies.value = [];
       await nextTick();
       if (run !== epoch) return;
@@ -87,7 +98,24 @@ export function useCodex(
         status.value = "请在 Mac 上处理待确认操作";
         return;
       }
-      if (e.type === "accepted" || e.type === "snapshot") {
+      if (e.type === "agy") {
+        operation.value.turnId = e.turn;
+        status.value = e.waiting
+          ? "请在 Mac 上处理待确认操作"
+          : e.partial
+            ? "最新回复暂不完整，正在同步…"
+            : !e.confirmed
+              ? e.items.length
+                ? "正在回复，等待 AGY 回执…"
+                : "正在核对 AGY 回执…"
+              : e.items.length
+                ? "已送达，正在回复…"
+                : "已送达，等待回复…";
+        if (!e.partial) {
+          parts.clear();
+          for (const item of e.items) parts.set(item.id, item.text);
+        }
+      } else if (e.type === "accepted" || e.type === "snapshot") {
         operation.value.turnId = e.turn;
         status.value = "已受理，等待回复…";
         if (e.type === "snapshot") {
@@ -105,16 +133,20 @@ export function useCodex(
     };
     try {
       const result = await invoke<{ page: Page<Turn>; turn: string }>(
-        "codex_turn",
+        "send_turn",
         {
-          thread: op.thread,
-          text: write ? op.text : null,
+          request: {
+            engine: op.engine,
+            thread: op.thread,
+            revision: write ? op.revision : null,
+            text: write ? op.text : null,
+          },
           events,
         },
       );
       if (run !== epoch) return;
       const final = result.page.data.find((t) => t.id === result.turn);
-      noticeTarget.value = op.thread;
+      noticeTarget.value = key(op);
       notice.value =
         final?.status === "completed"
           ? ""
@@ -123,7 +155,7 @@ export function useCodex(
             : "本轮失败，请在 Mac 上检查";
       operation.value = undefined;
       replies.value = [];
-      if (target() === op.thread) {
+      if (key(target()) === key(op)) {
         try {
           await finish(result.page);
         } catch {
@@ -150,8 +182,8 @@ export function useCodex(
           (failure?.message ?? "连接中断") + "。结果待核对，不会自动重发。";
       } else {
         operation.value = undefined;
-        drafts.set(op.thread, op.text);
-        noticeTarget.value = op.thread;
+        drafts.set(key(op), op.text);
+        noticeTarget.value = key(op);
         notice.value = failure?.message ?? String(e);
       }
     } finally {
@@ -161,8 +193,8 @@ export function useCodex(
   }
   function send() {
     const text = draft.value.trim();
-    if (!text || running.value || operation.value || !target()) return;
-    return track({ thread: target(), text, clientId: "" }, true);
+    if (!text || running.value || operation.value || !target().thread) return;
+    return track({ ...target(), text, clientId: "" }, true);
   }
   function recover() {
     if (operation.value && !running.value) return track(operation.value, false);
@@ -189,7 +221,7 @@ export function useCodex(
     dismiss,
     clearTurn,
     feedback: computed(() =>
-      target() === noticeTarget.value ? notice.value : "",
+      key(target()) === noticeTarget.value ? notice.value : "",
     ),
     pause: () => invoke("pause_turn"),
   };

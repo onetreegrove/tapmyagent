@@ -69,3 +69,20 @@ test("an unchanged cursor cannot cause infinite pagination", () => {
   const result = prepend(page([3], "same"), page([3, 2], "same"));
   expect(result.cursor).toBeUndefined();
 });
+
+test("older pages cannot overwrite the displayed AGY input revision", async () => {
+  const current = { ...page([5, 4], "earlier"), inputRevision: "old" };
+  const loaded = prepend(current, page([3, 2], "oldest"));
+  expect(loaded.inputRevision).toBe("old");
+  const fresh = { ...page([6, 5], "new"), inputRevision: "latest" };
+  const updated = await catchUp(loaded, fresh, async () => page([]));
+  expect(updated.inputRevision).toBe("latest");
+  const partial = decode({
+    data: [{ id: "6" }],
+    historyPartial: true,
+    nextCursor: "new",
+  });
+  const synced = await catchUp(updated, partial, async () => page([]));
+  expect(synced.inputRevision).toBeUndefined();
+  expect(synced.historyPartial).toBe(true);
+});

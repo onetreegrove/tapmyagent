@@ -1,5 +1,5 @@
 use crate::{
-    connection::{self, codex::Operation, Client, Result},
+    connection::{self, agy, codex, Client, Engine, Operation, Result},
     Session,
 };
 use serde_json::{json, Value};
@@ -62,19 +62,37 @@ pub(crate) async fn dismiss_turn(
     journal(&app, &state, None).await
 }
 
+enum Link {
+    Codex(codex::Link),
+    Agy(agy::Link),
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct TurnRequest {
+    engine: Engine,
+    thread: String,
+    revision: Option<String>,
+    text: Option<String>,
+}
+
 #[tauri::command]
-pub(crate) async fn codex_turn(
+pub(crate) async fn send_turn(
     app: tauri::AppHandle,
     state: tauri::State<'_, Session>,
     writer: tauri::State<'_, Writer>,
-    thread: String,
-    text: Option<String>,
+    request: TurnRequest,
     events: Channel<Value>,
 ) -> std::result::Result<Value, Value> {
     let _lock = writer
         .gate
         .try_lock()
         .map_err(|_| connection::read_failure("已有操作正在进行"))?;
+    let TurnRequest {
+        engine,
+        thread,
+        revision,
+        text,
+    } = request;
     let mut stop = writer.pause.subscribe();
     let client = state
         .lock()
@@ -82,14 +100,21 @@ pub(crate) async fn codex_turn(
         .clone()
         .ok_or_else(|| connection::read_failure("请先配对"))?;
     let mut op = match (text, client.pending.clone()) {
-        (Some(text), None) => Operation::new(thread, text).map_err(connection::read_failure)?,
-        (None, Some(op)) if op.thread == thread => op,
+        (Some(text), None) => {
+            Operation::new(engine, thread, text).map_err(connection::read_failure)?
+        }
+        (None, Some(op)) if op.engine == engine && op.thread == thread => op,
         _ => return Err(connection::read_failure("请先核对上次发送的结果")),
     };
     let mut link = None;
     if client.pending.is_none() {
         let opened = tokio::select! {
-            result=client.attach(&op,true)=>result.map_err(connection::read_failure)?,
+            result=async {
+                match engine {
+                    Engine::Codex => client.attach(&op,true).await.map(Link::Codex),
+                    Engine::Agy => client.agy_prepare(&mut op, revision.as_deref()).await.map(Link::Agy),
+                }
+            }=>result.map_err(connection::read_failure)?,
             _=stop.changed()=>return Err(connection::read_failure("已取消发送")),
         };
         journal(&app, &state, Some(op.clone()))
@@ -118,12 +143,13 @@ async fn drive(
     state: &Session,
     client: &Client,
     op: &mut Operation,
-    link: Option<connection::codex::Link>,
+    link: Option<Link>,
     events: &Channel<Value>,
 ) -> Result<Value> {
-    let first = if let Some(mut link) = link {
-        // The only send site. After this boundary every retry is read-only.
-        match link.start(op).await {
+    // Only a freshly prepared link can submit. Every retry below is read-only.
+    let first = match link {
+        Some(Link::Agy(mut link)) => link.submit(op, events).await,
+        Some(Link::Codex(mut link)) => match link.start(op).await {
             Ok(()) => {
                 journal(app, state, Some(op.clone())).await?;
                 link.follow(op, events, false).await
@@ -133,9 +159,8 @@ async fn drive(
                 return Err("Codex 拒绝发送，请检查会话状态");
             }
             Err(e) => Err(e),
-        }
-    } else {
-        recover(client, op, events).await
+        },
+        None => recover(client, op, events).await,
     };
     let mut result = first;
     for seconds in [1, 3, 8] {
@@ -147,10 +172,19 @@ async fn drive(
         sleep(Duration::from_secs(seconds)).await;
         result = recover(client, op, events).await;
     }
+    if matches!(
+        result,
+        Err(agy::CONFLICT | agy::BUSY | agy::OFFLINE | agy::CANCELLED)
+    ) {
+        journal(app, state, None).await?;
+    }
     result
 }
 
 async fn recover(client: &Client, op: &mut Operation, events: &Channel<Value>) -> Result<Value> {
+    if op.engine == Engine::Agy {
+        return client.agy_recover(op, events).await;
+    }
     client
         .attach(op, false)
         .await?

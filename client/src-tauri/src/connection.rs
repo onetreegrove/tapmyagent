@@ -36,12 +36,61 @@ pub(super) fn read_failure(message: &str) -> Value {
     json!({"kind":kind,"message":message})
 }
 
+use serde::{Deserialize, Serialize};
+pub(crate) mod agy;
 pub(crate) mod codex;
+
+#[derive(Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Engine {
+    #[default]
+    Codex,
+    Agy,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Operation {
+    #[serde(default)]
+    pub engine: Engine,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    pub thread: String,
+    pub text: String,
+    pub client_id: String,
+    pub turn_id: Option<String>,
+}
+
+impl Operation {
+    pub fn new(engine: Engine, thread: String, text: String) -> Result<Self> {
+        if text.trim().is_empty()
+            || text.len() > 64 * 1024
+            || thread.is_empty()
+            || thread.len() > 128
+        {
+            return Err("请填写有效的会话和文本，最多 64 KiB");
+        }
+        if engine == Engine::Agy
+            && (text.len() > 8192 || text.trim() != text || text.contains('\0'))
+        {
+            return Err("AGY 仅支持 8192 字节以内的纯文本");
+        }
+        Ok(Self {
+            engine,
+            revision: None,
+            thread,
+            text,
+            client_id: uuid::Uuid::new_v4().to_string(),
+            turn_id: None,
+        })
+    }
+}
+
 type Socket = tokio_tungstenite::WebSocketStream<tokio_rustls::client::TlsStream<TcpStream>>;
 
 #[derive(Clone)]
 pub(super) struct Client {
-    pub(crate) pending: Option<codex::Operation>,
+    pub(crate) pending: Option<Operation>,
     #[cfg(target_os = "android")]
     pub(crate) pem: String,
     base: Url,
@@ -289,6 +338,11 @@ impl Client {
         {
             return Err("引擎 ID 无效");
         }
+        if id == "agy" && cursor.is_none() && self.device["role"] == "operator" {
+            if let Some(t) = &thread {
+                return self.agy_page(t).await;
+            }
+        }
         let route = format!("/engines/{id}");
         let (method, mut params) = match thread {
             None => ("thread/list", json!({"limit":50,"archived":false})),
@@ -338,7 +392,7 @@ mod tests {
         let v = json!({"address":"wss://host","token":"a".repeat(64),"pem":"","device":{"id":"b".repeat(16),"role":"operator"}});
         let mut client = Client::restore(v).unwrap();
         assert!(client.pending.is_none());
-        let mut op = codex::Operation::new("target".into(), "pending text".into()).unwrap();
+        let mut op = Operation::new(Engine::Codex, "target".into(), "pending text".into()).unwrap();
         for turn in [None, Some("received".to_string())] {
             op.turn_id = turn;
             client.pending = Some(op.clone());

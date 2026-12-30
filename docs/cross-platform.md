@@ -22,7 +22,9 @@ TapMyAgent 让用户离开 Mac 后，仍能在手机上找到需要处理的任�
 
 普通查询各自建立 WSS。Rust 区分临时连接错误和授权错误，Vue 负责[查询重试](../client/src/useRecovery.ts)、[历史合并](../client/src/timeline.ts)和[阅读位置](../client/src/useReader.ts)。
 
-Codex 每轮单独建立 WSS，结束后释放。[发送流程](../client/src-tauri/src/turn.rs)一次只允许一个待确认操作。提交前检查设备角色、引擎能力和会话可输入状态。[协议适配](../client/src-tauri/src/connection/codex.rs)按会话、轮次过滤事件，通过 Tauri Channel 传给[界面](../client/src/useCodex.ts)。界面按消息 ID 合并增量，每帧最多更新一次，最后用原会话历史校正。
+Codex 和 AGY 每轮单独建立 WSS，结束后释放。[发送流程](../client/src-tauri/src/turn.rs)一次只允许一个待确认操作。提交前检查设备角色、引擎能力和会话可输入状态。[Codex 适配器](../client/src-tauri/src/connection/codex.rs)按会话、轮次过滤事件，通过 Tauri Channel 传给[界面](../client/src/useTurn.ts)。界面按消息 ID 合并增量，每帧最多更新一次，最后用原会话历史校正。
+
+[AGY 适配器](../client/src-tauri/src/connection/agy.rs)读取最新一页时保留 `inputRevision`，向前翻页不覆盖该版本。发送前再次调用 `thread/resume`。按提交前的 `stepCount` 定位新增用户步骤与轮次。订阅 `thread/changed`，定时补查遗漏的变化。每次替换本轮公开回复快照，遇到 `historyPartial` 保留已有内容。AGY 的回执可能晚于流式正文，因此分开跟踪投递与回复。
 
 草稿和历史保留在内存中。Android 用户选择保存时，用 Keystore 管理的密钥加密配对信息与一条待确认记录，使用新的随机 IV 原子更新文件。断开配对会同时清除记录。客户端不在新设备身份下重投旧请求。
 
@@ -34,7 +36,7 @@ Codex 每轮单独建立 WSS，结束后释放。[发送流程](../client/src-ta
 
 | 操作 | 成功依据 | 响应丢失时 |
 | --- | --- | --- |
-| AGY 普通项目续聊 | 引擎声明提交与回执能力，恢复结果允许输入，按原 revision 和 clientId 提交，由回执核对 | 保留原请求，使用同一设备查询 message/receipt。未知时禁止自动重发 |
+| AGY 普通项目续聊 | 回执为 `confirmed`，原轮次、用户步骤和文字均匹配，历史完整且轮次已结束并有公开回复 | 使用原设备、threadId 和 clientId 查询 `message/receipt`。只需回执能力，禁止自动重发 |
 | Codex 对话 | 收到结束事件后读取原会话，按轮次 ID 确认已完成、中断或失败 | 在最近 20 轮中查找轮次 ID。无回执时使用提交的 `clientUserMessageId` 匹配 `userMessage.clientId`。无法关联时显示结果未知，禁止按文字猜测或自动重发 |
 | 审批或本轮控制 | 当前连接中仍有效的请求与目标轮次匹配，收到对应结果 | 旧操作立即失效，刷新待处理状态。不得重复答复或复用过期控制键 |
 

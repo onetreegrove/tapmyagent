@@ -1,7 +1,7 @@
 // One interactive turn at a time. Only start() can write to Codex.
 // Reconciliation uses server identities, never message text or timestamps.
 use super::*;
-use serde::{Deserialize, Serialize};
+
 use tauri::ipc::Channel;
 
 const ROUTE: &str = "/engines/codex";
@@ -9,31 +9,7 @@ const NO_WRITE: &str = "当前设备或 Codex 不允许发送";
 pub(crate) const UNKNOWN: &str = "暂时无法从原会话确认结果";
 const DEADLINE: Duration = Duration::from_secs(20);
 
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Operation {
-    pub thread: String,
-    pub text: String,
-    pub client_id: String,
-    pub turn_id: Option<String>,
-}
-
 impl Operation {
-    pub fn new(thread: String, text: String) -> Result<Self> {
-        if text.trim().is_empty()
-            || text.len() > 64 * 1024
-            || thread.is_empty()
-            || thread.len() > 128
-        {
-            return Err("请填写有效的会话和文本，最多 64 KiB");
-        }
-        Ok(Self {
-            thread,
-            text,
-            client_id: uuid::Uuid::new_v4().to_string(),
-            turn_id: None,
-        })
-    }
     fn matches(&self, turn: &Value) -> bool {
         if let Some(id) = &self.turn_id {
             return turn["id"] == *id;
@@ -273,7 +249,7 @@ mod tests {
     use super::*;
     #[test]
     fn no_text_matching_or_cross_talk() {
-        let mut op = Operation::new("a".into(), "repeat".into()).unwrap();
+        let mut op = Operation::new(Engine::Codex, "a".into(), "repeat".into()).unwrap();
         let mut page = json!({"data":[{"id":"t","items":[{"type":"userMessage","content":[{"text":"repeat"}]}]}]});
         assert!(op.identify(&page).is_err());
         page["data"][0]["items"][0]["clientId"] = json!(op.client_id);
@@ -290,7 +266,7 @@ mod tests {
     }
     #[test]
     fn only_the_current_turn_can_finish_its_stream() {
-        let mut op = Operation::new("a".into(), "question".into()).unwrap();
+        let mut op = Operation::new(Engine::Codex, "a".into(), "question".into()).unwrap();
         op.turn_id = Some("t".into());
         let mut msg =
             json!({"method":"turn/completed","params":{"threadId":"a","turn":{"id":"other"}}});
@@ -314,6 +290,6 @@ mod tests {
         assert!(!ready(
             &json!({"canAcceptDirectInput":true,"status":{"type":"active"}})
         ));
-        assert!(Operation::new("a".into(), "   ".into()).is_err());
+        assert!(Operation::new(Engine::Codex, "a".into(), "   ".into()).is_err());
     }
 }

@@ -1,5 +1,6 @@
 // The wire order is newest first. Keep only displayable text in memory.
-export type Page<T> = { data: T[]; nextCursor?: string | null };
+type Snapshot = { inputRevision?: string | null; historyPartial?: boolean };
+export type Page<T> = Snapshot & { data: T[]; nextCursor?: string | null };
 export type Msg = { key: string; user: boolean; text: string };
 type Item = {
   clientId?: string;
@@ -9,7 +10,7 @@ type Item = {
 };
 export type Turn = { status?: string; id: string; items?: Item[] };
 type Row = { clientId?: string; id: string; messages: Msg[] };
-export type Timeline = { rows: Row[]; cursor?: string };
+export type Timeline = Snapshot & { rows: Row[]; cursor?: string };
 
 export function distinct<T extends { id: string }>(rows: T[]): T[] {
   const seen = new Set<string>();
@@ -41,12 +42,18 @@ export function decode(page: Page<Turn>): Timeline {
           : [];
       }),
     }));
-  return { rows, cursor: page.nextCursor || undefined };
+  return {
+    rows,
+    inputRevision: page.inputRevision,
+    historyPartial: page.historyPartial,
+    cursor: page.nextCursor || undefined,
+  };
 }
 
 export function prepend(current: Timeline, older: Timeline): Timeline {
   const ids = new Set(current.rows.map((row) => row.id));
   return {
+    ...current,
     rows: [...older.rows.filter((row) => !ids.has(row.id)), ...current.rows],
     cursor: older.cursor === current.cursor ? undefined : older.cursor,
   };
@@ -59,6 +66,7 @@ export function update(current: Timeline, latest: Timeline): Timeline {
   const first = current.rows.findIndex((r) => r.id === latest.rows[0].id);
   if (first <= 0) return latest;
   return {
+    ...latest,
     rows: distinct([...current.rows.slice(0, first), ...latest.rows]),
     cursor: current.cursor,
   };

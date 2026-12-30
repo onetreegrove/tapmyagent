@@ -142,7 +142,7 @@ pub fn run() {
         .manage(Session::default())
         .manage(turn::Writer::default())
         .invoke_handler(tauri::generate_handler![
-            turn::codex_turn,
+            turn::send_turn,
             turn::pause_turn,
             turn::dismiss_turn,
             copy_code,

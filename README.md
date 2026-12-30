@@ -1,8 +1,8 @@
 # TapMyAgent
 
-在手机或另一台电脑上查看 Mac 上的 Codex 与 Antigravity（AGY）会话，向 **Codex 原会话** 发送文字并查看流式回复。连接中断后，客户端会回到原会话核对结果。无法确认时会提示你处理，不会自动重发。
+在手机或另一台电脑上查看 Mac 上的 Codex 与 Antigravity（AGY）会话，向原会话发送文字并查看流式回复。连接中断后，客户端会回到原会话核对结果。无法确认时会提示你处理，不会自动重发。
 
-当前为 Tauri 预览版，已在 Android 模拟器上验证真实会话。支持搜索已加载的会话、翻阅历史和复制代码。AGY 暂时只读。审批和补充输入仍需在 Mac 上处理。
+当前为 Tauri 预览版，已在 Android 模拟器上验证真实会话。支持搜索已加载的会话、翻阅历史和复制代码。AGY 续聊需要 Mac 上的桌面扩展，仅支持普通项目的顶层会话。审批和补充输入仍需在 Mac 上处理。
 
 [实施路线图](docs/roadmap.md) · [架构决策](docs/cross-platform.md) · [网关协议](docs/engine-protocol.md)
 
@@ -24,7 +24,7 @@ bun run tauri dev
 
 已有运行中的 Rust 网关时，直接在 Mac 执行 `~/.local/bin/tapmyagent pair --read-only`，在客户端点「连接网关」。首次安装见[网关说明](gateway/README.md)。
 
-只读码只能查看 AGY。访问 Codex 请用 `~/.local/bin/tapmyagent pair`。操作码允许[向 Codex 发送消息](client/README.md#codex-续聊)，任务沿用 Mac 上的会话权限。Android 可选加密保存配对和待核对的发送内容，其他情况下进程结束后需重新配对。请在 Mac 撤销不再使用的测试设备。
+只读码只能查看 AGY。续聊或访问 Codex 请用 `~/.local/bin/tapmyagent pair`。操作码允许[向 Codex 和 AGY 发送消息](client/README.md#原会话续聊)，任务沿用 Mac 上的会话权限。Android 可选加密保存配对和待核对的发送内容，其他情况下进程结束后需重新配对。请在 Mac 撤销不再使用的测试设备。
 
 ## 仓库结构
 

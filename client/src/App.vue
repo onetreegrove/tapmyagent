@@ -33,7 +33,7 @@ import MessageBody from "./MessageBody.vue";
 import { useMobile } from "./useMobile";
 import { useReader } from "./useReader";
 import { useRecovery } from "./useRecovery";
-import { useCodex, type Pending } from "./useCodex";
+import { useTurn, type Pending } from "./useTurn";
 type SessionInfo = {
   pending?: Pending;
   address: string;
@@ -76,8 +76,12 @@ const {
   dismiss,
   clearTurn,
   feedback,
-} = useCodex(
-  () => (engine.value === "codex" ? (selected.value?.id ?? "") : ""),
+} = useTurn(
+  () => ({
+    engine: engine.value,
+    thread: selected.value?.id ?? "",
+    revision: timeline.value.inputRevision,
+  }),
   nearEnd,
   () => jump(true),
   async (page) => {
@@ -101,27 +105,41 @@ const list = ref<Engine[]>(engines),
   selected = ref<Thread>();
 useMobile(android, drawer, [modal, dismissDialog], busy);
 const current = computed(() => list.value.find((e) => e.id === engine.value));
-const composer = computed(
-  () =>
-    !!live.value &&
-    operator.value &&
-    engine.value === "codex" &&
-    current.value?.status === "online" &&
-    current.value.capabilities.includes("runtime.full") &&
-    !!selected.value,
-);
+const composer = computed(() => {
+  const e = current.value;
+  if (
+    !live.value ||
+    !operator.value ||
+    !selected.value ||
+    e?.status !== "online"
+  )
+    return false;
+  if (e.id === "codex") return e.capabilities.includes("runtime.full");
+  return (
+    e.id === "agy" &&
+    ["thread.watch", "message.submit", "message.receipt"].every((c) =>
+      e.capabilities.includes(c),
+    )
+  );
+});
 const writable = computed(
   () =>
     composer.value &&
-    selected.value?.canAcceptDirectInput !== false &&
-    !["active", "systemError"].includes(selected.value?.status?.type ?? ""),
+    (engine.value === "agy"
+      ? !!timeline.value.inputRevision && !timeline.value.historyPartial
+      : selected.value?.canAcceptDirectInput !== false &&
+        !["active", "systemError"].includes(
+          selected.value?.status?.type ?? "",
+        )),
 );
 const rendered = computed(() => {
   const op = operation.value;
   if (!op || !visible.value) return chat.value;
   return timeline.value.rows
-    .filter(
-      (r) => r.id !== op.turnId && (!op.clientId || r.clientId !== op.clientId),
+    .filter((r) =>
+      op.engine === "agy"
+        ? r.id !== op.turnId || r.messages[0]?.text !== op.text
+        : r.id !== op.turnId && (!op.clientId || r.clientId !== op.clientId),
     )
     .flatMap((r) => r.messages);
 });
@@ -224,7 +242,9 @@ async function load(id: string, keep = false, catalog = list.value) {
   const combined = retaining ? distinct([...next, ...rows.value]) : next;
   const retained = same && combined.find((t) => t.id === selected.value?.id);
   const restoreId =
-    !selected.value && id === "codex" ? operation.value?.thread : undefined;
+    !selected.value && id === operation.value?.engine
+      ? operation.value?.thread
+      : undefined;
   const first =
     retained || combined.find((t) => t.id === restoreId) || combined[0];
   // Publish the new view only when its history is ready. A failed read must
@@ -257,7 +277,9 @@ async function refresh() {
   const catalog = live.value
     ? (await invoke<{ engines: Engine[] }>("browse")).engines
     : engines;
-  const active = catalog.find((e) => e.id === engine.value);
+  const preferred =
+    !selected.value && operation.value ? operation.value.engine : engine.value;
+  const active = catalog.find((e) => e.id === preferred);
   if (selected.value && active?.status === "offline") {
     list.value = catalog;
     throw {
@@ -440,6 +462,9 @@ onMounted(() =>
           立即重试
         </button>
       </div>
+      <div v-if="timeline.historyPartial" class="error" role="status">
+        AGY 最新消息可能不完整，请稍后刷新。
+      </div>
       <main ref="main" @scroll.passive="scrolled" :aria-busy="busy">
         <div class="paper" :key="engine + '/' + (selected?.id ?? '')">
           <div class="label">
@@ -469,7 +494,8 @@ onMounted(() =>
               <div>{{ operation.text }}</div>
             </article>
             <article v-for="part in replies" :key="part.id" class="stream">
-              <b><Terminal />Codex</b><MessageBody :text="part.text" />
+              <b><Terminal />{{ current?.name }}</b
+              ><MessageBody :text="part.text" />
             </article>
           </template>
           <p v-if="!chat.length && !visible">
@@ -481,7 +507,12 @@ onMounted(() =>
       </main>
       <div class="turn-status" v-if="operation" role="status">
         <div>
-          {{ visible ? "" : "其他 Codex 会话 · "
+          {{
+            visible
+              ? ""
+              : operation.engine === "agy"
+                ? "其他 AGY 会话 · "
+                : "其他 Codex 会话 · "
           }}{{ status || "有待核对消息" }}
         </div>
         <button v-if="running" @click="pause">暂停跟踪</button>
@@ -499,7 +530,7 @@ onMounted(() =>
         <textarea
           v-model="draft"
           rows="2"
-          aria-label="发送给 Codex"
+          :aria-label="'发送给 ' + current?.name"
           :disabled="!writable"
           :placeholder="writable ? '继续此会话…' : '会话不可输入，请稍后刷新'"
           @keydown.ctrl.enter.prevent="!$event.isComposing && submit()"
@@ -520,7 +551,7 @@ onMounted(() =>
         </button>
         <div>
           <LockKeyhole v-if="!composer" />{{
-            composer ? "Codex" : "只读预览"
+            composer ? current?.name : "只读预览"
           }}
           · {{ rendered.length + (visible ? 1 + replies.length : 0) }} 条消息
         </div>
@@ -582,8 +613,8 @@ onMounted(() =>
       >
       <form v-else @submit.prevent="connect">
         <p>
-          只读码仅能查看 AGY。操作码允许向 Codex 原会话发送消息，任务沿用 Mac
-          上的权限。
+          只读码仅能查看 AGY。操作码允许向 Codex 和 AGY 原会话发送消息，任务沿用
+          Mac 上的权限。
         </p>
         <label
           >网关地址<input
