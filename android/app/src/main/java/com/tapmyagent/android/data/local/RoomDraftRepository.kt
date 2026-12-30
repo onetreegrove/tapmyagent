@@ -29,6 +29,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -54,6 +55,8 @@ internal class RoomDraftRepository(
     private val applicationScope: CoroutineScope,
 ) : DraftRepository {
     private val attachmentRoot = File(filesDir, "draft_attachments")
+    private val startupLock = Mutex()
+    private var swept = false
     private val pending = MutableStateFlow<Map<DraftKey, PendingMutation>>(emptyMap())
     private val mutableFailures = MutableSharedFlow<DraftFailure>(extraBufferCapacity = 16)
     private val jobs = mutableMapOf<DraftKey, Job>()
@@ -80,6 +83,7 @@ internal class RoomDraftRepository(
     }.distinctUntilChanged()
 
     init {
+        applicationScope.launch { sweepBeforeWriting() }
         applicationScope.launch {
             databaseDrafts.collect { entities ->
                 val persisted = entities.associateBy { it.key }
@@ -207,7 +211,29 @@ internal class RoomDraftRepository(
         synchronized(jobsLock) { jobs.remove(key) }?.cancel()
     }
 
+    // A writer cannot create an attachment between the startup snapshot and the sweep.
+    private suspend fun sweepBeforeWriting() = startupLock.withLock {
+        if (swept) return@withLock
+        if (attachmentRoot.exists()) {
+            val rows = dao.observeAll().first()
+            withContext(Dispatchers.IO) {
+                val retained = rows.associate { row ->
+                    attachmentDirectory(row.key).name to runCatching { retainedFiles(row) }.getOrNull()
+                }
+                attachmentRoot.listFiles()?.forEach { directory ->
+                    if (directory.isDirectory && directory.name.matches(Regex("[a-f0-9]{64}"))) {
+                        // Unknown attachment encodings must never cause data loss.
+                        if (directory.name !in retained) pruneAttachments(directory, emptySet())
+                        else retained[directory.name]?.let { pruneAttachments(directory, it) }
+                    }
+                }
+            }
+        }
+        swept = true
+    }
+
     private suspend fun persist(change: PendingMutation) {
+        sweepBeforeWriting()
         persistenceLocks.getOrPut(change.key) { Mutex() }.withLock {
             if (change is PendingMutation.Save && pending.value[change.key] != change) return@withLock
             when (change) {
@@ -224,12 +250,14 @@ internal class RoomDraftRepository(
     private suspend fun persistDraft(draft: ConversationDraft) {
         val entity = draft.toEntity()
         dao.upsert(entity)
-        val storedAttachments = json.decodeFromString<List<StoredAttachment>>(entity.attachmentsJson)
-        val retainedFiles = storedAttachments
+        pruneAttachments(attachmentDirectory(draft.key), retainedFiles(entity))
+    }
+
+    private fun retainedFiles(entity: DraftEntity): Set<String> =
+        json.decodeFromString<List<StoredAttachment>>(entity.attachmentsJson)
             .filter { it.type == ATTACHMENT_EMBEDDED_IMAGE || it.type == ATTACHMENT_EMBEDDED_AUDIO }
             .mapTo(mutableSetOf(), StoredAttachment::value)
-        cleanAttachmentDirectory(draft.key, retainedFiles)
-    }
+
 
     private suspend fun ConversationDraft.toEntity(): DraftEntity = withContext(Dispatchers.IO) {
         when (this@toEntity) {
@@ -392,16 +420,8 @@ internal class RoomDraftRepository(
         sha256("${key.serverId}\u0000${key.target.toStoredTarget().type}\u0000${key.target.id}"),
     )
 
-    private fun cleanAttachmentDirectory(key: DraftKey, retainedFiles: Set<String>) {
-        val directory = attachmentDirectory(key)
-        directory.listFiles()?.forEach { file ->
-            if (file.name !in retainedFiles) file.delete()
-        }
-        if (directory.list().isNullOrEmpty()) directory.delete()
-    }
-
     private fun deleteAttachmentDirectory(key: DraftKey) {
-        attachmentDirectory(key).deleteRecursively()
+        pruneAttachments(attachmentDirectory(key), emptySet())
     }
 
     private fun writeAtomic(file: File, bytes: ByteArray) {
@@ -586,4 +606,22 @@ private data class StoredTurnOptions(
             outputSchema = value.outputSchema,
         )
     }
+}
+
+// Failed files remain discoverable for the next startup. Never follow directory links.
+internal fun pruneAttachments(
+    directory: File,
+    retained: Set<String>,
+    delete: (File) -> Boolean = File::delete,
+): Boolean {
+    if (!directory.exists()) return true
+    if (java.nio.file.Files.isSymbolicLink(directory.toPath())) return false
+    val files = directory.listFiles() ?: return false
+    var complete = true
+    for (file in files) {
+        if (file.name in retained || file.name.removeSuffix(".bak") in retained) continue
+        if (!delete(file) && file.exists()) complete = false
+    }
+    if (complete && retained.isEmpty()) complete = delete(directory) || !directory.exists()
+    return complete
 }

@@ -27,7 +27,7 @@ export class DesktopAdapter {
         return row;
     }
     private snapshot(thread:ReturnType<DesktopAdapter["row"]>,writable:boolean){
-        const turns=this.source.history(thread);
+        const {turns,historyPartial}=this.source.historySnapshot(thread);
         let inputRevision:string|undefined;
         if(writable && !thread.depth && !thread.archived && thread.status.type==="idle"){
             try{
@@ -46,7 +46,7 @@ export class DesktopAdapter {
         const desktopLive=writable && !thread.archived && !thread.depth && !thread.stopped &&
             this.catalog().projects.some(p=>p.id===thread.projectId && p.ordinary)
             ? this.live?.snapshot(thread.id,thread.status.type==="active"):undefined;
-        return {turns,inputRevision,desktopLive,revision:signature([thread,writable,inputRevision,turns,desktopLive])};
+        return {turns,inputRevision,desktopLive,historyPartial,revision:signature([thread,writable,inputRevision,turns,desktopLive,historyPartial])};
     }
     revision(id:string,writable=false){
         const row=this.catalog().threads.find(t=>t.id===id);
@@ -100,13 +100,13 @@ export class DesktopAdapter {
         const thread=this.row(p.threadId);
         if(method==="thread/read")return {thread};
         if(method==="thread/resume"){
-            const {turns,inputRevision,revision,desktopLive}=this.snapshot(thread,writable);
+            const {turns,inputRevision,revision,desktopLive,historyPartial}=this.snapshot(thread,writable);
             if(!watch.has(thread.id) && watch.size>=32)throw Error("已达到会话订阅上限");
             watch.set(thread.id,revision);
             const project=this.catalog().projects.find(x=>x.id===thread.projectId);
             const desktopQueue=!!project?.ordinary && !thread.depth && !thread.archived && !thread.stopped;
             const desktopModel=writable?recentModel(this.source,thread):undefined;
-            return {thread:{...thread,canAcceptDirectInput:!!inputRevision},inputRevision,desktopQueue,desktopLive,desktopModel,cwd:thread.cwd,modelProvider:"agy-desktop",initialTurnsPage:page(turns.reverse(),p.initialTurnsPage||{})};
+            return {...(historyPartial?{historyPartial}:{}),thread:{...thread,canAcceptDirectInput:!!inputRevision},inputRevision,desktopQueue,desktopLive,desktopModel,cwd:thread.cwd,modelProvider:"agy-desktop",initialTurnsPage:page(turns.reverse(),p.initialTurnsPage||{})};
         }
         const turns=this.source.history(thread);
         if(method==="thread/turns/list")return page(turns.reverse(),p);

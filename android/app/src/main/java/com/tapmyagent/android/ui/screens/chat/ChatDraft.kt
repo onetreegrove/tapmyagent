@@ -58,3 +58,10 @@ internal suspend fun sendStoredDraft(
     if (snapshot.message.isNotBlank() || snapshot.attachments.isNotEmpty()) drafts.save(snapshot)
     return submit { drafts.deleteIfRevision(snapshot.key, snapshot.revision) }
 }
+
+// Preserve restored selection until the new snapshot is authoritative.
+internal fun reconcileRequestSelection(selected: String?, syncing: Boolean, keys: List<String>): String? =
+    if (selected == null || syncing || selected in keys) selected else keys.firstOrNull()
+
+internal fun ChatDraft.afterDesktopEnqueue(sent: ChatDraft, quickPhrase: Boolean, accepted: Boolean): ChatDraft =
+    if (accepted && !quickPhrase && this == sent) copy(message = "", inputRevision = null) else this

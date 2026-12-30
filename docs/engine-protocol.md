@@ -97,3 +97,7 @@ test.16 的 [网关索引](../server/src/activity.ts) 按引擎连接分别缓�
 `history.dailyUsageBuckets` 仅包含按 Mac 日期聚合的 `startDate` 和 `tokens`，文件不可读或触及扫描上限时标注 `partial`。会话恢复结果中的 `desktopModel` 可用于选择额度分组，不修改用户下一轮的模型设置。
 
 `desktop/control` 只接受当前连接已订阅的普通项目顶层会话。传入 threadId、key、action。steer 另需 text，限制为 8192 UTF-8 字节。stop 不传 text。服务端按项目及最新用户步骤复核轮次，按调用序号检查连续性，等待上限 45 秒。offered 表示已向 Hook 输出操作意图，expired 表示失效。网络超时后结果未知，禁止自动重投。此调用与 message/submit 的持久回执和下一轮队列相互独立。
+
+### AGY 实时历史降级
+
+AGY 的 `thread/resume` 响应可在顶层返回 `historyPartial: true`。这表示活动会话的实时步骤补读失败，已发布的索引历史仍可用。客户端提示最新消息可能不完整，后续成功同步后清除提示。无此字段时按原有协议处理。旧网关不提供该信号。该字段不代表投递失败，不能据此重发。

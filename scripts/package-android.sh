@@ -28,16 +28,7 @@ network=$("$tools/aapt2" dump resources "$apk" | awk '/ xml\/network_security_co
 policy=$("$tools/aapt" dump xmltree "$apk" "$network")
 grep -Fq "cleartextTrafficPermitted=(type 0x12)0x0" <<<"$policy"
 if grep -E 'cleartextTrafficPermitted=|E: (domain-config|debug-overrides)' <<<"$policy" | grep -vFq 'cleartextTrafficPermitted=(type 0x12)0x0'; then exit 1; fi
-version=$(sed -n "1s/.*versionName='\([^']*\)'.*/\1/p" <<<"$badging")
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
-config=android/app/build.gradle.kts
-base=$(awk -F'"' '/^ +versionName = / { print $2 }' "$config")
-suffix=$(awk -F'"' '/^ +release \{/ { release=1 } release && /versionNameSuffix = / { print $2; exit }' "$config")
-code=$(awk '/^ +versionCode = / { print $3 }' "$config")
-if [[ "$version" != "$base$suffix" || "$badging" != *"versionCode='$code'"* ]]; then
-    echo "Rebuild the release APK for $base$suffix ($code)" >&2
-    exit 1
-fi
+version=$(python3 scripts/release.py check-apk ${TAG:+"$TAG"} <<<"$badging")
 out="$PWD/artifacts/distribution/$mode"
 mkdir -p "$out"
 work=$(mktemp -d "$out/.apk.XXXXXXXX")

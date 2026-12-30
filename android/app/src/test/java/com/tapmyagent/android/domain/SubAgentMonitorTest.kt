@@ -326,6 +326,39 @@ class SubAgentMonitorTest {
     private fun SubAgentMonitor.agentStatus(id: String): SubAgentRuntimeStatus =
         state.value.agents.single { it.threadId == id }.status
 
+    @Test fun overflowResyncsAndNeverResurrectsDeletedParent() = runTest {
+        val source = ControlledSource()
+        val monitor = monitor(source)
+        monitor.setConnected(true)
+        runCurrent()
+        val event = SubAgentEvent.StatusChanged("child", ThreadRuntimeStatus.ACTIVE, emptySet())
+        repeat(20) {
+            repeat(200) { monitor.accept(event) }
+            runCurrent()
+        }
+        assertEquals(SubAgentMonitor.LIMIT, monitor.peakReplay)
+        source.snapshots.first().response.complete(listOf(thread("obsolete")))
+        runCurrent()
+        assertTrue(monitor.state.value.isStale)
+        val start = System.nanoTime()
+        source.snapshots.last().response.complete(listOf(thread("current")))
+        runCurrent()
+        assertEquals("current", monitor.state.value.agents.single().threadId)
+        println("peak replay=${monitor.peakReplay} recovery ns=${System.nanoTime() - start}")
+        repeat(5000) { monitor.accept(event) }
+        monitor.setConnected(false)
+        runCurrent()
+        assertTrue(monitor.resyncs > 0)
+        assertTrue(monitor.state.value.isStale)
+        monitor.setConnected(true)
+        repeat(5000) { monitor.accept(event) }
+        monitor.accept(SubAgentEvent.Removed("parent", true))
+        monitor.setConnected(true)
+        runCurrent()
+        assertTrue(monitor.state.value.agents.isEmpty())
+        monitor.close()
+    }
+
     private fun thread(
         id: String,
         parent: String = "parent",

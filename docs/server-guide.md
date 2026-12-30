@@ -84,6 +84,7 @@ export PATH="$HOME/.local/bin:$PATH"
 | `tapmyagent agy-hooks-disable` | 关闭本轮控制并移除本项目的 Hook，保留续聊和配对。 |
 | `tapmyagent agy-enable` | 注册并启用桌面续聊扩展。需要先启动网关。 |
 | `tapmyagent agy-disable` | 停用并移除本扩展。不会取消已提交给桌面的任务。 |
+| `tapmyagent agy-stats` | 按状态统计总数 count、带时间条数 dated、最早和最晚创建时间 first / last（Unix 秒）及字段内容大小 payloadBytes（不含 SQLite 页和索引开销）。旧记录缺时间时不估算，取消记录长期保留，防止迟到提交。 |
 | `tapmyagent agy-pending` | 列出待核对的设备 ID、消息 ID、完整会话 ID、状态、等待时长和最近异常阶段。 |
 | `tapmyagent agy-resolve 设备ID 消息ID confirmed` | 仅限停服后人工确认已送达，记录结果，不重发。 |
 | `tapmyagent agy-resolve 设备ID 消息ID cancelled` | 仅限停服后确认未送达且没有在途请求，记录结果，不取消桌面任务。 |

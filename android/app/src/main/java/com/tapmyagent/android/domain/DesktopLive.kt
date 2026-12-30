@@ -56,3 +56,8 @@ internal fun officialRemoteUrl(input: String): String? {
         uri.path.split('/').any { it == "." || it == ".." }) return null
     return link
 }
+
+internal fun JsonObject.historyWarning(): UserFacingError? =
+    if (this["historyPartial"] == kotlinx.serialization.json.JsonPrimitive(true))
+        UserFacingError("实时步骤暂时无法读取，当前仅显示已同步的历史。请稍后刷新。")
+    else null

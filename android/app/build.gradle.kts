@@ -13,6 +13,11 @@ fun gatewayConfig(name: String): Map<*, *> {
     return if (file.isFile()) JsonSlurper().parse(file) as Map<*, *> else emptyMap<String, Any>()
 }
 
+val releaseVersion = JsonSlurper().parseText(
+    providers.fileContents(rootProject.layout.projectDirectory.file("release-version.json")).asText.get()
+) as Map<*, *>
+val releaseName = releaseVersion["versionName"] as String
+require(releaseVersion["tag"] == "v$releaseName")
 val defaults = gatewayConfig("config.json")
 val overrides = gatewayConfig("config.local.json")
 val gatewayHost = (overrides["host"] ?: defaults["host"]) as String
@@ -56,8 +61,8 @@ android {
         buildConfigField("String", "GATEWAY_ENDPOINT", "\"wss://$gatewayHost:$gatewayPort\"")
         minSdk = 26
         targetSdk = 37
-        versionCode = 35
-        versionName = "0.1.6"
+        versionCode = releaseVersion["versionCode"] as Int
+        versionName = releaseName.substringBefore("-")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -94,7 +99,7 @@ android {
         }
 
         release {
-            versionNameSuffix = "-rc.1"
+            versionNameSuffix = releaseName.removePrefix(releaseName.substringBefore("-"))
             // Never ship the build machine’s local gateway as the user default.
             buildConfigField("String", "GATEWAY_ENDPOINT", "\"\"")
             isMinifyEnabled = true

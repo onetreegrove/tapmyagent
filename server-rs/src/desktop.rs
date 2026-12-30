@@ -447,6 +447,9 @@ impl Desktop {
         Some(digest.finalize().into())
     }
     pub fn history(&self, thread: &Value) -> Result<Value> {
+        Ok(self.history_snapshot(thread)?.0)
+    }
+    pub fn history_snapshot(&self, thread: &Value) -> Result<(Value, bool)> {
         let id = string(&thread["id"]);
         let steps = self.steps(id)?;
         let mut messages = read(&self.index(), |db| {
@@ -467,30 +470,36 @@ impl Desktop {
             Ok(messages)
         })?;
         let active = thread["status"]["type"] == "active";
+        let mut partial = false;
         if active {
-            let _ = read(&steps, |db| {
+            let pending = read(&steps, |db| {
+                let mut additions = BTreeMap::new();
                 let mut stmt = db.prepare(
                     "SELECT idx, step_type, status, step_payload FROM steps
-                     WHERE idx>=? AND step_type IN (14,15) ORDER BY idx LIMIT 40",
+                     WHERE idx>=? AND step_type IN (14,15) ORDER BY idx LIMIT 41",
                 )?;
                 let mut rows =
                     stmt.query([thread["stepCount"].as_i64().context("步骤计数无效")?])?;
                 let mut seen = !messages.is_empty();
                 while let Some(row) = rows.next()? {
+                    ensure!(additions.len() < 40, "实时记录超出单次读取上限");
                     let idx = row.get(0)?;
                     let user = row.get::<_, i64>(1)? == 14;
                     let payload = row.get_ref(3)?.as_bytes()?;
                     let text = if user {
                         let bytes = wire::parse(payload)?.nested(19)?.bytes(2);
-                        seen = !bytes.is_empty();
+                        ensure!(!bytes.is_empty(), "缺少用户文本");
+                        seen = true;
                         std::str::from_utf8(bytes)?
                     } else if seen && matches!(row.get::<_, i64>(2)?, 3 | 8) {
-                        wire::visible(payload).unwrap_or_default()
+                        let visible = wire::visible(payload)?;
+                        ensure!(!visible.is_empty(), "无法核对公开文本");
+                        visible
                     } else {
                         continue;
                     };
                     if !text.is_empty() {
-                        messages.insert(
+                        additions.insert(
                             idx,
                             Message {
                                 idx,
@@ -500,10 +509,14 @@ impl Desktop {
                         );
                     }
                 }
-                Ok(())
+                Ok(additions)
             });
+            match pending {
+                Ok(rows) => messages.extend(rows),
+                Err(_) => partial = true,
+            }
         }
-        Ok(turns(messages, active))
+        Ok((turns(messages, active), partial))
     }
     pub fn active_turn(&self, id: &str) -> Result<Option<String>> {
         self.check(true)?;

@@ -1,6 +1,7 @@
 """Resolve a release tag, stage versions in disposable checkouts, and assemble verified assets."""
 import argparse
 import hashlib
+import json
 from pathlib import Path
 import re
 import shutil
@@ -28,14 +29,24 @@ def replace(path, pattern, replacement):
     path.write_text(text)
 
 
-def prepare(tag, root=ROOT):
+def android_version(tag):
     name, code = version(tag)
-    base = name.split("-")[0]
-    gradle = root / "android/app/build.gradle.kts"
-    replace(gradle, r'^        versionCode = [0-9]+$', f'        versionCode = {code}')
-    replace(gradle, r'^        versionName = ".*"$', f'        versionName = "{base}"')
-    replace(gradle, r'^(        release \{\n)(?:            versionNameSuffix = ".*"\n)?',
-            r'\g<1>' + (f'            versionNameSuffix = "{name[len(base):]}"\n' if name != base else ''))
+    return dict(tag=tag, versionName=name, versionCode=code)
+
+
+def check_apk(badging, root=ROOT, tag=None):
+    fields = json.loads((root / "android/release-version.json").read_text())
+    expected = android_version(tag or fields["tag"])
+    attrs = dict(re.findall(r"(\w+)='([^']*)'", badging.splitlines()[0]))
+    if fields != expected or any(attrs.get(k) != str(expected[k]) for k in ("versionName", "versionCode")):
+        raise ValueError(f"Rebuild the APK for {expected['tag']} ({expected['versionCode']})")
+    return expected["versionName"]
+
+
+def prepare(tag, root=ROOT):
+    fields = android_version(tag)
+    name = fields["versionName"]
+    (root / "android/release-version.json").write_text(json.dumps(fields, indent=2) + "\n")
     for file in ("Cargo.toml", "Cargo.lock"):
         replace(root / "server-rs" / file, r'^(name = "tapmyagent"\nversion = )".*"$', rf'\g<1>"{name}"')
 
@@ -83,9 +94,15 @@ def assemble(tag):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["validate", "prepare", "assemble"])
-    parser.add_argument("tag")
+    parser.add_argument("action", choices=["validate", "prepare", "assemble", "check-apk"])
+    parser.add_argument("tag", nargs="?")
     args = parser.parse_args()
+    if args.action == "check-apk":
+        import sys
+        print(check_apk(sys.stdin.read(), tag=args.tag))
+        sys.exit(0)
+    if not args.tag:
+        parser.error("Expected a tag")
     print(*version(args.tag))
     if args.action == "prepare":
         prepare(args.tag)

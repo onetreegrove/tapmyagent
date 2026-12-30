@@ -185,10 +185,21 @@ fn receipt_resolution_is_atomic_and_never_replays() -> Result<()> {
         INSERT INTO agy_delivery VALUES('d1','a','one','unknown'),('d2','a','two','sending'),('d1','b','one','submitted')")?;
     c.receipts(None)?;
     db.execute_batch(
-        "CREATE TABLE agy_request(device,client,created,failure);
-        INSERT INTO agy_request VALUES('d1','a',unixepoch(),'desktop_read')",
+        "ALTER TABLE agy_delivery ADD COLUMN project;
+        ALTER TABLE agy_delivery ADD COLUMN revision;
+        ALTER TABLE agy_delivery ADD COLUMN step;
+        ALTER TABLE agy_delivery ADD COLUMN digest;",
+    )?;
+    assert_eq!(c.receipt_stats()?[0]["dated"], 0);
+    db.execute_batch(
+        "CREATE TABLE agy_request(device,client,created,failure,model);
+        INSERT INTO agy_request VALUES('d1','a',unixepoch(),'desktop_read',NULL)",
     )?;
     c.receipts(None)?;
+    let stats = c.receipt_stats()?;
+    assert_eq!(stats[2]["dated"], 1);
+    assert!(stats[2]["payloadBytes"].as_u64().unwrap() > 0);
+    assert!(!stats.to_string().contains("desktop_read"));
     c.receipts(Some(("d2", "a", "confirmed")))?;
     assert_eq!(
         db.query_row(

@@ -84,3 +84,9 @@ git push origin refs/tags/v0.2.0
 - Android 正式分发包在启动时检查，也可以从任务中心 → 连接诊断 → 系统通知设置下方点「检查更新」。确认后下载并校验 APK、版本、包名和安装证书。首次安装需按系统提示允许此来源安装应用，然后再次检查更新。最终安装由系统确认。不要卸载旧版本。
 - Mac 个人网关启动 90 秒后检查，此后每 24 小时检查一次。发现新版会写入网关日志并尝试发送系统通知。执行 `tapmyagent update --check` 可立即检查，执行 `tapmyagent update` 才会下载并切换。升级前请结束当前任务，升级期间不要发起新任务。发现活动任务或待确认回执时退出，空闲后重新执行。升级只替换个人网关，保留配置、配对、证书和上一版程序。启动和健康检查失败时尝试自动恢复，必要时用 `tapmyagent status` 核对。
 - CI 在组装后用仓库 Secret `TMA_UPDATE_KEY` 对清单原始 UTF-8 字节做 RSA SHA-256 签名，并用 `android/app/src/main/res/raw/update_public.pem` 验证。发布的 update.json 包含 Base64 编码的 payload 与 signature。该签名独立于 Android 应用签名及 Apple Developer ID。私钥须离线备份，切勿提交。更换信任公钥前需向旧客户端交付兼容过渡版本。无 Tag 的手动演练只生成构件。
+
+### 版本输入与产物核对
+
+本地 Android 构建读取 `android/release-version.json`，仓库内的版本仅用于开发。发布时以标签为准，在临时检出中执行 `python3 scripts/release.py prepare "$TAG"` 同步 Android 版本文件和 Rust 包版本。打包时导出 TAG，让 `scripts/package-android.sh` 比对 APK 内的名称、版本码和标签。更新清单使用同一版本计算规则。
+
+需要验证构建链变化时，可运行 `bash tests/version-builds.sh` 在临时目录构建 RC 和稳定版并用一次性证书演练。该命令不会发布产物。

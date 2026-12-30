@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -42,16 +41,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
@@ -169,11 +163,11 @@ fun ChatScreen(
         else -> "只读"
     }) else remember(conversation?.threadId, conversation?.sandbox, conversation?.approvalPolicy,
         conversation?.approvalsReviewer, conversation?.lockedSnapshotAt) { conversation?.permissionLabel() }
-    var activeRequestKey by rememberSaveable(conversation?.threadId) { mutableStateOf<String?>(null) }
-    var shownNoticeId by rememberSaveable(conversation?.threadId) { mutableStateOf<String?>(null) }
+    var activeRequestKey by rememberSaveable(viewModel.draftKey) { mutableStateOf<String?>(null) }
+    var shownNoticeId by rememberSaveable(viewModel.draftKey) { mutableStateOf<String?>(null) }
     var initialAnnouncementShown by rememberSaveable(initialAnnouncement) { mutableStateOf(false) }
-    var activityDetailsTurnId by rememberSaveable(conversation?.threadId) { mutableStateOf<String?>(null) }
-    var remoteFileTarget by remember(conversation?.threadId) { mutableStateOf<RemoteFileTarget?>(null) }
+    var activityDetailsTurnId by rememberSaveable(viewModel.draftKey) { mutableStateOf<String?>(null) }
+    var remoteFileTarget by remember(viewModel.draftKey) { mutableStateOf<RemoteFileTarget?>(null) }
     var imagePreviewSource by remember(viewModel) { mutableStateOf<ChatImageSource?>(null) }
     val imageLoader = LocalChatImageLoader.current
     val focusManager = LocalFocusManager.current
@@ -250,8 +244,8 @@ fun ChatScreen(
             quickPhraseViewModel.clearError()
         }
     }
-    var focusPending by rememberSaveable(focusRequest) { mutableStateOf(focusRequest) }
-    LaunchedEffect(focusPending, conversation?.needsSync, conversation?.pendingRequests?.firstOrNull()?.requestKey) {
+    var focusPending by rememberSaveable(viewModel.draftKey, focusRequest) { mutableStateOf(focusRequest) }
+    LaunchedEffect(viewModel.draftKey, focusPending, conversation?.needsSync, conversation?.pendingRequests?.firstOrNull()?.requestKey) {
         if (focusPending && conversation != null && !conversation.needsSync && !conversation.isViewOnly) {
             // Pending requests can be replayed after the initial snapshot. Never answer them here.
             val first = conversation.pendingRequests.firstOrNull()
@@ -259,9 +253,10 @@ fun ChatScreen(
             focusPending = false
         }
     }
-    LaunchedEffect(conversation?.pendingRequests?.map { it.requestKey }) {
-        if (activeRequestKey != null && activeRequest == null) {
-            activeRequestKey = conversation?.pendingRequests?.firstOrNull()?.requestKey
+    LaunchedEffect(viewModel.draftKey, conversation?.needsSync, conversation?.pendingRequests?.map { it.requestKey }) {
+        if (conversation != null) {
+            activeRequestKey = reconcileRequestSelection(activeRequestKey, conversation.needsSync,
+                conversation.pendingRequests.map { it.requestKey })
         }
     }
     val bottomSystemPadding = maxOf(
@@ -841,60 +836,9 @@ fun ChatScreen(
     }
 
     activeRequest?.let { request ->
-        val pendingRequests = conversation.pendingRequests
-        val requestIndex = pendingRequests.indexOfFirst { it.requestKey == request.requestKey }.coerceAtLeast(0)
-        ModalBottomSheet(
-            onDismissRequest = { activeRequestKey = null },
-            containerColor = MaterialTheme.colorScheme.surface,
-        ) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .fillMaxHeight(0.9f)
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        "待处理 ${requestIndex + 1}/${pendingRequests.size}",
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    IconButton(
-                        onClick = { activeRequestKey = pendingRequests[requestIndex - 1].requestKey },
-                        enabled = requestIndex > 0,
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = "上一项")
-                    }
-                    IconButton(
-                        onClick = { activeRequestKey = pendingRequests[requestIndex + 1].requestKey },
-                        enabled = requestIndex < pendingRequests.lastIndex,
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = "下一项")
-                    }
-                }
-                Box(
-                    Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
-                ) {
-                    Column {
-                        PendingRequestCard(
-                            request = request,
-                            cwd = conversation.cwd,
-                            onOpenRemoteFile = { remoteFileTarget = it },
-                            onLinkError = showLinkError,
-                            onApproval = viewModel::respondToApproval,
-                            onQuestions = viewModel::respondToQuestions,
-                            onMcp = viewModel::respondToMcpElicitation,
-                            onPermissions = viewModel::respondToPermissions,
-                        )
-                        Spacer(Modifier.height(16.dp))
-                    }
-                }
-            }
+        key(viewModel.draftKey, request.requestKey) {
+            ChatRequestSheet(conversation, request, viewModel, { activeRequestKey = it },
+                { remoteFileTarget = it }, showLinkError)
         }
     }
     imagePreviewSource?.let { source ->

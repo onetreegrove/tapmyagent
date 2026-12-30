@@ -159,3 +159,45 @@ test("read and write failures are distinguishable and recovery never replays",as
     expect(check().status).toBe("confirmed");
     expect(calls).toHaveLength(1);
 });
+
+import receiptCases from "../../tests/contracts/receipts.json";
+import liveCases from "../../tests/contracts/live-steps.json";
+
+test("shared receipt contract after one confirmed pro submission",async()=>{
+    const {reg,desktop,bridge,params,device,send,calls}=setup();
+    bridge.models=true;
+    const original={...params,model:"pro"};
+    expect(send(original).status).toBe("sending");
+    await Bun.sleep(5);
+    const other=reg.claim(reg.issue("operator"));
+    let current=new Continuation(reg.db,desktop,bridge);
+    expect(current.rpc(device,"message/receipt",original).status).toBe("confirmed");
+    for(const testCase of receiptCases){
+        if(testCase.restart)current=new Continuation(reg.db,desktop,bridge);
+        const request:any={...original,...testCase.patch};
+        if(testCase.omitModel)delete request.model;
+        const run=()=>current.rpc(testCase.otherDevice?other:device,testCase.method,request);
+        if(testCase.expected==="error")expect(run).toThrow();
+        else expect(run().status).toBe(testCase.expected);
+        expect(calls).toHaveLength(testCase.sends);
+    }
+    expect(reg.db.query("SELECT count(*) AS n FROM agy_request WHERE created>0").get()).toEqual({n:3});
+});
+
+test("shared live step layouts preserve published history on failure",()=>{
+    const {desktop,summary,steps}=setup();
+    summary.exec("UPDATE conversation_summaries SET status='CASCADE_RUN_STATUS_RUNNING' WHERE conversation_id='one'");
+    const row=desktop.catalog().threads.find(t=>t.id==="one")!;
+    const db=steps.get("one")!;
+    expect(desktop.historySnapshot(row).historyPartial).toBe(true);
+    db.exec("ALTER TABLE steps ADD COLUMN step_payload BLOB");
+    const published=desktop.historySnapshot(row);
+    expect(published.historyPartial).toBe(false);
+    for(const sample of liveCases){
+        db.run("DELETE FROM steps WHERE idx>=2");
+        db.run("INSERT INTO steps VALUES(2,?,3,?)",[sample.type,Buffer.from(sample.hex,"hex")]);
+        const snapshot=desktop.historySnapshot(row);
+        expect(snapshot.historyPartial).toBe(sample.partial);
+        if(sample.partial)expect(snapshot.turns).toEqual(published.turns);
+    }
+});

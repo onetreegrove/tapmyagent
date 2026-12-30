@@ -291,3 +291,37 @@ fn automations_exclude_arguments_and_invalid_cron() -> Result<()> {
     assert!(!result.to_string().contains("secret") && !result.to_string().contains("private"));
     Ok(())
 }
+
+#[test]
+fn shared_live_layouts_report_partial_history() -> Result<()> {
+    let f = Fixture::new()?;
+    let d = &f.0;
+    let mut thread = d.catalog()?["threads"][0].clone();
+    thread["status"]["type"] = json!("active");
+    let (published, partial) = d.history_snapshot(&thread)?;
+    assert!(!partial);
+    let db = Connection::open(d.steps("one")?)?;
+    let samples: Vec<Value> =
+        serde_json::from_str(include_str!("../../../tests/contracts/live-steps.json"))?;
+    for sample in samples {
+        db.execute("DELETE FROM steps WHERE idx>=2", [])?;
+        db.execute(
+            "INSERT INTO steps(idx,step_type,status,step_payload) VALUES(2,?,3,?)",
+            params![
+                sample["type"].as_i64(),
+                hex::decode(string(&sample["hex"]))?
+            ],
+        )?;
+        let (history, partial) = d.history_snapshot(&thread)?;
+        assert_eq!(json!(partial), sample["partial"], "{}", sample["case"]);
+        if partial {
+            assert_eq!(history, published)
+        }
+    }
+    db.execute(
+        "ALTER TABLE steps RENAME COLUMN step_payload TO renamed",
+        [],
+    )?;
+    assert_eq!(d.history_snapshot(&thread)?, (published, true));
+    Ok(())
+}

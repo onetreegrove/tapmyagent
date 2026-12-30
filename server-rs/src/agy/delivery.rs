@@ -60,25 +60,58 @@ impl Receipt {
         }
         Ok(())
     }
-    fn reconcile(&self, db: &Connection, desktop: &Desktop) -> Result<&str> {
-        if matches!(self.status.as_str(), "sending" | "submitted" | "unknown")
-            && let (Some(project), Some(step), Some(digest)) =
-                (&self.project, self.step, &self.digest)
-            && let Some(body) = match desktop.appended(&self.thread, project, step) {
-                Ok(body) => body,
-                Err(_) => {
-                    self.failure(db, "desktop_read");
-                    None
-                }
-            }
-            && hash(&format!("{}\0{body}", self.client)) == *digest
-        {
-            self.update(db, "confirmed")?;
-            return Ok("confirmed");
+    fn matches_desktop(&self, desktop: &Desktop) -> Result<bool> {
+        let (Some(project), Some(step), Some(digest)) = (&self.project, self.step, &self.digest)
+        else {
+            return Ok(false);
+        };
+        Ok(desktop
+            .appended(&self.thread, project, step)?
+            .is_some_and(|body| hash(&format!("{}\0{body}", self.client)) == *digest))
+    }
+    fn apply_evidence(&self, db: &Connection, evidence: Result<bool>) -> Result<()> {
+        match evidence {
+            Ok(true) => self.update(db, "confirmed")?,
+            Err(_) => self.failure(db, "desktop_read"),
+            Ok(false) => {}
         }
-        Ok(&self.status)
+        Ok(())
+    }
+    fn reconcile(&self, db: &Connection, desktop: &Desktop) -> Result<String> {
+        if !matches!(self.status.as_str(), "sending" | "submitted" | "unknown") {
+            return Ok(self.status.clone());
+        }
+        self.apply_evidence(db, self.matches_desktop(desktop))?;
+        Ok(db.query_row(
+            "SELECT status FROM agy_delivery WHERE device=? AND client=?",
+            params![self.device, self.client],
+            |row| row.get(0),
+        )?)
     }
 }
+
+// No DB guard spans a desktop file read. The conditional UPDATE protects terminal decisions.
+fn poll_receipts(
+    db: &Mutex<Connection>,
+    mut lookup: impl FnMut(&Receipt) -> Result<bool>,
+) -> Result<()> {
+    let rows = {
+        let conn = db.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT * FROM agy_delivery WHERE status IN ('sending','submitted','unknown')",
+        )?;
+        stmt.query_map([], Receipt::read)?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for row in rows {
+        let evidence = lookup(&row);
+        if !matches!(evidence, Ok(false)) {
+            row.apply_evidence(&db.lock().unwrap(), evidence)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn init(db: &Connection) -> Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS agy_delivery(
@@ -87,6 +120,10 @@ pub(super) fn init(db: &Connection) -> Result<()> {
             CREATE TABLE IF NOT EXISTS agy_request(
             device TEXT, client TEXT, model TEXT, created INTEGER NOT NULL, failure TEXT,
             PRIMARY KEY(device,client));
+            CREATE TRIGGER IF NOT EXISTS agy_cancel_time AFTER INSERT ON agy_delivery
+            WHEN NEW.status='cancelled' BEGIN
+                INSERT INTO agy_request(device,client,created) VALUES(NEW.device,NEW.client,unixepoch());
+            END;
             CREATE UNIQUE INDEX IF NOT EXISTS agy_inflight ON agy_delivery(thread)
                 WHERE status IN ('sending','submitted','unknown');
             UPDATE agy_delivery SET status='unknown' WHERE status='sending';",
@@ -98,17 +135,7 @@ fn status(s: &str) -> Value {
 }
 impl Agy {
     pub(super) fn reconcile_pending(&self) -> Result<()> {
-        let db = self.0.db.lock().unwrap();
-        let rows = db
-            .prepare(
-                "SELECT * FROM agy_delivery WHERE status IN ('sending','submitted','unknown')",
-            )?
-            .query_map([], Receipt::read)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for r in rows {
-            r.reconcile(&db, &self.0.desktop)?;
-        }
-        Ok(())
+        poll_receipts(&self.0.db, |r| r.matches_desktop(&self.0.desktop))
     }
     pub(super) fn delivery(&self, device: &str, method: &str, p: &Value) -> Result<Value> {
         let client = p["clientId"].as_str().unwrap_or_default();
@@ -135,7 +162,7 @@ impl Agy {
         );
         if method == "message/receipt" {
             if let Some(r) = prior {
-                return Ok(status(r.reconcile(&db, &self.0.desktop)?));
+                return Ok(status(&r.reconcile(&db, &self.0.desktop)?));
             }
             db.execute(
                 "INSERT INTO agy_delivery(device,client,thread,status) VALUES(?,?,?,'cancelled')",
@@ -164,7 +191,7 @@ impl Agy {
                 "消息标识冲突"
             );
             r.check_model(&db, model.and_then(Value::as_str))?;
-            return Ok(status(r.reconcile(&db, &self.0.desktop)?));
+            return Ok(status(&r.reconcile(&db, &self.0.desktop)?));
         }
         if model.is_some() && !self.0.bridge.models() {
             return Ok(status("conflict"));
@@ -295,6 +322,51 @@ mod tests {
             db.query_row("SELECT status FROM agy_delivery", [], |row| row
                 .get::<_, String>(0))?,
             "confirmed"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn slow_desktop_does_not_lock_writers_or_override_manual_decisions() -> Result<()> {
+        let db = Mutex::new(Connection::open_in_memory()?);
+        {
+            let conn = db.lock().unwrap();
+            init(&conn)?;
+            for n in 0..128 {
+                conn.execute("INSERT INTO agy_delivery(device,client,thread,status) VALUES('a',?,?,'unknown')",
+                    params![n.to_string(),n.to_string()])?;
+            }
+        }
+        let mut elapsed = Vec::new();
+        poll_receipts(&db, |r| {
+            std::thread::sleep(Duration::from_millis(1));
+            let start = Instant::now();
+            let conn = db.try_lock().expect("writer blocked by desktop scan");
+            conn.execute(
+                "UPDATE agy_delivery SET status='cancelled' WHERE device=? AND client=?",
+                params![r.device, r.client],
+            )?;
+            conn.execute(
+                "INSERT INTO agy_delivery(device,client,thread,status) VALUES('b',?,?,'sending')",
+                params![r.client, r.thread],
+            )?;
+            elapsed.push(start.elapsed());
+            Ok(true)
+        })?;
+        elapsed.sort();
+        assert_eq!(elapsed.len(), 128);
+        println!(
+            "128 delayed reads, writer p95 {:?}, max {:?}",
+            elapsed[121], elapsed[127]
+        );
+        let conn = db.lock().unwrap();
+        assert_eq!(
+            conn.query_row(
+                "SELECT count(*) FROM agy_delivery WHERE status='cancelled'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )?,
+            128
         );
         Ok(())
     }

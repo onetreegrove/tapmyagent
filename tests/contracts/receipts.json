@@ -1,0 +1,12 @@
+[
+  {"method":"message/submit","expected":"confirmed","sends":1},
+  {"method":"message/submit","patch":{"model":"flash"},"expected":"error","sends":1},
+  {"method":"message/submit","omitModel":true,"expected":"error","sends":1},
+  {"method":"message/submit","patch":{"text":"different"},"expected":"error","sends":1},
+  {"method":"message/receipt","patch":{"threadId":"two"},"expected":"error","sends":1},
+  {"method":"message/receipt","otherDevice":true,"expected":"cancelled","sends":1},
+  {"method":"message/submit","otherDevice":true,"restart":true,"expected":"cancelled","sends":1},
+  {"method":"message/receipt","expected":"confirmed","sends":1},
+  {"method":"message/receipt","patch":{"clientId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"},"expected":"cancelled","sends":1},
+  {"method":"message/submit","patch":{"clientId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"},"restart":true,"expected":"cancelled","sends":1}
+]

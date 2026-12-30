@@ -56,6 +56,29 @@ impl Config {
             .replace('\'', "'\"'\"'");
         Ok(hook_spec(format!("'{escaped}' agy-hook")))
     }
+    pub(super) fn receipt_stats(&self) -> Result<Value> {
+        let db = Connection::open_with_flags(
+            self.database()?,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        if !db.table_exists(None, "agy_delivery")? {
+            return Ok(json!([]));
+        }
+        if !db.table_exists(None, "agy_request")? {
+            db.execute_batch("CREATE TEMP TABLE agy_request(device,client,model,created,failure)")?;
+        }
+        let mut stmt=db.prepare("SELECT status,count(*),count(created),min(created),max(created),
+            sum(length(cast(coalesce(device,'')||coalesce(client,'')||coalesce(thread,'')||
+                coalesce(project,'')||coalesce(revision,'')||coalesce(step,'')||coalesce(digest,'')||
+                status||coalesce(model,'')||coalesce(created,'')||coalesce(failure,'') AS blob)))
+            FROM agy_delivery LEFT JOIN agy_request USING(device,client) GROUP BY status ORDER BY status")?;
+        let rows=stmt.query_map([],|r|Ok(json!({
+            "status":r.get::<_,String>(0)?,"count":r.get::<_,i64>(1)?,"dated":r.get::<_,i64>(2)?,
+            "first":r.get::<_,Option<i64>>(3)?,"last":r.get::<_,Option<i64>>(4)?,"payloadBytes":r.get::<_,i64>(5)?
+        })))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(json!(rows))
+    }
+
     pub(super) fn receipts(&self, resolve: Option<(&str, &str, &str)>) -> Result<()> {
         let mut db = Connection::open(self.database()?)?;
         if let Some((device, id, status)) = resolve {

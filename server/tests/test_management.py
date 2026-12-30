@@ -93,3 +93,17 @@ class ManagementTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT status FROM agy_delivery ORDER BY device").fetchall(),[("cancelled",),("unknown",)])
             with self.assertRaises(SystemExit):
                 self.manage(["agy-resolve","a","cancelled"])
+
+    def test_stats_preserve_undated_legacy_receipts(self):
+        with closing(sqlite3.connect(self.db)) as db:
+            self.db.chmod(0o600)
+            db.executescript("""
+                CREATE TABLE agy_delivery(device,client,thread,project,revision,step,digest,status);
+                INSERT INTO agy_delivery(device,client,status) VALUES('d','a','cancelled');
+            """)
+            with patch("builtins.print") as output:
+                self.manage(["agy-stats"])
+            self.assertEqual(json.loads(output.call_args[0][0]), [
+                dict(status="cancelled", count=1, dated=0, first=None, last=None, payloadBytes=11)
+            ])
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='agy_request'").fetchall())

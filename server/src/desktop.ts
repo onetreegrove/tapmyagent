@@ -234,6 +234,9 @@ export class Desktop {
         });
     }
     history(thread:ReturnType<Desktop["catalog"]>["threads"][number]){
+        return this.historySnapshot(thread).turns;
+    }
+    historySnapshot(thread:ReturnType<Desktop["catalog"]>["threads"][number]){
         const id=thread.id;
         if(!/^[-a-z0-9]{1,96}$/i.test(id))throw Error("会话 ID 无效");
         const messages=new Map<number,Message>();
@@ -246,23 +249,29 @@ export class Desktop {
             }
         });
         const active=thread.status.type==="active";
+        let historyPartial=false;
         if(active){
+            const additions=new Map<number,Message>();
             try{
                 const pending=read(join(this.base,"antigravity/conversations",id+".db"),db=>
-                    db.query<any,[number]>("SELECT idx,step_type,status,step_payload FROM steps WHERE idx>=? AND step_type IN (14,15) ORDER BY idx LIMIT 40").all(thread.stepCount));
+                    db.query<any,[number]>("SELECT idx,step_type,status,step_payload FROM steps WHERE idx>=? AND step_type IN (14,15) ORDER BY idx LIMIT 41").all(thread.stepCount));
                 let seen=messages.size>0;
                 for(const row of pending){
+                    if(additions.size>=40)throw Error("实时记录超出单次读取上限");
                     if(row.step_type===14){
                         const raw=field(field(row.step_payload,19)??new Uint8Array(),2);
-                        seen=!!raw?.length;
-                        if(raw?.length)messages.set(row.idx,{idx:row.idx,role:"user",text:decode(raw)});
+                        if(!raw?.length)throw Error("缺少用户文本");
+                        seen=true;
+                        additions.set(row.idx,{idx:row.idx,role:"user",text:decode(raw)});
                     }else if(seen && [3,8].includes(row.status)){
                         const text=visibleText(row.step_payload);
-                        if(text)messages.set(row.idx,{idx:row.idx,role:"agent",text});
+                        if(!text)throw Error("无法核对公开文本");
+                        additions.set(row.idx,{idx:row.idx,role:"agent",text});
                     }
                 }
-            }catch{/* fall back to published transcript */}
+                for(const [idx,msg] of additions)messages.set(idx,msg);
+            }catch{historyPartial=true}
         }
-        return turnsOf([...messages.values()],active);
+        return {turns:turnsOf([...messages.values()],active),historyPartial};
     }
 }

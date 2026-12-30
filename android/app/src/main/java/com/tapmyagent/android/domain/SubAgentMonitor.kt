@@ -74,7 +74,31 @@ internal class SubAgentMonitor(
     private val source: SubAgentSource,
 ) {
     private val scope = CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]))
-    private val messages = Channel<Message>(Channel.UNLIMITED)
+    private val messages = Channel<Message>(LIMIT)
+    private var requestedConnection = false
+    private var terminal = false
+    private var replayOverflow = false
+    internal var resyncs = 0
+        private set
+    internal var peakReplay = 0
+        private set
+
+    // Serialize non-suspending producers. A reset invalidates queued snapshots by generation.
+    @Synchronized
+    private fun offer(message: Message) {
+        if (terminal) return
+        if (message is Message.Connection) requestedConnection = message.connected
+        val removed = (message as? Message.Event)?.event as? SubAgentEvent.Removed
+        if (removed?.deleted == true && removed.threadId == parentThreadId) terminal = true
+        if (messages.trySend(message).isSuccess) return
+        repeat(LIMIT) { messages.tryReceive() }
+        resyncs++
+        messages.trySend(Message.Connection(false))
+        if (requestedConnection) messages.trySend(Message.Connection(true))
+        if (message is Message.Event) messages.trySend(message)
+    }
+
+    internal companion object { const val LIMIT = 256 }
     private val mutableState = MutableStateFlow(SubAgentsState())
     val state: StateFlow<SubAgentsState> = mutableState
     private val agents = linkedMapOf<String, ObservedAgent>()
@@ -110,13 +134,25 @@ internal class SubAgentMonitor(
                         if (connected && !deleted) refreshSnapshot()
                     }
                     Message.Refresh -> if (connected && !deleted) refreshSnapshot()
-                    is Message.Event -> if (connected && !deleted) {
-                        if (refreshJob != null) bufferedEvents += message.event
+                    is Message.Event -> if (!deleted && (connected || message.event is SubAgentEvent.Removed)) {
+                        if (refreshJob != null && !replayOverflow) {
+                            if (bufferedEvents.size == LIMIT) {
+                                replayOverflow = true
+                                snapshotCurrent = false
+                                bufferedEvents.clear()
+                            } else {
+                                bufferedEvents += message.event
+                                peakReplay = maxOf(peakReplay, bufferedEvents.size)
+                            }
+                        }
                         apply(message.event, discover = true)
                     }
                     is Message.Snapshot -> if (message.generation == generation && !deleted) {
                         refreshJob = null
-                        message.result.fold(
+                        if (replayOverflow) {
+                            // A partial replay could resurrect removed agents. Discard this snapshot.
+                            refreshAgain = true
+                        } else message.result.fold(
                             onSuccess = { snapshot ->
                                 snapshotCurrent = true
                                 val ids = snapshot.mapTo(mutableSetOf(), ThreadSummary::id)
@@ -155,11 +191,12 @@ internal class SubAgentMonitor(
         }
     }
 
-    fun setConnected(connected: Boolean) { messages.trySend(Message.Connection(connected)) }
-    fun accept(event: SubAgentEvent) { messages.trySend(Message.Event(event)) }
-    fun refresh() { messages.trySend(Message.Refresh) }
-    fun close() {
-        messages.close()
+    fun setConnected(connected: Boolean) { offer(Message.Connection(connected)) }
+    fun accept(event: SubAgentEvent) { offer(Message.Event(event)) }
+    fun refresh() { offer(Message.Refresh) }
+    @Synchronized fun close() {
+        terminal = true
+        messages.cancel()
         scope.cancel()
     }
 
@@ -169,6 +206,7 @@ internal class SubAgentMonitor(
             return
         }
         bufferedEvents.clear()
+        replayOverflow = false
         val revision = generation
         refreshJob = scope.launch {
             messages.send(Message.Snapshot(revision, runSuspendCatching { source.listDescendants() }))

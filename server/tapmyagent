@@ -223,6 +223,21 @@ def agy_mode(enable):
 def agy_receipts(args):
     require(db.exists(),"请先启动统一网关")
     with closing(sqlite3.connect(private(db),timeout=3)) as con, con:
+        if args==["agy-stats"]:
+            tables={r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "agy_delivery" not in tables:
+                print("[]")
+                return
+            if "agy_request" not in tables:
+                con.execute("CREATE TEMP TABLE agy_request(device,client,model,created,failure)")
+            rows=con.execute("""SELECT status,count(*),count(created),min(created),max(created),
+            sum(length(cast(coalesce(device,'')||coalesce(client,'')||coalesce(thread,'')||
+                coalesce(project,'')||coalesce(revision,'')||coalesce(step,'')||coalesce(digest,'')||
+                status||coalesce(model,'')||coalesce(created,'')||coalesce(failure,'') AS blob)))
+            FROM agy_delivery LEFT JOIN agy_request USING(device,client) GROUP BY status ORDER BY status""")
+            fields=("status","count","dated","first","last","payloadBytes")
+            print(json.dumps([dict(zip(fields,row)) for row in rows]))
+            return
         if args==["agy-pending"]:
             meta = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agy_request'").fetchone()
             source = ("unixepoch()-created,failure FROM agy_delivery LEFT JOIN agy_request USING(device,client)"
@@ -254,7 +269,7 @@ def main():
     elif op=="status":status()
     elif op in ("agy-hooks-enable","agy-hooks-disable"):agy_hooks(op=="agy-hooks-enable")
     elif op in ("agy-enable","agy-disable"):agy_mode(op=="agy-enable")
-    elif op in ("agy-pending","agy-resolve"):agy_receipts(args)
+    elif op in ("agy-pending","agy-stats","agy-resolve"):agy_receipts(args)
     elif op in ("pair","devices","revoke"):admin(args)
     elif op in ("start","install"):start(op=="install")
     elif op=="restart":check();stop();start()
@@ -271,7 +286,7 @@ def main():
     elif op=="logs":
         p=state/"gateway.log"
         if p.exists():subprocess.run(["/usr/bin/tail","-n","30",str(private(p))])
-    else:print("tapmyagent doctor | engines | start | install | status | pair [--read-only] | devices | revoke ID | restart | stop | uninstall | logs | agy-enable | agy-disable | agy-hooks-enable | agy-hooks-disable | agy-pending | agy-resolve DEVICE ID confirmed|cancelled")
+    else:print("tapmyagent doctor | engines | start | install | status | pair [--read-only] | devices | revoke ID | restart | stop | uninstall | logs | agy-enable | agy-disable | agy-hooks-enable | agy-hooks-disable | agy-pending | agy-stats | agy-resolve DEVICE ID confirmed|cancelled")
 if __name__=="__main__":
     try:main()
     except (OSError,ValueError,sqlite3.Error,subprocess.CalledProcessError) as e:sys.exit("操作失败 "+str(e))

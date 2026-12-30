@@ -19,6 +19,23 @@ import org.junit.Test
 
 class RoomQueuedDraftRepositoryTest {
     @Test
+    fun failedCleanupIsRetriedBeforeNextWriteWithoutRemovingReferences() = runTest {
+        val root = Files.createTempDirectory("attachment-retry").toFile()
+        try {
+            val dir = root.resolve("draft_attachments").resolve("a".repeat(64)).apply { mkdirs() }
+            val orphan = dir.resolve("orphan").apply { writeText("old") }
+            val keep = dir.resolve("keep").apply { writeText("current") }
+            assertTrue(!pruneAttachments(dir, setOf("keep")) { false })
+            assertTrue(orphan.exists())
+            assertTrue(pruneAttachments(dir, setOf("keep")))
+            assertTrue(!orphan.exists() && keep.exists())
+            val next = RoomDraftRepository(MemoryDraftDao(), root, Json, backgroundScope)
+            next.save(queuedDraft(listOf(UserInputPart.Text("next"))))
+            assertTrue(!dir.exists())
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test
     fun persistsRestoredQueueMessageAndAttachmentsAsOrdinaryDraft() = runTest {
         val directory = Files.createTempDirectory(Path.of("/tmp"), "codex-queued-draft-test-").toFile()
         val dao = MemoryDraftDao()

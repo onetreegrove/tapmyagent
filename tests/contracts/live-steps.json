@@ -1,0 +1,7 @@
+[
+  {"case":"2.43.1 public text","type":15,"hex":"a201060a0141420141","partial":false},
+  {"case":"unrelated tool","type":101,"hex":"ff","partial":false},
+  {"case":"unknown nested layout","type":15,"hex":"aa01030a0141","partial":true},
+  {"case":"divergent private text","type":15,"hex":"a201060a0141420143","partial":true},
+  {"case":"corrupt user payload","type":14,"hex":"ff","partial":true}
+]

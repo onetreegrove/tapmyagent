@@ -455,7 +455,8 @@ impl Agy {
         writable: bool,
     ) -> Result<(Value, String, Vec<Value>)> {
         let id = t["id"].as_str().context("桌面会话不可用")?;
-        let Value::Array(turns) = self.0.desktop.history(t)? else {
+        let (history, partial) = self.0.desktop.history_snapshot(t)?;
+        let Value::Array(turns) = history else {
             bail!("桌面历史无效")
         };
         let eligible = t["depth"] == 0
@@ -500,6 +501,9 @@ impl Agy {
                 result["desktopLive"] = live
             }
         }
+        if partial {
+            result["historyPartial"] = json!(true);
+        }
         result["thread"]["canAcceptDirectInput"] = json!(result["inputRevision"].is_string());
         // Hash the serialized snapshot without duplicating the entire history
         // on every subscription poll.
@@ -512,6 +516,7 @@ impl Agy {
                 &result["inputRevision"],
                 &turns,
                 &result["desktopLive"],
+                partial,
             ),
         )?;
         Ok((result, hex::encode(digest.finalize()), turns))

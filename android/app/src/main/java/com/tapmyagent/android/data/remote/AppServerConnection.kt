@@ -19,11 +19,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.onCompletion
-import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -67,7 +66,9 @@ class AppServerConnection internal constructor(
     private val eventConsumerActive = AtomicBoolean(false)
     private val receivedEvents = AtomicLong()
     private val deliveredEvents = AtomicLong()
-    private val eventChannel = Channel<ServerEvent>(capacity = EVENT_QUEUE_CAPACITY)
+    private data class QueuedEvent(val event: ServerEvent, val chars: Int)
+    private val queuedChars = AtomicLong()
+    private val eventChannel = Channel<QueuedEvent>(capacity = ACTIVE_EVENT_LIMIT)
     private val mutableStatus = MutableStateFlow<ConnectionStatus>(ConnectionStatus.Disconnected)
 
     private lateinit var webSocket: AppServerWebSocket
@@ -87,7 +88,11 @@ class AppServerConnection internal constructor(
 
     val events: Flow<ServerEvent> = eventChannel.receiveAsFlow()
         .onStart { eventConsumerActive.set(true) }
-        .onEach { deliveredEvents.incrementAndGet() }
+        .map { queued ->
+            queuedChars.addAndGet(-queued.chars.toLong())
+            deliveredEvents.incrementAndGet()
+            queued.event
+        }
         .onCompletion { eventConsumerActive.set(false) }
     val status: StateFlow<ConnectionStatus> = mutableStatus.asStateFlow()
 
@@ -300,20 +305,6 @@ class AppServerConnection internal constructor(
         }
     }
 
-    private fun awaitEventSpace(event: ServerEvent): Boolean = try {
-        runBlocking {
-            withTimeoutOrNull(EVENT_BACKPRESSURE_MILLIS) {
-                eventChannel.send(event)
-                true
-            } ?: false
-        }
-    } catch (_: kotlinx.coroutines.channels.ClosedSendChannelException) {
-        false
-    } catch (_: InterruptedException) {
-        Thread.currentThread().interrupt()
-        false
-    }
-
     private fun receive(text: String) {
         val message = try {
             json.parseToJsonElement(text).jsonObject
@@ -331,16 +322,18 @@ class AppServerConnection internal constructor(
             } else {
                 ServerEvent.Request(id, method, params)
             }
-            receivedEvents.incrementAndGet()
-            val delivery = eventChannel.trySend(event)
-            if (delivery.isFailure) {
-                // Java-WebSocket calls us on its reader thread, independently of the IO collector.
-                // At capacity, briefly slow the producer without dropping or reordering events.
-                if (!delivery.isClosed && eventConsumerActive.get() && awaitEventSpace(event)) return
-                failConnection(
-                    ProtocolException("服务端事件队列已满"),
-                    if (delivery.isClosed) "event_queue_closed" else "event_queue_full",
-                    "event_queue_capacity=$EVENT_QUEUE_CAPACITY",
+            // Never park the WebSocket reader behind the event collector. Keep FIFO ordering,
+            // and fail the whole connection on saturation so recovery fetches a fresh snapshot.
+            val count = receivedEvents.incrementAndGet() - deliveredEvents.get()
+            val limit = if (eventConsumerActive.get()) ACTIVE_EVENT_LIMIT else EVENT_QUEUE_CAPACITY
+            val chars = queuedChars.addAndGet(text.length.toLong())
+            if (count > limit || chars > MAX_QUEUED_CHARS ||
+                eventChannel.trySend(QueuedEvent(event, text.length)).isFailure
+            ) {
+                queuedChars.addAndGet(-text.length.toLong())
+                if (!closed.get() && !failed.get()) failConnection(
+                    ConnectionException("服务端事件队列已满"), "event_queue_full",
+                    "event_queue_capacity=$limit queued_chars=$chars",
                 )
             }
             return
@@ -462,6 +455,7 @@ class AppServerConnection internal constructor(
         const val MAX_OVERLOAD_ATTEMPTS = 3
         const val OVERLOAD_BASE_DELAY_MILLIS = 250L
         const val EVENT_QUEUE_CAPACITY = 256
-        const val EVENT_BACKPRESSURE_MILLIS = 1_000L
+        const val ACTIVE_EVENT_LIMIT = 2048
+        const val MAX_QUEUED_CHARS = 16L * 1024 * 1024
     }
 }

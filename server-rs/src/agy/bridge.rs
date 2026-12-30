@@ -553,6 +553,48 @@ printf '{"response":{}}\n'
             fs::read_to_string(api.with_extension("calls"))?,
             "send-message\n--as-user\n--model=pro\none\n测试文本\n"
         );
+        let second = reg.issue("operator")?;
+        let other = reg.claim(&second)?;
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../../../tests/contracts/receipts.json"))?;
+        for case in cases {
+            if case["restart"] == true {
+                delivery::init(&a.0.db.lock().unwrap())?;
+            }
+            let mut input = request.clone();
+            if let Some(patch) = case["patch"].as_object() {
+                input.as_object_mut().unwrap().extend(patch.clone());
+            }
+            if case["omitModel"] == true {
+                input.as_object_mut().unwrap().remove("model");
+            }
+            let who = if case["otherDevice"] == true {
+                other["token"].as_str().unwrap()
+            } else {
+                token
+            };
+            let result = a
+                .rpc(1, who, case["method"].as_str().unwrap(), input, true)
+                .await;
+            if case["expected"] == "error" {
+                assert!(result.is_err());
+            } else {
+                assert_eq!(result?["status"], case["expected"]);
+            }
+            let calls = fs::read_to_string(api.with_extension("calls"))?;
+            assert_eq!(
+                json!(calls.lines().filter(|s| *s == "send-message").count()),
+                case["sends"]
+            );
+        }
+        assert_eq!(
+            a.0.db.lock().unwrap().query_row(
+                "SELECT count(*) FROM agy_request WHERE created>0",
+                [],
+                |r| r.get::<_, i64>(0)
+            )?,
+            4
+        );
         reg.revoke(op["id"].as_str().unwrap())?;
         assert!(
             a.rpc(1, token, "message/receipt", request, true)

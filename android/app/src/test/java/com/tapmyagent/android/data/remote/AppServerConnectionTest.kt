@@ -266,6 +266,34 @@ class AppServerConnectionTest {
     }
 
     @Test
+    fun pausedCollectorDoesNotBlockRpcOrReorderApproval() = runTest {
+        val fixture = ConnectionFixture(coroutineContext)
+        try {
+            fixture.connection.connectTestRuntime()
+            val samples = List(20) {
+                val events = async(start = CoroutineStart.UNDISPATCHED) {
+                    fixture.connection.events.take(1025).toList()
+                }
+                val reply = async(start = CoroutineStart.UNDISPATCHED) { fixture.connection.request("thread/resume") }
+                val start = System.nanoTime()
+                repeat(1024) {
+                    if (it == 700) fixture.socket.receive(
+                        """{"id":91,"method":"item/commandExecution/requestApproval","params":{"threadId":"a"}}"""
+                    )
+                    fixture.socket.notifyEvent()
+                }
+                fixture.socket.respond(fixture.socket.requests.last(), JsonNull)
+                assertEquals(JsonNull, reply.await())
+                val elapsed = System.nanoTime() - start
+                assertTrue(events.await()[700] is ServerEvent.Request)
+                elapsed
+            }.sorted()
+            println("1024 paused events + RPC p95 ns=" + samples[18])
+            assertTrue(fixture.warnings.isEmpty())
+        } finally { fixture.connection.close() }
+    }
+
+    @Test
     fun restoreQueueOverflowReportsProgressAndInactiveConsumerOnce() = runTest {
         val fixture = ConnectionFixture(coroutineContext)
         try {

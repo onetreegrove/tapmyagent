@@ -70,16 +70,12 @@ class AgentRepository internal constructor(
     private val conversationLocks = ConversationLocks<ConversationKey>()
     private val conversations = ConcurrentHashMap<ConversationKey, MutableStateFlow<ConversationState>>()
     private val conversationLeases = ConversationLeaseRegistry<ConversationKey>()
-    private val pendingResumeGoalSnapshots = ConcurrentHashMap.newKeySet<ConversationKey>()
+    private val runtime = ConversationRuntime()
     private val pendingItemUpdates = ConcurrentHashMap<ItemRoute, MutableList<PendingItemUpdate>>()
     private val pendingRequestRoutes = ConcurrentHashMap<String, PendingRequestRoute>()
     private val asyncQuestionNotifications = AsyncQuestionNotifications()
     private val conversationEventBuffers = ConcurrentHashMap<ConversationKey, ConversationEventBuffer>()
     private val terminals = BackgroundTerminalSync<ConversationKey>()
-    private val historyPagingMutexes = ConcurrentHashMap<ConversationKey, Mutex>()
-    private val subAgentMonitors = ConcurrentHashMap<ConversationKey, CopyOnWriteArraySet<SubAgentMonitor>>()
-    private val runtimeQueueRefreshes = ConcurrentHashMap<ConversationKey, RuntimeQueueRefresh>()
-    private val goalRevisions = ConcurrentHashMap<ConversationKey, AtomicLong>()
     private val mutableConnectionStatuses = MutableStateFlow<Map<String, ConnectionStatus>>(emptyMap())
     private val mutableThreadRevisions = MutableStateFlow<Map<String, Long>>(emptyMap())
     private val mutableFeatureRevisions = MutableStateFlow<Map<String, Long>>(emptyMap())
@@ -229,7 +225,7 @@ class AgentRepository internal constructor(
         pendingItemUpdates.keys.removeIf { it.serverId == serverId }
         conversationEventBuffers.keys.removeIf { it.serverId == serverId }
         terminals.buffers.keys.removeIf { it.serverId == serverId }
-        historyPagingMutexes.keys.removeIf { it.serverId == serverId }
+        runtime.forgetServer(serverId)
         mutableThreadAttention.update { it - serverId }
         serverStore.tasks.clear(serverId)
         cache.clear(serverId, forget = true)
@@ -397,7 +393,7 @@ class AgentRepository internal constructor(
                 ProtocolMapper.threadTurnPage(api(serverId).listThreadTurns(threadId, limit = 1))
                     .data.singleOrNull()?.status
         })
-        subAgentMonitors.compute(key) { _, monitors ->
+        runtime.subAgentMonitors.compute(key) { _, monitors ->
             (monitors ?: CopyOnWriteArraySet()).also { it.add(monitor) }
         }
         try {
@@ -407,7 +403,7 @@ class AgentRepository internal constructor(
             }
             monitor.state.collect { send(it) }
         } finally {
-            subAgentMonitors.computeIfPresent(key) { _, monitors ->
+            runtime.subAgentMonitors.computeIfPresent(key) { _, monitors ->
                 monitors.apply { remove(monitor) }.takeIf { it.isNotEmpty() }
             }
             monitor.close()
@@ -415,7 +411,7 @@ class AgentRepository internal constructor(
     }
 
     fun refreshSubAgents(serverId: String, threadId: String) {
-        subAgentMonitors[ConversationKey(serverId, threadId)]?.forEach(SubAgentMonitor::refresh)
+        runtime.subAgentMonitors[ConversationKey(serverId, threadId)]?.forEach(SubAgentMonitor::refresh)
     }
 
     fun refreshRuntimeQueue(serverId: String, threadId: String) {
@@ -477,62 +473,8 @@ class AgentRepository internal constructor(
     suspend fun loadOlderConversationTurns(serverId: String, threadId: String): Boolean {
         val key = ConversationKey(serverId, threadId)
         val state = requireConversation(serverId, threadId)
-        val pagingMutex = historyPagingMutexes.computeIfAbsent(key) { Mutex() }
-        return pagingMutex.withLock {
-            val cursor = state.value.history.olderTurnsCursor ?: return@withLock false
-            state.updateState { current ->
-                current.copy(
-                    history = current.history.copy(
-                        isLoadingOlderTurns = true,
-                        olderTurnsError = null,
-                    ),
-                )
-            }
-            try {
-                val api = api(serverId)
-                val page = ProtocolMapper.threadTurnPage(api.listThreadTurns(threadId, cursor))
-                if (page.nextCursor != null && page.nextCursor == cursor) {
-                    throw ProtocolException("thread/turns/list 返回了未推进的游标")
-                }
-                val olderPageTurns = page.data.asReversed()
-                var inserted = false
-                state.updateState { current ->
-                    if (current.history.olderTurnsCursor != cursor) return@updateState current
-                    val loadedTurnIds = current.history.turns.mapTo(mutableSetOf(), ConversationTurn::id)
-                    val olderTurns = olderPageTurns.filter { it.id !in loadedTurnIds }
-                    inserted = olderTurns.isNotEmpty()
-                    current.copy(
-                        history = current.history.copy(
-                            turns = olderTurns + current.history.turns,
-                            olderTurnsCursor = page.nextCursor,
-                            isLoadingOlderTurns = false,
-                            olderTurnsError = null,
-                        ),
-                    )
-                }
-                inserted
-            } catch (error: CancellationException) {
-                state.updateState { current ->
-                    current.copy(
-                        history = current.history.copy(isLoadingOlderTurns = false),
-                    )
-                }
-                throw error
-            } catch (error: Throwable) {
-                state.updateState { current ->
-                    if (current.history.olderTurnsCursor != cursor) {
-                        current
-                    } else {
-                        current.copy(
-                            history = current.history.copy(
-                                isLoadingOlderTurns = false,
-                                olderTurnsError = error.toUserFacingError("无法加载更早内容"),
-                            ),
-                        )
-                    }
-                }
-                false
-            }
+        return runtime.loadOlder(key, state) { cursor ->
+            ProtocolMapper.threadTurnPage(api(serverId).listThreadTurns(threadId, cursor))
         }
     }
 
@@ -850,10 +792,7 @@ class AgentRepository internal constructor(
         cache.remove(serverId, threadId)
         val key = ConversationKey(serverId, threadId)
         conversations.remove(key)
-        removePendingItemUpdates(key)
-        conversationEventBuffers.remove(key)
-        terminals.buffers.remove(key)
-        historyPagingMutexes.remove(key)
+        releaseRuntime(key)
         bumpThreadRevision(serverId)
     }
 
@@ -878,10 +817,7 @@ class AgentRepository internal constructor(
         cache.remove(serverId, threadId)
         val key = ConversationKey(serverId, threadId)
         conversations.remove(key)
-        removePendingItemUpdates(key)
-        conversationEventBuffers.remove(key)
-        terminals.buffers.remove(key)
-        historyPagingMutexes.remove(key)
+        releaseRuntime(key)
         removePendingRequests(serverId, threadId)
         bumpThreadRevision(serverId)
     }
@@ -918,7 +854,7 @@ class AgentRepository internal constructor(
         if (!awaitServer(serverId).engine.capabilities.runtimeTools) return null
         val targetApi = api(serverId)
         val key = ConversationKey(serverId, threadId)
-        val revisions = goalRevisions.computeIfAbsent(key) { AtomicLong() }
+        val revisions = runtime.goalRevisions.computeIfAbsent(key) { AtomicLong() }
         val revision = revisions.incrementAndGet()
         val response = targetApi.request(
             StableRpcMethod.THREAD_GOAL_GET,
@@ -926,7 +862,7 @@ class AgentRepository internal constructor(
         ).jsonObject
         val goal = (response["goal"] as? JsonObject)?.let(ProtocolMapper::threadGoal)
         applyGoalResponse(key, revisions, revision, goal)
-        return if (revisions.get() == revision) goal else conversations[key]?.value?.goal
+        return if (runtime.isCurrent(key, revisions, revision)) goal else conversations[key]?.value?.goal
     }
 
     suspend fun setGoal(
@@ -940,7 +876,7 @@ class AgentRepository internal constructor(
         require(objective.isNotBlank()) { "目标不能为空" }
         val targetApi = api(serverId)
         val key = ConversationKey(serverId, threadId)
-        val revisions = goalRevisions.computeIfAbsent(key) { AtomicLong() }
+        val revisions = runtime.goalRevisions.computeIfAbsent(key) { AtomicLong() }
         val revision = revisions.incrementAndGet()
         val response = targetApi.request(
             StableRpcMethod.THREAD_GOAL_SET,
@@ -960,7 +896,7 @@ class AgentRepository internal constructor(
         conversations[ConversationKey(serverId, threadId)]?.value?.checkWriterAvailable()
         val targetApi = api(serverId)
         val key = ConversationKey(serverId, threadId)
-        val revisions = goalRevisions.computeIfAbsent(key) { AtomicLong() }
+        val revisions = runtime.goalRevisions.computeIfAbsent(key) { AtomicLong() }
         val revision = revisions.incrementAndGet()
         targetApi.request(
             StableRpcMethod.THREAD_GOAL_CLEAR,
@@ -971,7 +907,7 @@ class AgentRepository internal constructor(
 
     private fun applyGoalResponse(key: ConversationKey, revisions: AtomicLong, revision: Long, goal: ThreadGoal?) {
         conversations[key]?.updateState { current ->
-            if (revisions.get() != revision) current else current.copy(
+            if (!runtime.isCurrent(key, revisions, revision)) current else current.copy(
                 goal = goal,
                 goalLoaded = true,
                 runtimeStatus = current.runtimeStatus.reduce(RuntimeStatusEvent.GoalSynced),
@@ -1007,15 +943,17 @@ class AgentRepository internal constructor(
                 buildJsonObject { put("threadId", key.threadId) },
             )
         }
-        conversations.remove(key, conversation)
-        pendingResumeGoalSnapshots.remove(key)
+        if (conversationLeases.isHeld(key) || conversation.value.requiresRuntimeRetention ||
+            !conversations.remove(key, conversation)) return
+        releaseRuntime(key)
+        removePendingRequests(key.serverId, key.threadId)
+    }
+
+    private fun releaseRuntime(key: ConversationKey) {
+        runtime.release(key)
         removePendingItemUpdates(key)
         conversationEventBuffers.remove(key)
         terminals.buffers.remove(key)
-        historyPagingMutexes.remove(key)
-        runtimeQueueRefreshes.remove(key)?.revision?.incrementAndGet()
-        goalRevisions.remove(key)?.incrementAndGet()
-        removePendingRequests(key.serverId, key.threadId)
     }
 
     fun clearConversationError(serverId: String, threadId: String) {
@@ -1221,12 +1159,10 @@ class AgentRepository internal constructor(
 
     private fun clearConnectionState(serverId: String) {
         asyncQuestionNotifications.clearServer(serverId)
-        goalRevisions.filterKeys { it.serverId == serverId }.values.forEach { it.incrementAndGet() }
-        pendingResumeGoalSnapshots.removeIf { it.serverId == serverId }
+        runtime.disconnect(serverId)
         clearServerPendingRequests(serverId)
-        conversations.entries.filter { it.key.serverId == serverId }.forEach { (key, state) ->
-            runtimeQueueRefreshes[key]?.revision?.incrementAndGet()
-            state.updateState { it.copy(runtimeStatus = it.runtimeStatus.markStale()) }
+        conversations.entries.filter { it.key.serverId == serverId }.forEach { (_, state) ->
+            state.updateState { it.disconnected() }
         }
     }
 
@@ -1250,9 +1186,8 @@ class AgentRepository internal constructor(
                         if (status is ConnectionStatus.Connected) {
                             requestRuntimeQueueRefresh(key)
                         } else {
-                            goalRevisions[key]?.incrementAndGet()
-                            runtimeQueueRefreshes[key]?.revision?.incrementAndGet()
-                            state.updateState { it.copy(runtimeStatus = it.runtimeStatus.markStale()) }
+                            runtime.invalidate(key)
+                            state.updateState { it.disconnected() }
                         }
                     }
                 }
@@ -1380,7 +1315,7 @@ class AgentRepository internal constructor(
 
     private fun handleNotification(serverId: String, method: String, params: JsonObject) {
         ProtocolMapper.subAgentEvent(method, params)?.let { event ->
-            subAgentMonitors.entries.filter { it.key.serverId == serverId }
+            runtime.subAgentMonitors.entries.filter { it.key.serverId == serverId }
                 .forEach { (_, monitors) -> monitors.forEach { it.accept(event) } }
         }
         val notification = ProtocolMapper.notification(serverId, method, params)
@@ -1392,7 +1327,7 @@ class AgentRepository internal constructor(
         val threadId = notification.threadId ?: return
         val key = ConversationKey(serverId, threadId)
         if (notification.conversationEvent is ConversationEvent.GoalChanged) {
-            goalRevisions.computeIfAbsent(key) { AtomicLong() }.incrementAndGet()
+            runtime.goalRevisions.computeIfAbsent(key) { AtomicLong() }.incrementAndGet()
         }
         RuntimeStatusMapper.notification(method, params)?.let { runtimeEvent ->
             conversations[key]?.updateState { it.copy(runtimeStatus = it.runtimeStatus.reduce(runtimeEvent)) }
@@ -1456,18 +1391,12 @@ class AgentRepository internal constructor(
                 state?.updateState { current ->
                     current.reduceConversationEvent(event)
                 }
-                pendingResumeGoalSnapshots.remove(key)
-                removePendingItemUpdates(key)
-                conversationEventBuffers.remove(key)
-                terminals.buffers.remove(key)
-                historyPagingMutexes.remove(key)
-                runtimeQueueRefreshes.remove(key)?.revision?.incrementAndGet()
-                goalRevisions.remove(key)?.incrementAndGet()
+                releaseRuntime(key)
                 conversations.remove(key)
             }
 
             is ConversationEvent.GoalChanged -> {
-                val announce = !pendingResumeGoalSnapshots.remove(key)
+                val announce = !runtime.pendingResumeGoalSnapshots.remove(key)
                 state?.updateState { current ->
                     current.reduceConversationEvent(event, announceGoal = announce)
                 }
@@ -1635,7 +1564,7 @@ class AgentRepository internal constructor(
                 },
             )
         } catch (error: Throwable) {
-            pendingResumeGoalSnapshots.remove(key)
+            runtime.pendingResumeGoalSnapshots.remove(key)
             throw error
         }
     }
@@ -1654,12 +1583,12 @@ class AgentRepository internal constructor(
             val targetApi = restoring?.let { AppServerApi(it) } ?: api(key.serverId)
             val server = awaitServer(key.serverId)
             val metadata = try {
-                pendingResumeGoalSnapshots.add(key)
+                runtime.pendingResumeGoalSnapshots.add(key)
                 targetApi.resumeThread(key.threadId)
             } catch (error: RpcException) {
-                pendingResumeGoalSnapshots.remove(key)
+                runtime.pendingResumeGoalSnapshots.remove(key)
                 if (!error.isWriterConflict(key.threadId)) throw error
-                runtimeQueueRefreshes[key]?.revision?.incrementAndGet()
+                runtime.queueRefreshes[key]?.revision?.incrementAndGet()
                 removePendingRequests(key.serverId, key.threadId)
                 removePendingItemUpdates(key)
                 state.updateState { it.asLockedSnapshot(System.currentTimeMillis()) }
@@ -1676,7 +1605,8 @@ class AgentRepository internal constructor(
                 val next = current.withRefreshedConversation(snapshot.toConversationState(server)).copy(errorMessage = null)
                 if (!server.engine.capabilities.runtimeTools) {
                     val revision = metadata.optionalString("inputRevision").takeIf { server.engine.capabilities.receipts }
-                    next.copy(desktopLive = metadata.desktopLive().takeIf { server.engine.capabilities.desktopControl },
+                    next.copy(errorMessage = metadata.historyWarning(),
+                        desktopLive = metadata.desktopLive().takeIf { server.engine.capabilities.desktopControl },
                         desktopModel = metadata.optionalString("desktopModel").takeIf { server.engine.capabilities.desktopQuota },
                         desktopQueue = metadata["desktopQueue"] == JsonPrimitive(true), inputRevision = revision, canAcceptDirectInput = revision != null && next.canAcceptDirectInput == true)
                 } else next
@@ -1697,7 +1627,7 @@ class AgentRepository internal constructor(
                         current.desktopLive?.label ?: if (stopped) "桌面任务已终止" else "桌面任务已结束", status,
                     ))
                 }
-                pendingResumeGoalSnapshots.remove(key)
+                runtime.pendingResumeGoalSnapshots.remove(key)
                 terminals.cancelBackgroundTerminalRefresh(key, backgroundRefresh)
                 return
             }
@@ -1712,12 +1642,12 @@ class AgentRepository internal constructor(
                 result = backgroundTerminals,
             )
         } catch (error: CancellationException) {
-            pendingResumeGoalSnapshots.remove(key)
+            runtime.pendingResumeGoalSnapshots.remove(key)
             terminals.cancelBackgroundTerminalRefresh(key, backgroundRefresh)
             completeConversationRefresh(key, state, buffer) { it }
             throw error
         } catch (error: Throwable) {
-            pendingResumeGoalSnapshots.remove(key)
+            runtime.pendingResumeGoalSnapshots.remove(key)
             terminals.cancelBackgroundTerminalRefresh(key, backgroundRefresh)
             completeConversationRefresh(key, state, buffer) { current ->
                 current.copy(errorMessage = error.toUserFacingError("刷新会话失败"))
@@ -1731,13 +1661,15 @@ class AgentRepository internal constructor(
         if (connections.current(key.serverId)?.connection?.capabilities?.runtimeTools != true) return
         val state = conversations[key] ?: return
         if (state.value.needsSync || state.value.lockedSnapshotAt != null || conversationEventBuffers.containsKey(key)) return
-        val refresh = runtimeQueueRefreshes.computeIfAbsent(key) { RuntimeQueueRefresh() }
+        val refresh = runtime.queueRefreshes.computeIfAbsent(key) { RuntimeQueueRefresh() }
         val revision = refresh.revision.incrementAndGet()
+        fun obsolete() = runtime.queueRefreshes[key] !== refresh || revision != refresh.revision.get() ||
+            conversations[key] !== state
         applicationScope.launch {
             refresh.mutex.withLock {
-                if (revision != refresh.revision.get()) return@withLock
+                if (obsolete()) return@withLock
                 conversations[key]?.updateState {
-                    if (revision != refresh.revision.get()) it else
+                    if (obsolete()) it else
                         it.copy(runtimeStatus = it.runtimeStatus.reduce(RuntimeStatusEvent.QueueChanged))
                 }
                 val result = runSuspendCatching {
@@ -1754,9 +1686,9 @@ class AgentRepository internal constructor(
                     entries
                 }
                 // 通知触发了更新读取或连接已断开时，丢弃此请求的旧结果
-                if (revision != refresh.revision.get()) return@withLock
+                if (obsolete()) return@withLock
                 conversations[key]?.updateState { current ->
-                    if (revision != refresh.revision.get()) return@updateState current
+                    if (obsolete()) return@updateState current
                     val queue = result.fold(
                         onSuccess = { RuntimeInputQueue(entries = it) },
                         onFailure = {
@@ -1771,11 +1703,6 @@ class AgentRepository internal constructor(
                 }
             }
         }
-    }
-
-    private class RuntimeQueueRefresh {
-        val mutex = Mutex()
-        val revision = AtomicLong()
     }
 
     private fun applyBackgroundTerminalChange(
@@ -1994,7 +1921,6 @@ class AgentRepository internal constructor(
         is PendingServerRequest.Permissions -> "权限请求等待处理"
     }
 
-    private data class ConversationKey(val serverId: String, val threadId: String)
 
     private data class ItemRoute(
         val serverId: String,

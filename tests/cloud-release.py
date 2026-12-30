@@ -47,9 +47,21 @@ class CloudRelease(unittest.TestCase):
                 for f in ("Cargo.toml", "Cargo.lock"):
                     self.assertIn(f'name = "tapmyagent"\nversion = "{name}"', (tree / "server-rs" / f).read_text())
                 gradle = (tree / "android/app/build.gradle.kts").read_text()
-                self.assertIn(f"versionCode = {code}\n", gradle)
-                self.assertIn(f'versionName = "{name.split("-")[0]}"', gradle)
-                self.assertEqual('versionNameSuffix = "-rc.1"' in gradle, "-rc." in name)
+                self.assertEqual(gradle, (root / "android/app/build.gradle.kts").read_text())
+                badging = f"package: name='com.tapmyagent.android' versionCode='{code}' versionName='{name}'"
+                self.assertEqual(release["check_apk"](badging, tree, tag), name)
+                with self.assertRaises(ValueError):
+                    release["check_apk"](badging.replace(name, "0.0.0"), tree)
+                with self.assertRaises(ValueError):
+                    release["check_apk"](badging.replace(str(code), "35"), tree)
+                with self.assertRaises(ValueError):
+                    release["check_apk"](badging, tree, "v1.0.0")
+
+    def test_local_version(self):
+        fields = json.loads((root / "android/release-version.json").read_text())
+        self.assertEqual(fields, release["android_version"](fields["tag"]))
+        self.assertIn(f'name = "tapmyagent"\nversion = "{fields["versionName"]}"',
+                      (root / "server-rs/Cargo.toml").read_text())
 
     def test_bundle(self):
         import zipfile

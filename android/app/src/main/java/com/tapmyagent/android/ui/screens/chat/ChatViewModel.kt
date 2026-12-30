@@ -444,9 +444,12 @@ class ChatViewModel(
         mutableState.update { it.copy(isSendingDraft = true) }
         viewModelScope.launch {
             runSuspendCatching {
-                outbox.enqueue(item)
-                if (phrase == null && state.value.draft == draft) {
-                    updateDraft { it.copy(message = "", inputRevision = null) }
+                val result = runSuspendCatching { outbox.enqueue(item) }
+                val latest = state.value.draft
+                val next = latest.afterDesktopEnqueue(draft, phrase != null, result.isSuccess)
+                result.getOrThrow()
+                if (next !== latest) {
+                    updateDraft { if (it === latest) next else it }
                     flushDraft()
                 }
             }.onFailure(::showError)

@@ -1,6 +1,6 @@
 use crate::{activity, desktop::Desktop, engines::Engines};
 use crate::{codex, private, registry::Registry};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -31,6 +31,9 @@ use tokio_tungstenite::{
         protocol::{CloseFrame, WebSocketConfig, frame::coding::CloseCode},
     },
 };
+
+mod diagnostics;
+use diagnostics::{Counters, Outcome, Upstream};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 type Client = WebSocketStream<tokio_rustls::server::TlsStream<TcpStream>>;
@@ -138,6 +141,7 @@ async fn serve(
     let handshakes = Arc::new(Semaphore::new(32));
     let mut parent = BufReader::new(tokio::io::stdin()).lines();
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let mut counters = Counters::default();
     let mut tasks = JoinSet::new();
     let mut peer = 0;
     loop {
@@ -145,20 +149,29 @@ async fn serve(
             _ = parent.next_line(),if isolated=> break,
             _ = term.recv()=>break,
             _ = tokio::signal::ctrl_c()=>break,
-            _ = tasks.join_next(),if !tasks.is_empty()=>continue,
+            Some(done) = tasks.join_next(),if !tasks.is_empty()=>{
+                counters.record(done.unwrap_or(Outcome::Task));
+                continue
+            },
             pair = listener.accept() => pair?,
         };
         let Ok(permit) = handshakes.clone().try_acquire_owned() else {
+            counters.record(Outcome::Capacity);
             continue;
         };
         let state = state.clone();
         let slots = slots.clone();
         peer += 1;
         tasks.spawn(async move {
-            let established = timeout(TIMEOUT, handshake(tcp, &state, &slots)).await;
+            let mut phase = Outcome::Handshake;
+            let established = timeout(TIMEOUT, handshake(tcp, &state, &slots, &mut phase)).await;
             drop(permit);
-            if let Ok(Ok((ws, session, _slot))) = established {
-                let _ = run(ws, session, &state, peer).await;
+            match established {
+                Err(_) => Outcome::Timeout,
+                Ok(Err(_)) => phase,
+                Ok(Ok((ws, session, _slot))) => run(ws, session, &state, peer)
+                    .await
+                    .unwrap_or_else(|err| Outcome::classify(&err)),
             }
         });
     }
@@ -202,6 +215,7 @@ async fn handshake(
     tcp: TcpStream,
     state: &State,
     slots: &Arc<Semaphore>,
+    phase: &mut Outcome,
 ) -> Result<(Client, Session, tokio::sync::OwnedSemaphorePermit)> {
     tcp.set_nodelay(true)?;
     let tls = state.tls.accept(tcp).await?;
@@ -215,9 +229,14 @@ async fn handshake(
         tls,
         |req: &Request, res: Response| {
             let reject = |status| Response::builder().status(status).body(None).unwrap();
-            let session =
-                tokio::task::block_in_place(|| authorize(req, state)).map_err(|_| reject(401))?;
-            let slot = slots.clone().try_acquire_owned().map_err(|_| reject(503))?;
+            let session = tokio::task::block_in_place(|| authorize(req, state)).map_err(|_| {
+                *phase = Outcome::Authorization;
+                reject(401)
+            })?;
+            let slot = slots.clone().try_acquire_owned().map_err(|_| {
+                *phase = Outcome::Capacity;
+                reject(503)
+            })?;
             accepted = Some((session, slot));
             Ok(res)
         },
@@ -232,7 +251,7 @@ async fn send(ws: &mut Client, raw: String) -> Result<()> {
     timeout(TIMEOUT, ws.send(Message::Text(raw))).await??;
     Ok(())
 }
-async fn close(ws: &mut Client, code: CloseCode, reason: &'static str) -> Result<()> {
+async fn close(ws: &mut Client, code: CloseCode, reason: &'static str) -> Result<Outcome> {
     timeout(
         TIMEOUT,
         ws.close(Some(CloseFrame {
@@ -241,7 +260,12 @@ async fn close(ws: &mut Client, code: CloseCode, reason: &'static str) -> Result
         })),
     )
     .await??;
-    Ok(())
+    Ok(match reason {
+        "revoked" | "expired" => Outcome::Authorization,
+        "idle" => Outcome::Timeout,
+        "sync unavailable" | "engine unavailable" => Outcome::Upstream,
+        _ => Outcome::Protocol,
+    })
 }
 async fn optional<T>(v: &mut Option<T>) -> &mut T {
     match v {
@@ -328,13 +352,13 @@ enum Event {
     Codex(Option<tokio_tungstenite::tungstenite::Result<Message>>),
     Android(Option<tokio_tungstenite::tungstenite::Result<Message>>),
 }
-async fn run(mut ws: Client, mut s: Session, state: &State, id: u64) -> Result<()> {
+async fn run(mut ws: Client, mut s: Session, state: &State, id: u64) -> Result<Outcome> {
     let engines = &state.engines;
     let engine = s.route.strip_prefix("/engines/");
     let is_codex = engine == Some("codex");
     let sample = engine == Some("another-agent");
     let mut up = if is_codex {
-        Some(codex::connect(&engines.shared).await?)
+        Some(codex::connect(&engines.shared).await.context(Upstream)?)
     } else {
         None
     };
@@ -416,16 +440,18 @@ async fn run(mut ws: Client, mut s: Session, state: &State, id: u64) -> Result<(
                 q["id"] = json!(private_id);
                 if let Some(up) = &mut up {
                     pending.insert(private_id, sender);
-                    timeout(TIMEOUT, up.send(Message::Text(q.to_string()))).await??;
+                    timeout(TIMEOUT, up.send(Message::Text(q.to_string())))
+                        .await?
+                        .context(Upstream)?;
                 } else {
                     peer.request(s.token.clone(), q, ResponseTarget::Private(sender))?
                 }
             }
             Event::Codex(event) => {
-                let raw = match event.transpose()? {
+                let raw = match event.transpose().context(Upstream)? {
                     Some(Message::Text(raw)) => raw,
                     Some(Message::Ping(_)) => {
-                        up.as_mut().unwrap().flush().await?;
+                        up.as_mut().unwrap().flush().await.context(Upstream)?;
                         continue;
                     }
                     Some(Message::Pong(_)) => continue,
@@ -463,7 +489,7 @@ async fn run(mut ws: Client, mut s: Session, state: &State, id: u64) -> Result<(
                     Some(Message::Binary(_)) => {
                         return close(&mut ws, CloseCode::Policy, "expired").await;
                     }
-                    _ => return Ok(()),
+                    _ => return Ok(Outcome::Closed),
                 };
                 if !is_codex && raw.encode_utf16().count() > 65536 {
                     return close(&mut ws, CloseCode::Policy, "bad request").await;
@@ -490,7 +516,9 @@ async fn run(mut ws: Client, mut s: Session, state: &State, id: u64) -> Result<(
                     if method == "initialized" {
                         ready = true
                     }
-                    timeout(TIMEOUT, up.send(Message::Text(raw))).await??;
+                    timeout(TIMEOUT, up.send(Message::Text(raw)))
+                        .await?
+                        .context(Upstream)?;
                     continue;
                 }
                 let result = match (s.route.as_str(), method) {

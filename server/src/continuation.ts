@@ -31,6 +31,10 @@ export class Continuation {
             CREATE TABLE IF NOT EXISTS agy_request(
             device TEXT, client TEXT, model TEXT, created INTEGER NOT NULL, failure TEXT,
             PRIMARY KEY(device,client));
+            CREATE TRIGGER IF NOT EXISTS agy_cancel_time AFTER INSERT ON agy_delivery
+            WHEN NEW.status='cancelled' BEGIN
+                INSERT INTO agy_request(device,client,created) VALUES(NEW.device,NEW.client,unixepoch());
+            END;
             CREATE UNIQUE INDEX IF NOT EXISTS agy_inflight ON agy_delivery(thread)
                 WHERE status IN ('sending','submitted','unknown');`);
         // An interrupted dispatch may already have reached the desktop. Never replay it.
