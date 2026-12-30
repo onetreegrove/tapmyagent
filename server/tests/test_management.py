@@ -84,10 +84,12 @@ class ManagementTest(unittest.TestCase):
     def test_unknown_receipt_requires_stopped_gateway(self):
         with closing(sqlite3.connect(self.db)) as db:
             self.db.chmod(0o600)
-            db.executescript("CREATE TABLE agy_delivery(client,status); INSERT INTO agy_delivery VALUES('a','unknown');")
-            args = ["agy-resolve","a","cancelled"]
+            db.executescript("CREATE TABLE agy_delivery(device,client,status); INSERT INTO agy_delivery VALUES('d1','a','unknown'),('d2','a','unknown');")
+            args = ["agy-resolve","d1","a","cancelled"]
             with self.assertRaises(SystemExit):
                 self.manage(args)
             self.manage.__globals__.update(active=lambda:False)
             self.manage(args)
-            self.assertEqual(db.execute("SELECT status FROM agy_delivery").fetchone(),("cancelled",))
+            self.assertEqual(db.execute("SELECT status FROM agy_delivery ORDER BY device").fetchall(),[("cancelled",),("unknown",)])
+            with self.assertRaises(SystemExit):
+                self.manage(["agy-resolve","a","cancelled"])

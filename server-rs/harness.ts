@@ -14,7 +14,7 @@ export function isolatedRegistry(){
 
 export async function rustGateway(dir:string, synthetic?:()=>Promise<void>){
     const child=Bun.spawn([join(import.meta.dir,"target/debug/tapmyagent"),"--isolated",dir,
-        "serve",tlsDirectory,shared,synthetic?dir:desktopHome,desktopPlist,desktopVersion,
+        "serve",synthetic ? process.env.TMA_TEST_TLS ?? tlsDirectory : tlsDirectory,shared,synthetic?dir:desktopHome,desktopPlist,desktopVersion,
         synthetic?"synthetic":"desktop"],{stdin:"pipe",stdout:"pipe",stderr:"inherit"});
     const started=Promise.withResolvers<number>();
     const output=(async()=>{

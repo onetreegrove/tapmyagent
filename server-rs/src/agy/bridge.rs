@@ -466,6 +466,33 @@ printf '{"response":{}}\n'
                 .await?["status"],
             "submitted"
         );
+        for changed in [Some("flash"), None] {
+            let mut retry = request.clone();
+            retry.as_object_mut().unwrap().remove("model");
+            if let Some(model) = changed {
+                retry["model"] = json!(model);
+            }
+            assert!(
+                a.rpc(1, token, "message/submit", retry, true)
+                    .await
+                    .is_err()
+            );
+        }
+        summary.execute_batch("ALTER TABLE conversations_fts RENAME TO unavailable")?;
+        assert_eq!(
+            a.rpc(1, token, "message/receipt", request.clone(), true)
+                .await?["status"],
+            "submitted"
+        );
+        assert_eq!(
+            a.0.db
+                .lock()
+                .unwrap()
+                .query_row("SELECT failure FROM agy_request", [], |r| r
+                    .get::<_, String>(0))?,
+            "desktop_read"
+        );
+        summary.execute_batch("ALTER TABLE unavailable RENAME TO conversations_fts")?;
         let mut duplicate = request.clone();
         duplicate["clientId"] = json!(Uuid::new_v4().to_string());
         assert_eq!(
@@ -498,6 +525,25 @@ printf '{"response":{}}\n'
         summary.execute_batch(
             "UPDATE conversations_fts SET user_body='测试文本' WHERE chunk_index=1",
         )?;
+        // Force a failed confirmation before retrying the read, never the send.
+        a.0.db.lock().unwrap().execute_batch("CREATE TRIGGER blocked BEFORE UPDATE ON agy_delivery BEGIN SELECT RAISE(ABORT,'busy'); END;")?;
+        assert!(
+            a.rpc(1, token, "message/receipt", request.clone(), true)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            a.0.db
+                .lock()
+                .unwrap()
+                .query_row("SELECT failure FROM agy_request", [], |r| r
+                    .get::<_, String>(0))?,
+            "receipt_write"
+        );
+        a.0.db
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TRIGGER blocked")?;
         assert_eq!(
             a.rpc(1, token, "message/receipt", request.clone(), true)
                 .await?["status"],

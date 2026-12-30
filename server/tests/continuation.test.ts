@@ -124,3 +124,38 @@ test("model selection is negotiated and pending work reconciles without manual c
     expect(reg.db.query("SELECT status FROM agy_delivery").get()).toEqual({status:"confirmed"});
     expect(calls.length).toBe(1);
 });
+
+test("model is part of request identity across restart, including model omission",async()=>{
+    const {bridge,send,params,reg,desktop,device,calls}=setup();
+    bridge.models=true;
+    const chosen={...params,model:"pro"};
+    expect(send(chosen).status).toBe("sending");
+    await Bun.sleep(5);
+    const restarted=new Continuation(reg.db,desktop,bridge);
+    const retry=(p:any)=>restarted.rpc(device,"message/submit",p);
+    expect(retry(chosen).status).toBe("confirmed");
+    expect(()=>retry(params)).toThrow();
+    expect(()=>retry({...chosen,model:"flash"})).toThrow();
+    reg.db.run("DELETE FROM agy_request");
+    expect(()=>retry(chosen)).toThrow();
+    expect(restarted.rpc(device,"message/receipt",params).status).toBe("confirmed");
+    expect(calls).toHaveLength(1);
+});
+
+test("read and write failures are distinguishable and recovery never replays",async()=>{
+    const {send,params,reg,desktop,device,calls,bridge,summary}=setup();
+    expect(send(params).status).toBe("sending");
+    await Bun.sleep(5);
+    const restarted=new Continuation(reg.db,desktop,bridge);
+    const check=()=>restarted.rpc(device,"message/receipt",params);
+    summary.exec("ALTER TABLE conversations_fts RENAME TO unavailable");
+    expect(check().status).toBe("submitted");
+    expect(reg.db.query("SELECT failure FROM agy_request").get()).toEqual({failure:"desktop_read"});
+    summary.exec("ALTER TABLE unavailable RENAME TO conversations_fts");
+    reg.db.exec("CREATE TRIGGER blocked BEFORE UPDATE ON agy_delivery BEGIN SELECT RAISE(ABORT,'busy'); END;");
+    expect(check).toThrow();
+    expect(reg.db.query("SELECT failure FROM agy_request").get()).toEqual({failure:"receipt_write"});
+    reg.db.exec("DROP TRIGGER blocked");
+    expect(check().status).toBe("confirmed");
+    expect(calls).toHaveLength(1);
+});

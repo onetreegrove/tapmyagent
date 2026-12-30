@@ -84,9 +84,9 @@ export PATH="$HOME/.local/bin:$PATH"
 | `tapmyagent agy-hooks-disable` | 关闭本轮控制并移除本项目的 Hook，保留续聊和配对。 |
 | `tapmyagent agy-enable` | 注册并启用桌面续聊扩展。需要先启动网关。 |
 | `tapmyagent agy-disable` | 停用并移除本扩展。不会取消已提交给桌面的任务。 |
-| `tapmyagent agy-pending` | 列出待核对的消息 ID、会话前缀和状态。 |
-| `tapmyagent agy-resolve 消息ID confirmed` | 仅限停服后人工确认已送达，记录结果，不重发。 |
-| `tapmyagent agy-resolve 消息ID cancelled` | 仅限停服后确认未送达且没有在途请求，记录结果，不取消桌面任务。 |
+| `tapmyagent agy-pending` | 列出待核对的设备 ID、消息 ID、完整会话 ID、状态、等待时长和最近异常阶段。 |
+| `tapmyagent agy-resolve 设备ID 消息ID confirmed` | 仅限停服后人工确认已送达，记录结果，不重发。 |
+| `tapmyagent agy-resolve 设备ID 消息ID cancelled` | 仅限停服后确认未送达且没有在途请求，记录结果，不取消桌面任务。 |
 
 **丢失手机时**，先用 `devices` 核对配对时间和角色，再把 `revoke` 后的占位符换成对应的 16 位设备编号。只删除手机里的服务器入口不会撤销 Mac 上的授权。重新配对前，移除该主机在当前应用内的旧入口。
 
@@ -184,7 +184,11 @@ test.22 会自动查询原回执。旧版手机如显示「核对」，先在原
 | `submitted` | 已提交给桌面，等历史同步确认。 |
 | `unknown` | 结果暂时无法判定，不代表发送失败。 |
 
-只有确定没有在途请求、且能判断消息是否送达时，才停止对应网关，使用 `agy-resolve` 标记结果。已送达选 `confirmed`，确定未送达选 `cancelled`。使用 **消息 ID**，不要填设备编号或会话前缀。完成后执行 `start`，回手机重新打开会话等待自动确认。无法判断时保留待核对状态。
+本次源码修改后的命令需要设备 ID 和消息 ID。RC5 以及更早的包仍使用旧语法，以当前程序的帮助为准。旧版如遇同名消息无法区分，保留原记录，不要直接编辑设备数据库。
+
+等待时长从请求入库算起。最近异常为历史提示，不能据此判断未发送。桌面索引读取失败记为 `desktop_read`，投递结果不明记为 `dispatch_unknown`，回执写入失败记为 `receipt_write`。数据库完全不可写时只能记录脱敏日志，旧回执或缺失信息显示 `-`。先恢复数据库与桌面索引的可用性，再查询原回执。
+
+只有确定没有在途请求、且能判断消息是否送达时，才停止对应网关，使用 `agy-resolve` 标记结果。已送达选 `confirmed`，确定未送达选 `cancelled`。按 agy-pending 输出依次填入完整设备 ID 和消息 ID，核对完整会话 ID。完成后执行 `start`，回手机重新打开会话等待自动确认。无法判断时保留待核对状态。
 
 ## 常见问题
 

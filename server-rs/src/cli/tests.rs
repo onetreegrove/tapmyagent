@@ -181,13 +181,28 @@ fn receipt_resolution_is_atomic_and_never_replays() -> Result<()> {
     let c = fixture.config()?;
     create(&c.state.join("devices.sqlite"), b"")?;
     let db = Connection::open(c.database()?)?;
-    db.execute_batch("CREATE TABLE agy_delivery(client,thread,status);
-        INSERT INTO agy_delivery VALUES('a','one','unknown'),('a','two','sending'),('b','one','submitted')")?;
+    db.execute_batch("CREATE TABLE agy_delivery(device,client,thread,status);
+        INSERT INTO agy_delivery VALUES('d1','a','one','unknown'),('d2','a','two','sending'),('d1','b','one','submitted')")?;
     c.receipts(None)?;
-    assert!(c.receipts(Some(("a", "cancelled"))).is_err());
-    assert!(c.receipts(Some(("b", "other"))).is_err());
-    c.receipts(Some(("b", "confirmed")))?;
-    assert!(c.receipts(Some(("b", "cancelled"))).is_err());
+    db.execute_batch(
+        "CREATE TABLE agy_request(device,client,created,failure);
+        INSERT INTO agy_request VALUES('d1','a',unixepoch(),'desktop_read')",
+    )?;
+    c.receipts(None)?;
+    c.receipts(Some(("d2", "a", "confirmed")))?;
+    assert_eq!(
+        db.query_row(
+            "SELECT status FROM agy_delivery WHERE device='d1' AND client='a'",
+            [],
+            |r| r.get::<_, String>(0)
+        )?,
+        "unknown"
+    );
+    assert!(c.receipts(Some(("d2", "a", "cancelled"))).is_err());
+    assert!(c.receipts(Some(("missing", "a", "cancelled"))).is_err());
+    assert!(c.receipts(Some(("d1", "b", "other"))).is_err());
+    c.receipts(Some(("d1", "b", "confirmed")))?;
+    assert!(c.receipts(Some(("d1", "b", "cancelled"))).is_err());
     assert_eq!(
         db.query_row(
             "SELECT count(*) FROM agy_delivery WHERE status IN ('unknown','sending','confirmed')",

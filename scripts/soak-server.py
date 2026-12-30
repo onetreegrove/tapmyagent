@@ -1,5 +1,6 @@
 """Sample the installed macOS gateway. Never collect request data or credentials."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,7 @@ def run(*args):
 def sample():
     row = {"time": int(time.time()), "healthy": False}
     try:
+        row["binarySha256"] = hashlib.sha256(CLI.read_bytes()).hexdigest()
         job = run("/bin/launchctl", "print", SERVICE)
         pid = re.search(r"^\s*pid = (\d+)", job, re.M)
         if not pid:
@@ -45,12 +47,40 @@ def sample():
     return row
 
 
+def verify_week(rows, digest):
+    """Require continuous observations of the same installed candidate."""
+    start = previous = None
+    for row in rows:
+        stamp = row["time"]
+        if row.get("binarySha256") != digest or row.get("healthy") is not True:
+            raise ValueError(f"Unhealthy probe or changed binary at {stamp}")
+        if previous is not None and not 0 < stamp - previous <= 120:
+            raise ValueError(f"Invalid sample interval at {stamp}")
+        if start is None:
+            start = stamp
+        previous = stamp
+    if start is None or previous - start < 168 * 3600:
+        raise ValueError("Less than 168 hours of observations")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--hours", type=int, choices=range(1, 73), default=24)
+    parser.add_argument("--hours", type=int, choices=range(1, 169), metavar="1..168", default=24)
     parser.add_argument("--once", action="store_true")
+    parser.add_argument("--verify-week", metavar="BINARY_SHA256",
+                        help="Check an existing sample file without starting a probe")
     args = parser.parse_args()
+    if args.verify_week is not None:
+        if not re.fullmatch("[0-9a-f]{64}", args.verify_week):
+            parser.error("Expected a SHA-256 digest")
+        try:
+            with args.output.open(encoding="utf8") as data:
+                verify_week((json.loads(line) for line in data), args.verify_week)
+        except (ValueError, KeyError, TypeError, OSError) as error:
+            parser.error(str(error))
+        print("168h gateway health samples verified")
+        return
     os.umask(0o077)
     end = time.time() + args.hours * 3600
     with args.output.open("x", encoding="utf8") as out:

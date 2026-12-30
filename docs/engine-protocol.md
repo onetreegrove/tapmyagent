@@ -48,7 +48,7 @@
 | `project.list` | 可选。设置 `nativeProjects: true`，实现分页的 `project/list`，返回 `data` 和 `nextCursor`。每个项目包含稳定的 `id`、`name` 和 `roots: [{path}]`，会话用 `projectId` 标记归属 |
 | `thread.watch` | 在 resume 时订阅并在 unsubscribe 或断开时释放。poll 返回变化的 peer、threadId 和 state，由网关发送 `thread/changed`。状态为 changed、missing 或 unavailable |
 | `message.receipt` | 支持 `message/receipt` 核对之前的提交。断线或写入暂不可用时仍应允许核对 |
-| `message.submit` | 与 receipt 配套使用。可写的 resume 结果应返回 inputRevision 和 canAcceptDirectInput。按 clientId 去重并保护会话版本。见[文本续聊契约](continuation.md) |
+| `message.submit` | 与 receipt 配套使用。可写的 resume 结果应返回 inputRevision 和 canAcceptDirectInput。按设备 ID 与 clientId 联合去重并保护会话版本。相同请求必须保持 threadId、revision、正文及模型选择一致，省略 model 与指定模型不同。缺少模型记录的旧请求只能使用 message/receipt 核对，禁止自动重发。见[文本续聊契约](continuation.md) |
 | `thread.archives` | 允许通过 `thread/list` 的 archived 筛选查看归档，无归档写入权限 |
 | `desktop.quota` | 仅操作设备。使用带 ID 的 `desktop/quota`，可传 `force: true` 手动刷新。独立于 `account.read`，不开放账号管理或额度重置。 |
 | `desktop.control` | 仅操作设备且需续聊扩展和 Hook 开关。原生事件唤醒 thread/changed。thread/resume 的 desktopLive 提供 phase、tool、reason、fullyIdle、waiting 及可用时的一次性 key。desktop/inspect 的 events 返回脱敏事件。 |

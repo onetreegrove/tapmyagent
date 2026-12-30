@@ -1,3 +1,5 @@
+import {createInterface} from "node:readline";
+import {Readable} from "node:stream";
 import {Engines, type EngineAdapter} from "../../server/src/engines";
 import {desktopEngine} from "../../server/src/builtins";
 import {DesktopLive} from "../../server/src/desktop-live";
@@ -70,20 +72,52 @@ try{
             desktopEngine(new DesktopService(reg,adapter,writer)),extra
         ]);
         service=serve(reg,engines,{
-            host:"127.0.0.1",port:0,cert:secret(join(tlsDirectory,"tls.pem")),key:secret(join(tlsDirectory,"tls.key"))
+            host:"127.0.0.1",port:0,cert:secret(join(process.env.TMA_TEST_TLS ?? tlsDirectory,"tls.pem")),key:secret(join(process.env.TMA_TEST_TLS ?? tlsDirectory,"tls.key"))
         });
     }
     assert(service);
+    // An independent TLS peer exercises server-initiated RPCs without a live Codex account.
+    const decisions:unknown[]=[];
+    const tls=process.env.TMA_TEST_TLS ?? tlsDirectory;
+    const approvals=Bun.serve({
+        hostname:"127.0.0.1",port:0,
+        tls:{cert:secret(join(tls,"tls.pem")),key:secret(join(tls,"tls.key"))},
+        fetch(req,server){if(!server.upgrade(req))return new Response(null,{status:400})},
+        websocket:{message(ws,raw){
+            const q=JSON.parse(String(raw));
+            if(q.method==="initialize"){
+                ws.send(JSON.stringify({id:q.id,result:{protocol:"agent-v1",engineId:"codex"}}));
+            }else if(q.method==="thread/resume"){
+                ws.send(JSON.stringify({id:91,method:"item/commandExecution/requestApproval",
+                    params:{threadId:"approval-test",turnId:"turn",itemId:"item"}}));
+                ws.send(JSON.stringify({id:q.id,result:{}}));
+            }else if(!q.method){
+                decisions.push(q);
+            }else if(q.method==="thread/list"){
+                ws.send(JSON.stringify({id:q.id,result:{count:decisions.length}}));
+            }
+        }}
+    });
     try{
-        const proc=Bun.spawn(["bash",join(import.meta.dir,"run-android.sh"),String(service.port),"synthetic"],
-            {stdin:"pipe",stdout:"inherit",stderr:"inherit"});
+        const proc=Bun.spawn(["bash",join(import.meta.dir,"run-android.sh"),String(service.port),"synthetic",String(approvals.port)],
+            {stdin:"pipe",stdout:"pipe",stderr:"inherit"});
         const viewer=reg.claim(reg.issue("viewer"));proc.stdin.write(reg.issue("operator")+"\n"+viewer.token+"\n");
-        proc.stdin.end();
+        let revoked=false;
+        for await(const line of createInterface({input:Readable.fromWeb(proc.stdout)})){
+            if(line==="REVOKE-VIEWER"){
+                assert(reg.revoke(viewer.id));
+                revoked=true;
+                proc.stdin.write("revoked\n");
+                proc.stdin.end();
+            }else console.log(line);
+        }
+        assert(revoked);
         assert.equal(await proc.exited,0);
+        assert.deepEqual(decisions,[{id:91,result:{decision:"decline"}}]);
         assert.deepEqual(f.calls.map(r=>r.threadId),["one","two"]);
         assert.equal(f.calls[0].text,"测试文本\n第二行");
         assert.equal(f.calls[1].text,"同名项目");
         assert.equal(f.calls[1].model,"pro");
         assert.deepEqual(replies,[{injectSteps:[{userMessage:"本轮补充"}]},{terminationBehavior:"terminate"}]);
-    }finally{peer.destroy()}
+    }finally{approvals.stop(true);peer.destroy()}
 }finally{try{await service?.stop()}finally{hooks?.close();live.close();bridge?.close();reg.db.close();f.close()}}

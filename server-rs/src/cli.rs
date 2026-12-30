@@ -27,7 +27,7 @@ const PIN: &[u8] = &[];
 #[cfg(any(not(feature = "distribution"), test))]
 const PIN: &[u8] = include_bytes!("../../android/app/src/preview/res/raw/codex_share.pem");
 const LABEL: &str = "com.tapmyagent.server";
-const HELP: &str = "tapmyagent setup [config.local.json] | migrate | rust-backout | update [--check] | upgrade /path/to/tapmyagent | rollback | doctor | engines | start | install | status | pair [--read-only] | devices | revoke ID | restart | stop | uninstall | logs | agy-enable | agy-disable | agy-hooks-enable | agy-hooks-disable | agy-pending | agy-resolve ID confirmed|cancelled";
+const HELP: &str = "tapmyagent setup [config.local.json] | migrate | rust-backout | update [--check] | upgrade /path/to/tapmyagent | rollback | doctor | engines | start | install | status | pair [--read-only] | devices | revoke ID | restart | stop | uninstall | logs | agy-enable | agy-disable | agy-hooks-enable | agy-hooks-disable | agy-pending | agy-resolve DEVICE ID confirmed|cancelled";
 
 struct Config {
     home: PathBuf,
@@ -430,9 +430,14 @@ pub async fn run(args: &[String]) -> Result<()> {
             println!("设备已撤销，同时作废未使用的配对码")
         }
         ["agy-pending"] => c.receipts(None)?,
-        ["agy-resolve", id, status @ ("confirmed" | "cancelled")] => {
+        [
+            "agy-resolve",
+            device,
+            id,
+            status @ ("confirmed" | "cancelled"),
+        ] => {
             c.require_stopped()?;
-            c.receipts(Some((id, status)))?
+            c.receipts(Some((device, id, status)))?
         }
         ["agy-hooks-enable" | "agy-hooks-disable"] => c.hooks(cmd == ["agy-hooks-enable"])?,
         ["agy-enable"] => {

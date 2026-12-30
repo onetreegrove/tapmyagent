@@ -117,7 +117,40 @@ fun main(args: Array<String>)=runBlocking {
     check(desktop.available && desktop.capabilities.nativeProjects)
     reject("/engines/unknown",token)
     reject("/agy",token)
+    suspend fun revokeViewer() {
+        reject("/engines/codex",viewer)
+        val view=client("/engines/agy",viewer)
+        try {
+            view.connect()
+            view.verifyEngine(viewerEngine)
+            println("REVOKE-VIEWER")
+            check(readln()=="revoked")
+            withTimeout(6000) { view.status.first { it !is ConnectionStatus.Connected } }
+            check(view.status.value !is ConnectionStatus.Connected)
+        } finally {view.abort()}
+        reject("/engines/agy",viewer)
+        println("Viewer isolation and forced logout OK")
+    }
     if (args.getOrNull(1)=="synthetic") {
+        val approvalPeer=AppServerConnection(
+            JavaWebSocketAppServerWebSocketFactory("wss://127.0.0.1:"+args[2],"synthetic"),
+            Json,10000,coroutineContext)
+        try {
+            approvalPeer.connect()
+            approvalPeer.verifyEngine(Engine("codex","Synthetic","agent-v1","online",setOf("thread.list","runtime.full","activity.groups","activity.snapshots")))
+            withTimeout(10000) {
+                val pending=async(start=CoroutineStart.UNDISPATCHED) {
+                    approvalPeer.events.first { it is ServerEvent.Request } as ServerEvent.Request
+                }
+                approvalPeer.request("thread/resume")
+                val request=pending.await()
+                check(request.method=="item/commandExecution/requestApproval")
+                check(request.params.requiredString("threadId")=="approval-test")
+                approvalPeer.respond(request.id,buildJsonObject { put("decision","decline") })
+                check(approvalPeer.request("thread/list").jsonObject["count"]==JsonPrimitive(1))
+            }
+            println("Synthetic approval round trip OK")
+        } finally { approvalPeer.abort() }
         check(desktop.capabilities.submit && desktop.capabilities.desktopModels)
         check(desktop.capabilities.desktopDetails && !viewerEngine.capabilities.desktopFiles)
         val (control, initial)=directory(token,true)
@@ -162,6 +195,7 @@ fun main(args: Array<String>)=runBlocking {
             check(AppServerApi(reader).resumeThread("one").optionalString("inputRevision")==null)
             check(runCatching{reader.request("message/submit",buildJsonObject {})}.isFailure)
         }
+        lateinit var submitted: JsonObject
         var original=""
         session(token){ writer ->
             val api=AppServerApi(writer)
@@ -173,6 +207,7 @@ fun main(args: Array<String>)=runBlocking {
             original=snapshot.requiredString("inputRevision")
             val lost=runCatching{
                 ReceiptDelivery(store).submit("s","one",original,"测试文本\n第二行",false){ method,params ->
+                    submitted=params
                     check(writer.receiptRequest(method,params)=="sending")
                     throw java.io.IOException("simulate lost gateway receipt")
                 }
@@ -186,6 +221,10 @@ fun main(args: Array<String>)=runBlocking {
                 writer.receiptRequest(method,params)
             }
             check(store.tickets.isEmpty())
+            check(writer.receiptRequest("message/submit",submitted)=="confirmed")
+            val changed=JsonObject(submitted + ("model" to JsonPrimitive("pro")))
+            check(runCatching { writer.receiptRequest("message/submit",changed) }.exceptionOrNull() is RpcException)
+            check(writer.receiptRequest("message/receipt",submitted)=="confirmed")
             check(runCatching{delivery.submit("s","one",original,"stale",false,request = writer::receiptRequest)}.isFailure)
             val api=AppServerApi(writer)
             val rev = api.resumeThread("two").requiredString("inputRevision")
@@ -226,22 +265,12 @@ fun main(args: Array<String>)=runBlocking {
                 check(runCatching{writer.request("desktop/control",params)}.isFailure)
             }
         }
+        revokeViewer()
         println("AGY JVM Hook integration OK: steer, stop, replay denied")
         println("AGY JVM write integration OK: viewer denied, lost receipt, reconnect, stale draft, two projects")
         return@runBlocking
     }
-    reject("/engines/codex",viewer)
-    val view=client("/engines/agy",viewer)
-    try {
-        view.connect()
-        view.verifyEngine(viewerEngine)
-        println("REVOKE-VIEWER")
-        check(readln()=="revoked")
-        delay(2200)
-        check(view.status.value !is ConnectionStatus.Connected)
-    } finally {view.abort()}
-    reject("/engines/agy",viewer)
-    println("Viewer isolation and forced logout OK")
+    revokeViewer()
     val c=client("/engines/agy",token)
     try {
         c.connect()

@@ -15,6 +15,18 @@ version = release["version"]
 
 
 class CloudRelease(unittest.TestCase):
+    def test_soak_evidence(self):
+        verify = runpy.run_path(str(root / "scripts/soak-server.py"))["verify_week"]
+        digest = "a" * 64
+        rows = [dict(time=t, healthy=True, binarySha256=digest)
+                for t in range(0, 168 * 3600 + 1, 60)]
+        verify(rows, digest)
+        for invalid in ([], rows[:-1], rows[:1] + rows[4:], rows + rows[:1],
+                        [dict(rows[0], healthy=False)] + rows[1:],
+                        [dict(rows[0], binarySha256="b" * 64)] + rows[1:]):
+            with self.assertRaises(ValueError):
+                verify(invalid, digest)
+
     def test_version(self):
         tags = ["v0.1.6", "v0.2.0-rc.1", "v0.2.0-rc.98", "v0.2.0", "v0.2.1-rc.1", "v1.0.0"]
         codes = [version(tag)[1] for tag in tags]

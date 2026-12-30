@@ -28,6 +28,9 @@ export class Continuation {
         db.exec(`CREATE TABLE IF NOT EXISTS agy_delivery(
             device TEXT,client TEXT,thread TEXT,project TEXT,revision TEXT,step INTEGER,
             digest TEXT,status TEXT,PRIMARY KEY(device,client));
+            CREATE TABLE IF NOT EXISTS agy_request(
+            device TEXT, client TEXT, model TEXT, created INTEGER NOT NULL, failure TEXT,
+            PRIMARY KEY(device,client));
             CREATE UNIQUE INDEX IF NOT EXISTS agy_inflight ON agy_delivery(thread)
                 WHERE status IN ('sending','submitted','unknown');`);
         // An interrupted dispatch may already have reached the desktop. Never replay it.
@@ -42,19 +45,28 @@ export class Continuation {
     private find(device:string,client:string){
         return this.db.query<Receipt,[string,string]>("SELECT * FROM agy_delivery WHERE device=? AND client=?").get(device,client);
     }
+    private failure(r:Receipt,stage:string){
+        try {
+            const result=this.db.run("UPDATE agy_request SET failure=? WHERE device=? AND client=? AND failure IS NOT ?",
+                [stage,r.device,r.client,stage]);
+            if(!result.changes)return;
+        } catch { /* A locked DB cannot persist diagnostics. */ }
+        console.error("AGY 回执异常",stage,"请用 agy-pending 核对，禁止重发");
+    }
     private update(r:Receipt,status:Receipt["status"]){
-        this.db.run("UPDATE agy_delivery SET status=? WHERE device=? AND client=? AND status IN ('sending','submitted','unknown')",
-            [status,r.device,r.client]);
+        try { this.db.run("UPDATE agy_delivery SET status=? WHERE device=? AND client=? AND status IN ('sending','submitted','unknown')",
+            [status,r.device,r.client]); } catch(error){this.failure(r,"receipt_write");throw error}
     }
     private reconcile(r:Receipt){
         if(["sending","submitted","unknown"].includes(r.status)){
-            try {
-                const body=this.desktop.appended(r.thread,r.project,r.step);
-                if(body!=null && hash(r.client+"\0"+body)===r.digest){
-                    this.update(r,"confirmed");
-                    return {status:"confirmed"};
-                }
-            } catch { /* Incomplete snapshots are not a rejection. */ }
+            let body;
+            try { body=this.desktop.appended(r.thread,r.project,r.step) }
+            catch { this.failure(r,"desktop_read"); }
+
+            if(body!=null && hash(r.client+"\0"+body)===r.digest){
+                this.update(r,"confirmed");
+                return {status:"confirmed"};
+            }
         }
         return {status:r.status};
     }
@@ -78,6 +90,9 @@ export class Continuation {
         if(prior){
             if(prior.status==="cancelled")return {status:prior.status};
             if(prior.digest!==digest || prior.revision!==revision)throw Error("消息标识冲突");
+            const saved=this.db.query<{model:string|null},[string,string]>(
+                "SELECT model FROM agy_request WHERE device=? AND client=?").get(device.id,clientId);
+            if(!saved || saved.model!==(model??null))throw Error("模型不一致或旧记录缺少模型，请使用 message/receipt 核对");
             return this.reconcile(prior);
         }
         if(model!==undefined && !this.models)return {status:"conflict"};
@@ -89,8 +104,12 @@ export class Continuation {
         if(!head || head.revision!==revision)return {status:"conflict"};
         const r:Receipt={device:device.id,client:clientId,thread:threadId,project:head.project,
             revision,step:head.step,digest,status:"sending"};
-        this.db.run("INSERT INTO agy_delivery VALUES(?,?,?,?,?,?,?,?)",
-            [r.device,r.client,r.thread,r.project,r.revision,r.step,r.digest,r.status]);
+        this.db.transaction(()=>{
+            this.db.run("INSERT INTO agy_delivery VALUES(?,?,?,?,?,?,?,?)",
+                [r.device,r.client,r.thread,r.project,r.revision,r.step,r.digest,r.status]);
+            this.db.run("INSERT INTO agy_request(device,client,model,created) VALUES(?,?,?,unixepoch())",
+                [r.device,r.client,model??null]);
+        })();
         // Commit before dispatch. Status polling is read-only with respect to AGY.
         void this.dispatch(r,{threadId,revision,text,...(model?{model}:{})}).catch(()=>{ /* receipt remains reserved */ });
         return {status:"sending"};
@@ -98,6 +117,7 @@ export class Continuation {
     private async dispatch(r:Receipt,request:Submission){
         let status:Outcome;
         try{ status=await this.bridge.submit(request) }catch{ status="unknown" }
+        if(status==="unknown")this.failure(r,"dispatch_unknown");
         this.update(r,status);
     }
 }

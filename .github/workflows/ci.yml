@@ -131,6 +131,25 @@ jobs:
           path: artifacts/distribution/internal/TapMyAgent-Mac-*
           if-no-files-found: error
           retention-days: 7
+  synthetic-integration:
+    needs: plan
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager "platforms;android-37.0" "build-tools;36.0.0"
+      - run: bun install --frozen-lockfile
+        working-directory: server
+      - run: bash scripts/android.sh :app:exportIntegrationClasspath
+      - run: bash tests/integration/synthetic.sh
   sign:
     needs: [plan, android]
     if: needs.plan.outputs.tag != ''
@@ -166,7 +185,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   bundle:
-    needs: [plan, reference-server, rust-server, sign]
+    needs: [plan, reference-server, rust-server, synthetic-integration, sign]
     if: needs.plan.outputs.tag != ''
     runs-on: ubuntu-latest
     env:

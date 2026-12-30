@@ -27,15 +27,50 @@ impl Receipt {
             status: r.get("status")?,
         })
     }
+    // Keep the original eight-column table readable by rollback builds.
+    fn check_model(&self, db: &Connection, model: Option<&str>) -> Result<()> {
+        let saved: Option<Option<String>> = db
+            .query_row(
+                "SELECT model FROM agy_request WHERE device=? AND client=?",
+                params![self.device, self.client],
+                |row| row.get(0),
+            )
+            .optional()?;
+        ensure!(
+            saved.as_ref().map(|m| m.as_deref()) == Some(model),
+            "模型不一致或旧记录缺少模型，请使用 message/receipt 核对"
+        );
+        Ok(())
+    }
+    fn failure(&self, db: &Connection, stage: &str) {
+        if !matches!(
+            db.execute(
+                "UPDATE agy_request SET failure=? WHERE device=? AND client=? AND failure IS NOT ?",
+                params![stage, self.device, self.client, stage]
+            ),
+            Ok(0)
+        ) {
+            eprintln!("AGY 回执异常 {stage}，请用 agy-pending 核对，禁止重发");
+        }
+    }
     fn update(&self, db: &Connection, status: &str) -> Result<()> {
-        db.execute("UPDATE agy_delivery SET status=? WHERE device=? AND client=? AND status IN ('sending','submitted','unknown')",params![status,self.device,self.client])?;
+        if let Err(err) = db.execute("UPDATE agy_delivery SET status=? WHERE device=? AND client=? AND status IN ('sending','submitted','unknown')",params![status,self.device,self.client]) {
+            self.failure(db,"receipt_write");
+            return Err(err.into());
+        }
         Ok(())
     }
     fn reconcile(&self, db: &Connection, desktop: &Desktop) -> Result<&str> {
         if matches!(self.status.as_str(), "sending" | "submitted" | "unknown")
             && let (Some(project), Some(step), Some(digest)) =
                 (&self.project, self.step, &self.digest)
-            && let Ok(Some(body)) = desktop.appended(&self.thread, project, step)
+            && let Some(body) = match desktop.appended(&self.thread, project, step) {
+                Ok(body) => body,
+                Err(_) => {
+                    self.failure(db, "desktop_read");
+                    None
+                }
+            }
             && hash(&format!("{}\0{body}", self.client)) == *digest
         {
             self.update(db, "confirmed")?;
@@ -49,6 +84,9 @@ pub(super) fn init(db: &Connection) -> Result<()> {
         "CREATE TABLE IF NOT EXISTS agy_delivery(
             device TEXT,client TEXT,thread TEXT,project TEXT,revision TEXT,step INTEGER,
             digest TEXT,status TEXT,PRIMARY KEY(device,client));
+            CREATE TABLE IF NOT EXISTS agy_request(
+            device TEXT, client TEXT, model TEXT, created INTEGER NOT NULL, failure TEXT,
+            PRIMARY KEY(device,client));
             CREATE UNIQUE INDEX IF NOT EXISTS agy_inflight ON agy_delivery(thread)
                 WHERE status IN ('sending','submitted','unknown');
             UPDATE agy_delivery SET status='unknown' WHERE status='sending';",
@@ -125,6 +163,7 @@ impl Agy {
                 r.digest.as_ref() == Some(&digest) && r.revision.as_deref() == Some(revision),
                 "消息标识冲突"
             );
+            r.check_model(&db, model.and_then(Value::as_str))?;
             return Ok(status(r.reconcile(&db, &self.0.desktop)?));
         }
         if model.is_some() && !self.0.bridge.models() {
@@ -160,6 +199,10 @@ impl Agy {
             "INSERT INTO agy_delivery VALUES(?,?,?,?,?,?,?,'sending')",
             params![device, client, thread, project, revision, step, digest],
         )?;
+        tx.execute(
+            "INSERT INTO agy_request(device,client,model,created) VALUES(?,?,?,unixepoch())",
+            params![device, client, model.and_then(Value::as_str)],
+        )?;
         let r = tx.query_row(
             "SELECT * FROM agy_delivery WHERE device=? AND client=?",
             params![device, client],
@@ -182,11 +225,21 @@ impl Agy {
                     .and_then(Result::ok)
                     .unwrap_or_else(|| "unknown".into()),
             };
-            let _ = spawn_blocking(move || {
-                let _ = r.update(&this.0.db.lock().unwrap(), &outcome);
+            if spawn_blocking(move || {
+                let db = this.0.db.lock().unwrap();
+                if outcome == "unknown" {
+                    r.failure(&db, "dispatch_unknown");
+                }
+                let result = r.update(&db, &outcome);
+                drop(db);
                 this.invalidate();
+                result
             })
-            .await;
+            .await
+            .is_err()
+            {
+                eprintln!("AGY 回执任务中断，请用 agy-pending 核对");
+            }
         });
         Ok(status("sending"))
     }
@@ -195,6 +248,88 @@ impl Agy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Read the evidence from a designated live probe, then simulate the crash in RAM.
+    #[test]
+    #[ignore = "requires a previously confirmed desktop probe and local AGY"]
+    fn verify_recorded_delivery() -> Result<()> {
+        let config=std::process::Command::new("bun").current_dir(env!("CARGO_MANIFEST_DIR"))
+            .args(["--no-env-file","-e",r#"
+                import { desktopHome, desktopPlist, desktopVersion, stateDirectory } from "../server/src/config.ts";
+                console.log(JSON.stringify([desktopHome,desktopPlist,desktopVersion,stateDirectory]));
+            "#]).output()?;
+        ensure!(config.status.success(), "无法读取桌面配置");
+        let [base, plist, version, state]: [String; 4] = serde_json::from_slice(&config.stdout)?;
+        let desktop = Desktop {
+            base: base.into(),
+            plist: plist.into(),
+            version,
+            state: state.into(),
+            simulated: false,
+        };
+        let source = Connection::open_with_flags(
+            desktop.state.join("devices.sqlite"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let r = source.query_row(
+            "SELECT * FROM agy_delivery WHERE device=? AND client=? AND status='confirmed'",
+            params![
+                std::env::var("TMA_PROBE_DEVICE")?,
+                std::env::var("TMA_PROBE_CLIENT")?
+            ],
+            Receipt::read,
+        )?;
+        drop(source);
+        let db = Connection::open_in_memory()?;
+        init(&db)?;
+        db.execute(
+            "INSERT INTO agy_delivery VALUES(?,?,?,?,?,?,?,'sending')",
+            params![
+                r.device, r.client, r.thread, r.project, r.revision, r.step, r.digest
+            ],
+        )?;
+        init(&db)?;
+        let pending = db.query_row("SELECT * FROM agy_delivery", [], Receipt::read)?;
+        assert_eq!(pending.status, "unknown");
+        assert_eq!(pending.reconcile(&db, &desktop)?, "confirmed");
+        assert_eq!(
+            db.query_row("SELECT status FROM agy_delivery", [], |row| row
+                .get::<_, String>(0))?,
+            "confirmed"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn locked_database_keeps_reservation_after_restart() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("tma-receipt-{}.sqlite", Uuid::new_v4()));
+        let db = Connection::open(&path)?;
+        db.busy_timeout(Duration::ZERO)?;
+        init(&db)?;
+        db.execute_batch("INSERT INTO agy_delivery(device,client,thread,status) VALUES('d','c','t','sending');
+            INSERT INTO agy_request(device,client,model,created) VALUES('d','c','pro',unixepoch());")?;
+        let row = db.query_row("SELECT * FROM agy_delivery", [], Receipt::read)?;
+        let lock = Connection::open(&path)?;
+        lock.execute_batch("BEGIN IMMEDIATE")?;
+        let err = row.update(&db, "submitted").unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<rusqlite::Error>()
+                .and_then(|e| e.sqlite_error_code()),
+            Some(rusqlite::ErrorCode::DatabaseBusy)
+        );
+        lock.execute_batch("ROLLBACK")?;
+        drop(lock);
+        drop(db);
+        let db = Connection::open(&path)?;
+        init(&db)?;
+        let restored = db.query_row("SELECT * FROM agy_delivery", [], Receipt::read)?;
+        assert_eq!(restored.status, "unknown");
+        restored.check_model(&db, Some("pro"))?;
+        assert!(db.execute("INSERT INTO agy_delivery(device,client,thread,status) VALUES('d','next','t','sending')",[]).is_err());
+        drop(db);
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
     #[test]
     fn crash_and_duplicate_fencing() -> Result<()> {
         let db = Connection::open_in_memory()?;
@@ -203,6 +338,13 @@ mod tests {
         init(&db)?;
         let row = db.query_row("SELECT * FROM agy_delivery", [], Receipt::read)?;
         assert_eq!(row.status, "unknown");
+        assert!(row.check_model(&db, None).is_err());
+        db.execute(
+            "INSERT INTO agy_request(device,client,created) VALUES('one','client',unixepoch())",
+            [],
+        )?;
+        row.check_model(&db, None)?;
+        assert!(row.check_model(&db, Some("pro")).is_err());
         assert!(db.execute("INSERT INTO agy_delivery(device,client,thread,status) VALUES('two','other','t','sending')",[]).is_err());
         row.update(&db, "confirmed")?;
         row.update(&db, "unknown")?;

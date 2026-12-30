@@ -26,7 +26,7 @@ setup 在 `~/Library/Application Support/TapMyAgent/server/` 放置程序、本�
 - `tapmyagent agy-enable` 配置原生 Sidecar。确认 AGY 连接后，可运行 `tapmyagent agy-hooks-enable` 并重新加载桌面端。处理同名配置冲突时先检查原始配置，CLI 不覆盖第三方条目。
 - `tapmyagent stop` 保留设备授权及自启设置，并使所有未使用的配对码作废。
 - `tapmyagent uninstall` 停服、移除本项目的登录项和扩展、清除全部设备授权，但保留程序文件。切换版本时不要执行。
-- `tapmyagent agy-pending` 列出需要核对的消息。仅在服务停止、确认真实桌面状态后，用 `tapmyagent agy-resolve 消息ID confirmed` 或 `cancelled` 人工标记。命令不会重发消息。
+- `tapmyagent agy-pending` 列出需要核对的消息。仅在服务停止、确认真实桌面状态后，用 `tapmyagent agy-resolve 设备ID 消息ID confirmed` 或 `cancelled` 人工标记。命令不会重发消息。
 
 ## 从原 Python 管理工具切换到 Rust
 

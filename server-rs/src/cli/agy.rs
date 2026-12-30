@@ -56,22 +56,39 @@ impl Config {
             .replace('\'', "'\"'\"'");
         Ok(hook_spec(format!("'{escaped}' agy-hook")))
     }
-    pub(super) fn receipts(&self, resolve: Option<(&str, &str)>) -> Result<()> {
+    pub(super) fn receipts(&self, resolve: Option<(&str, &str, &str)>) -> Result<()> {
         let mut db = Connection::open(self.database()?)?;
-        if let Some((id, status)) = resolve {
+        if let Some((device, id, status)) = resolve {
             ensure!(matches!(status, "confirmed" | "cancelled"));
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let changed=tx.execute("UPDATE agy_delivery SET status=? WHERE client=? AND status IN ('unknown','submitted','sending')",params![status,id])?;
+            let changed=tx.execute("UPDATE agy_delivery SET status=? WHERE device=? AND client=? AND status IN ('unknown','submitted','sending')",params![status,device,id])?;
             ensure!(changed == 1, "没有唯一的待核对消息");
             tx.commit()?;
             println!("已记录人工核对结果，没有重发");
         } else {
-            let mut query=db.prepare("SELECT client,thread,status FROM agy_delivery WHERE status IN ('unknown','sending','submitted')")?;
+            let sql = if db.table_exists(None, "agy_request")? {
+                "SELECT device,client,thread,status,unixepoch()-created,failure
+                 FROM agy_delivery LEFT JOIN agy_request USING(device,client)
+                 WHERE status IN ('unknown','sending','submitted')"
+            } else {
+                "SELECT device,client,thread,status,NULL,NULL FROM agy_delivery
+                 WHERE status IN ('unknown','sending','submitted')"
+            };
+            let mut query = db.prepare(sql)?;
             let mut rows = query.query([])?;
             while let Some(row) = rows.next()? {
-                let (client, thread, status): (String, String, String) =
-                    (row.get(0)?, row.get(1)?, row.get(2)?);
-                println!("{client} 会话 {thread:.8} {status}");
+                let (device, client, thread, status): (String, String, String, String) =
+                    (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
+                let age = row
+                    .get::<_, Option<i64>>(4)?
+                    .map(|n| format!("{}s", n.max(0)))
+                    .unwrap_or_else(|| "-".into());
+                let failure = row
+                    .get::<_, Option<String>>(5)?
+                    .unwrap_or_else(|| "-".into());
+                println!(
+                    "设备 {device} 消息 {client} 会话 {thread} {status} 等待 {age} 最近异常 {failure}"
+                );
             }
         }
         Ok(())

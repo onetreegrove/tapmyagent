@@ -65,7 +65,7 @@ python3.13 -I scripts/setup-reference-server.py
 ## 管理与回退
 
 - `tapmyagent agy-disable` 停止接收续聊并移除本扩展。不会取消已提交的桌面任务。`tapmyagent stop` 仅停止网关，不会取消扩展注册。卸载时一并移除扩展。
-- `tapmyagent agy-pending` 列出尚未核实的消息 ID、会话前缀和状态。优先在手机点「核对」。若索引缺失等原因导致长期无法核对，在 Mac 检查完整历史和任务状态，确认无在途提交后停止网关。用 `tapmyagent agy-resolve 消息ID confirmed` 标记已送达，或仅在确定未送达时使用 `cancelled`。重新启动后手机点「核对」。这两条命令都不发送消息。
+- `tapmyagent agy-pending` 列出尚未核实的设备 ID、消息 ID、完整会话 ID和状态。优先在手机点「核对」。若索引缺失等原因导致长期无法核对，在 Mac 检查完整历史和任务状态，确认无在途提交后停止网关。用 `tapmyagent agy-resolve 设备ID 消息ID confirmed` 标记已送达，或仅在确定未送达时使用 `cancelled`。重新启动后手机点「核对」。这两条命令都不发送消息。
 
 
 - `tapmyagent status` 核对进程、TLS 和匿名访问拒绝。用 `tapmyagent doctor` 检查环境与引擎。找不到命令时用完整路径 `~/.local/bin/tapmyagent`。

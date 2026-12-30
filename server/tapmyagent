@@ -224,13 +224,18 @@ def agy_receipts(args):
     require(db.exists(),"请先启动统一网关")
     with closing(sqlite3.connect(private(db),timeout=3)) as con, con:
         if args==["agy-pending"]:
-            for client,thread,status in con.execute("SELECT client,thread,status FROM agy_delivery WHERE status IN ('unknown','sending','submitted')"):
-                print(client,"会话",thread[:8],status)
+            meta = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agy_request'").fetchone()
+            source = ("unixepoch()-created,failure FROM agy_delivery LEFT JOIN agy_request USING(device,client)"
+                      if meta else "NULL,NULL FROM agy_delivery")
+            sql = f"SELECT device,client,thread,status,{source} WHERE status IN ('unknown','sending','submitted')"
+            for device,client,thread,status,age,failure in con.execute(sql):
+                elapsed = f"{max(0,age)}s" if age is not None else "-"
+                print("设备",device,"消息",client,"会话",thread,status,"等待",elapsed,"最近异常",failure or "-")
             return
-        require(len(args)==3 and args[2] in ("confirmed","cancelled"),"用法：agy-resolve 消息ID confirmed|cancelled")
+        require(len(args)==4 and args[3] in ("confirmed","cancelled"),"用法：agy-resolve 设备ID 消息ID confirmed|cancelled")
         require(not active(),"请先停止网关，确认桌面实际状态后再人工处理")
-        require(con.execute("UPDATE agy_delivery SET status=? WHERE client=? AND status IN ('unknown','submitted','sending')",
-                (args[2],args[1])).rowcount==1,"没有唯一的待核对消息")
+        require(con.execute("UPDATE agy_delivery SET status=? WHERE device=? AND client=? AND status IN ('unknown','submitted','sending')",
+                (args[3],args[1],args[2])).rowcount==1,"没有唯一的待核对消息")
         print("已记录人工核对结果，没有重发")
 
 def main():
@@ -266,7 +271,7 @@ def main():
     elif op=="logs":
         p=state/"gateway.log"
         if p.exists():subprocess.run(["/usr/bin/tail","-n","30",str(private(p))])
-    else:print("tapmyagent doctor | engines | start | install | status | pair [--read-only] | devices | revoke ID | restart | stop | uninstall | logs | agy-enable | agy-disable | agy-hooks-enable | agy-hooks-disable | agy-pending | agy-resolve ID confirmed|cancelled")
+    else:print("tapmyagent doctor | engines | start | install | status | pair [--read-only] | devices | revoke ID | restart | stop | uninstall | logs | agy-enable | agy-disable | agy-hooks-enable | agy-hooks-disable | agy-pending | agy-resolve DEVICE ID confirmed|cancelled")
 if __name__=="__main__":
     try:main()
     except (OSError,ValueError,sqlite3.Error,subprocess.CalledProcessError) as e:sys.exit("操作失败 "+str(e))
