@@ -6,7 +6,7 @@ out="$PWD/../artifacts/mobile"
 mkdir -p "$out"
 
 case "${1:-}" in
-  android)
+  android|android-release|android-rehearse)
     if [[ -z "${JAVA_HOME:-}" && -d /opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home ]]; then
       export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
     fi
@@ -18,6 +18,9 @@ case "${1:-}" in
       echo "请按 client/README.md 配置 NDK_HOME 和 Android Build Tools 37.0.0" >&2
       exit 1
     }
+    if [[ "$1" != android ]]; then
+      exec python3 scripts/android_release.py "$@"
+    fi
     if [[ ! -f src-tauri/gen/android/gradlew ]]; then
       bun run tauri android init --ci --skip-targets-install
     fi
@@ -60,7 +63,7 @@ case "${1:-}" in
     fi
     ;;
   *)
-    echo "Usage: bash scripts/mobile.sh android|ios|ios-unsigned" >&2
+    echo "Usage: bash scripts/mobile.sh android|android-release|android-rehearse|ios|ios-unsigned" >&2
     exit 2
     ;;
 esac

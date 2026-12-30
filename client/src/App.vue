@@ -53,6 +53,7 @@ type OtherGateway = {
   saved: boolean;
   pending: boolean;
 };
+const buildLabel = import.meta.env.VITE_ANDROID_BUILD || "PREVIEW";
 const profile = ref(""),
   others = ref<OtherGateway[]>([]),
   adding = ref(false),
@@ -716,8 +717,8 @@ onMounted(() =>
     <div class="shade" @click="drawer = false"></div>
     <aside>
       <div class="brand">
-        <img src="../mark.svg" alt="" />TapMyAgent <small>PREVIEW</small
-        ><button
+        <img src="../mark.svg" alt="" />TapMyAgent
+        <small>{{ buildLabel }}</small><button
           class="mobile"
           aria-label="收起会话列表"
           @click="drawer = false"
