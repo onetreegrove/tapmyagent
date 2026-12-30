@@ -87,6 +87,7 @@ import com.tapmyagent.android.domain.UserInputPart
 import com.tapmyagent.android.domain.projectName
 import com.tapmyagent.android.ui.displayDescriptionRes
 import com.tapmyagent.android.ui.displayLabelRes
+import com.tapmyagent.android.ui.components.ClientVersionLabel
 import com.tapmyagent.android.ui.components.NoticeHostState
 import com.tapmyagent.android.ui.components.NoticeScaffold
 import com.tapmyagent.android.ui.components.OptionChipRow
@@ -812,5 +813,6 @@ private fun NoServers(modifier: Modifier, onAddServer: () -> Unit) {
         )
         Spacer(Modifier.height(24.dp))
         Button(onClick = onAddServer) { Text("添加服务器") }
+        ClientVersionLabel(Modifier.padding(top = 12.dp))
     }
 }

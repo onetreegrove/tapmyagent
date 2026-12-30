@@ -52,6 +52,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tapmyagent.android.R
 import com.tapmyagent.android.domain.typeLabel
+import com.tapmyagent.android.ui.components.ClientVersion
+import com.tapmyagent.android.ui.components.ClientVersionLabel
 import com.tapmyagent.android.ui.components.NoticeHostState
 import com.tapmyagent.android.ui.components.NoticeScaffold
 
@@ -93,7 +95,11 @@ fun ServerEditorScreen(
     }
     LaunchedEffect(state.errorMessage) {
         state.errorMessage?.let { error ->
-            noticeState.showError(error)
+            val details = listOfNotNull(
+                error.technicalDetails?.takeIf { it.isNotBlank() },
+                "Android 客户端 $ClientVersion（${BuildConfig.VERSION_CODE}）",
+            ).joinToString("\n\n")
+            noticeState.showError(error.copy(technicalDetails = details))
             viewModel.clearError()
         }
     }
@@ -103,6 +109,7 @@ fun ServerEditorScreen(
         topBar = {
             TopAppBar(
                 title = { Text(if (state.isEditing) "编辑服务器" else "添加服务器") },
+                actions = { ClientVersionLabel(Modifier.padding(end = 12.dp)) },
                 navigationIcon = {
                     IconButton(onClick = onBack, enabled = !state.isBusy) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
