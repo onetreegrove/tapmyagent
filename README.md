@@ -35,3 +35,9 @@ bun run tauri dev
 | [docs/](docs/) | 架构、协议和阶段验收标准 |
 
 本分支独立构建。原 Kotlin Android 客户端、参考服务和历史发布资料保留在 [main](https://github.com/onetreegrove/tapmyagent/tree/main)。仓库没有为全部代码指定统一开源许可证。
+
+## 清理本地构建缓存
+
+在仓库根目录运行 `python3 scripts/clean.py` 预览。停止正在进行的构建后，运行 `python3 scripts/clean.py --apply` 执行。仅处理脚本列出的 Git 忽略路径，保留 Android 当前目标、宿主调试依赖、移动端交付包和证书密钥。预览依据文件分配块估算，硬链接和共享数据会影响实际释放量。
+
+两个 Rust 工程默认关闭开发和测试构建的增量缓存与调试信息。仍会复用编译过的依赖。需要源码调试时可临时设置 `CARGO_PROFILE_DEV_DEBUG=2`，需要增量编译时设置 `CARGO_INCREMENTAL=1`。
