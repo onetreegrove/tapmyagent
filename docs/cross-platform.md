@@ -30,6 +30,8 @@ Codex 和 AGY 每轮单独建立 WSS，结束后释放。[发送流程](../clien
 
 [任务列表](../client/src/useTasks.ts)按引擎并行读取状态摘要，合并设备上的发送记录与[已接入轮次](../client/src/useTracks.ts)。仅在用户选中后读取目标历史并接入。响应按配对会话隔离，切换设备后丢弃旧扫描结果。只有当前会话的连接能更新可见时间线或弹出请求。
 
+[路径补全](../client/src/useReferences.ts)只在编辑器内解析光标前的搜索词，切换会话、关闭建议或更改关键词后忽略旧响应。[会话变更](../client/src/Changes.vue)按需单独查询，和审批共用[差异展示组件](../client/src/DiffBlock.vue)。历史查看没有审批入口，不改变会话或草稿。
+
 [模型选择器](../client/src/ModelPicker.vue)打开时才向 [Rust 客户端](../client/src-tauri/src/connection/models.rs)请求目录。未发送的选择按引擎与会话隔离。只有新消息携带显式选择，恢复时即使引擎不再提供模型选择能力，仍能核对原轮次和回执。
 
 草稿和历史保留在内存中。Android 用户选择保存时，用 Keystore 管理的密钥加密配对信息与一条待确认记录，使用新的随机 IV 原子更新文件。断开配对会同时清除记录。客户端不在新设备身份下重投旧请求。

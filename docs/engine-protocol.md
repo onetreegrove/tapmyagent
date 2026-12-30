@@ -90,6 +90,15 @@
 3. 运行 `tapmyagent engines` 检查两种角色的目录。为[隔离联调](../client/smoke.ts)增加新引擎的数据，验证权限、列表和状态变化。
 4. 若增加新的交互类型，需扩展客户端支持的能力。不要把未实现的功能声明为可用，也不要把上游任意地址交给 客户端 携带设备 token 访问。
 
+## 路径与会话变更
+
+[项目查询](../client/src-tauri/src/connection/project.rs)仅对操作设备开放。每次查询核对引擎能力。客户端界面传入引擎、会话和查询参数，不传搜索根目录。
+
+- Codex 用 `thread/read` 核对 ID 和 `cwd`，以该目录为唯一的 `fuzzyFileSearch` 搜索根。AGY 由 `input/paths` 解析原项目。两者最多返回 24 个不同的相对路径，排除跨根、绝对路径、上级目录和控制字符。
+- Codex 按需调用 `thread/turns/list`，使用 `itemsView: full`，按时间倒序每页 5 轮。Rust 只向变更面板返回 `status: completed` 的 `fileChange` 文件路径、类型、移动目标和差异。普通聊天仍用摘要。
+- AGY 调用 `desktop/inspect`，传 `section: changes` 和 `includeEdits: true`。默认查询仍只返回摘要。在最近 500 条工具或错误记录内，按路径保留最近的成功写入。仅对通过项目文件访问检查的 `edit_file` 记录，按 `Target` 和 `Replacement` 生成可选 `diff`。每文件最多 64 KiB，总计最多 256 KiB，不返回工具参数原文。旧版缺少该字段时仍可读摘要。
+- 变更面板每页最多接收 100 项，每项差异至多 96 KiB，每页差异合计至多 256 KiB。超限时省略正文或后续条目并提示。单次浏览最多 200 项或 20 页。审批仍使用原请求的完整差异和一次性标识。
+
 ## 模型选择
 
 操作设备在引擎在线、可续聊并声明相应能力时调用 `model/list`，按 `nextCursor` 翻页。客户端最多读取 10 页，每页 100 项。目录重复游标或超出页数上限时提示重试。选择以 `model` 为准，`displayName` 只用于展示。

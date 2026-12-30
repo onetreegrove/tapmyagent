@@ -99,11 +99,40 @@ fn reason(error: &str) -> &'static str {
         "请在桌面查看错误详情"
     }
 }
+// These are the tool's recorded replacements, not a Git working-tree diff.
+fn edit_excerpt(edits: &[Value], budget: &mut usize) -> Option<String> {
+    let mut out = String::new();
+    for (i, edit) in edits.iter().enumerate() {
+        let before = edit["Target"].as_str()?;
+        let after = edit["Replacement"].as_str()?;
+        if before == after {
+            continue;
+        }
+        out.push_str(&format!("@@ 替换 {} @@\n", i + 1));
+        for (prefix, text) in [('-', before), ('+', after)] {
+            for line in text.lines() {
+                out.push(prefix);
+                out.push_str(line);
+                out.push('\n');
+                if out.len() > (*budget).min(64 * 1024) {
+                    return None;
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        return None;
+    }
+    *budget -= out.len();
+    Some(out)
+}
+
 fn step(
     row: &rusqlite::Row<'_>,
     roots: &[PathBuf],
     changes: bool,
     seen: &mut HashSet<String>,
+    budget: &mut usize,
 ) -> Result<Value> {
     let idx = row.get::<_, i64>(0)?;
     let status = row.get::<_, i64>(1)?;
@@ -128,6 +157,7 @@ fn step(
     };
     let mut path = None;
     let mut change = String::new();
+    let mut excerpt = None;
     if matches!(name, "edit_file" | "write_file" | "read_file") {
         let args: Value = serde_json::from_slice(tool.bytes(3))?;
         if let Some(file) = args["Path"].as_str() {
@@ -150,6 +180,14 @@ fn step(
                         .as_array()
                         .map(Vec::as_slice)
                         .unwrap_or(std::slice::from_ref(&args));
+                    if *budget > 0
+                        && status == 3
+                        && error.is_none()
+                        && !seen.contains(file)
+                        && roots.iter().any(|r| open_file(r, p, false).is_ok())
+                    {
+                        excerpt = edit_excerpt(edits, budget);
+                    }
                     let count = |field: &str| {
                         edits
                             .iter()
@@ -183,15 +221,24 @@ fn step(
     if let Some(p) = path {
         entry["path"] = json!(p)
     }
+    if let Some(diff) = excerpt {
+        entry["diff"] = json!(diff);
+    }
     Ok(entry)
 }
-fn step_list(db: &Connection, roots: &[PathBuf], changes: bool) -> Result<Vec<Value>> {
+fn step_list(
+    db: &Connection,
+    roots: &[PathBuf],
+    changes: bool,
+    include_edits: bool,
+) -> Result<Vec<Value>> {
     let mut stmt=db.prepare("SELECT idx,status,substr(metadata,1,131072),substr(error_details,1,8192) FROM steps WHERE step_type=132 OR error_details IS NOT NULL ORDER BY idx DESC LIMIT 500")?;
     let mut rows = stmt.query([])?;
     let mut result = Vec::new();
     let mut seen = HashSet::new();
+    let mut budget = if include_edits { 256 * 1024 } else { 0 };
     while let Some(r) = rows.next()? {
-        if let Ok(item) = step(r, roots, changes, &mut seen) {
+        if let Ok(item) = step(r, roots, changes, &mut seen, &mut budget) {
             result.push(item)
         }
     }
@@ -326,7 +373,7 @@ impl Desktop {
             }
             "steps" | "changes" => {
                 data = read(&self.steps(id)?, |db| {
-                    step_list(db, &roots, section == "changes")
+                    step_list(db, &roots, section == "changes", p["includeEdits"] == true)
                 })?
             }
             _ => bail!("未知详情类型"),

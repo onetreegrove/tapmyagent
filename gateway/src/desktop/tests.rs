@@ -238,3 +238,53 @@ fn shared_live_layouts_report_partial_history() -> Result<()> {
     assert_eq!(d.history_snapshot(&thread)?, (published, true));
     Ok(())
 }
+
+#[test]
+fn changes_only_expose_opted_in_edits_for_readable_project_files() -> Result<()> {
+    fn field(tag: u8, bytes: &[u8]) -> Vec<u8> {
+        let mut v = vec![tag];
+        let mut n = bytes.len();
+        while n >= 128 {
+            v.push((n as u8) | 128);
+            n >>= 7;
+        }
+        v.push(n as u8);
+        v.extend_from_slice(bytes);
+        v
+    }
+    let f = Fixture::new()?;
+    let d = &f.0;
+    let path = d.base.join("demo.txt");
+    fs::write(&path, "after")?;
+    let args =
+        json!({"Path":path,"Edits":[{"Target":"before","Replacement":"after"}],"Other":"private"});
+    let meta = field(
+        34,
+        &[
+            field(18, b"edit_file"),
+            field(26, args.to_string().as_bytes()),
+        ]
+        .concat(),
+    );
+    let db = Connection::open(d.steps("one")?)?;
+    db.execute(
+        "INSERT INTO steps(idx,step_type,status,metadata) VALUES(2,132,3,?)",
+        [meta],
+    )?;
+    let catalog = d.catalog()?;
+    let inspect = |enabled| {
+        d.extra(
+            "desktop/inspect",
+            &json!({"threadId":"one","section":"changes","includeEdits":enabled}),
+            &catalog,
+            true,
+        )
+    };
+    assert!(inspect(false)?["data"][0]["diff"].is_null());
+    let out = inspect(true)?;
+    assert_eq!(out["data"][0]["diff"], "@@ 替换 1 @@\n-before\n+after\n");
+    assert!(!out.to_string().contains("private"));
+    fs::hard_link(&path, d.base.join("link"))?;
+    assert!(inspect(true)?["data"][0]["diff"].is_null());
+    Ok(())
+}

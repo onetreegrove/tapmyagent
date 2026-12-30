@@ -2,6 +2,8 @@
 import { ref, computed, onMounted, nextTick, shallowRef, watch } from "vue";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import {
+  AtSign,
+  FileDiff,
   Cpu,
   ChevronDown,
   ListChecks,
@@ -32,6 +34,8 @@ import {
   type Turn,
   type Timeline,
 } from "./timeline";
+import Changes from "./Changes.vue";
+import { useReferences } from "./useReferences";
 import ModelPicker from "./ModelPicker.vue";
 import PromptForm from "./PromptForm.vue";
 import MessageBody from "./MessageBody.vue";
@@ -61,6 +65,8 @@ const more = ref<string>(),
 const { main, nearEnd, timeline, chat, unread, show, jump, scrolled, reset } =
   useReader();
 const operator = ref(false);
+const diffDialog = ref<HTMLDialogElement>();
+const viewingChanges = ref(false);
 const modelDialog = ref<HTMLDialogElement>();
 const pickingModel = ref(false);
 const taskDialog = ref<HTMLDialogElement>();
@@ -158,7 +164,15 @@ const list = ref<Engine[]>(engines),
 useMobile(
   android,
   drawer,
-  [modal, dismissDialog, promptDialog, agyDialog, taskDialog, modelDialog],
+  [
+    modal,
+    dismissDialog,
+    promptDialog,
+    agyDialog,
+    taskDialog,
+    modelDialog,
+    diffDialog,
+  ],
   busy,
 );
 const current = computed(() => list.value.find((e) => e.id === engine.value));
@@ -268,6 +282,51 @@ async function showModels() {
   await nextTick();
   if (pickingModel.value && modelTarget.value) modelDialog.value?.showModal();
 }
+const canInspect = computed(() => {
+  const e = current.value;
+  return (
+    live.value &&
+    operator.value &&
+    selected.value &&
+    e &&
+    e.protocol === "agent-v1" &&
+    (e.id === "codex"
+      ? e.status === "online" && e.capabilities.includes("runtime.full")
+      : e.id === "agy" &&
+        ["online", "history"].includes(e.status) &&
+        e.capabilities.includes("desktop.inspect"))
+  );
+});
+watch([engine, () => selected.value?.id, canInspect], () => {
+  diffDialog.value?.close();
+  viewingChanges.value = false;
+});
+const {
+  editor,
+  context: fileTarget,
+  paths,
+  hint,
+  locate,
+  start: startPath,
+  choose: choosePath,
+  close: closePaths,
+} = useReferences(
+  () => {
+    if (
+      !modelTarget.value ||
+      busy.value ||
+      error.value ||
+      !selected.value ||
+      !current.value?.capabilities.includes(
+        engine.value === "agy" ? "input.paths" : "input.files",
+      )
+    )
+      return;
+    return { engine: engine.value, thread: selected.value.id };
+  },
+  draft,
+  revoke,
+);
 const rendered = computed(() => {
   const op = operation.value;
   if (!op || !visible.value) return chat.value;
@@ -828,6 +887,22 @@ onMounted(() =>
           接入本轮
         </button>
       </div>
+      <div v-if="hint || paths.length" class="paths">
+        <div class="path-title">
+          {{ hint || "引用项目路径"
+          }}<button aria-label="关闭路径建议" @click="closePaths"><X /></button>
+        </div>
+        <div class="path-options">
+          <button
+            v-for="path in paths"
+            :key="path"
+            @mousedown.prevent
+            @click="choosePath(path)"
+          >
+            {{ path }}
+          </button>
+        </div>
+      </div>
       <form
         v-if="composer && !operation && !activeTurn"
         class="composer"
@@ -835,6 +910,15 @@ onMounted(() =>
       >
         <textarea
           v-model="draft"
+          ref="editor"
+          @input="locate"
+          @compositionend="locate"
+          @click="locate"
+          @keyup.left="locate"
+          @keyup.right="locate"
+          @keyup.up="locate"
+          @keyup.down="locate"
+          @keydown.esc="closePaths"
           rows="2"
           :aria-label="'发送给 ' + current?.name"
           :disabled="!writable"
@@ -856,8 +940,20 @@ onMounted(() =>
           <ArrowUp />
         </button>
         <button
+          v-if="fileTarget"
+          title="引用项目路径"
+          aria-label="引用项目路径"
+          @click="startPath"
+        >
+          <AtSign />
+        </button>
+        <button
           v-if="modelTarget && (canChoose || selection)"
           class="model-button"
+          :aria-label="
+            '选择模型 · ' +
+            (selection?.model ?? (engine === 'agy' ? '桌面默认' : '沿用会话'))
+          "
           :disabled="busy || !!error"
           aria-haspopup="dialog"
           @click="showModels"
@@ -866,8 +962,8 @@ onMounted(() =>
             selection
               ? [selection.model, selection.effort].filter(Boolean).join(" · ")
               : engine === "agy"
-                ? "模型 · 桌面默认"
-                : "模型 · 沿用会话"
+                ? "桌面默认"
+                : "沿用会话"
           }}</span
           ><ChevronDown />
         </button>
@@ -883,6 +979,19 @@ onMounted(() =>
           条消息
         </div>
         <button
+          v-if="canInspect"
+          class="changes-button"
+          :disabled="busy"
+          aria-label="查看会话变更"
+          title="查看会话变更"
+          @click="
+            viewingChanges = true;
+            diffDialog?.showModal();
+          "
+        >
+          <FileDiff />
+        </button>
+        <button
           title="跳至底部"
           aria-label="跳至底部"
           :class="{ unread }"
@@ -892,6 +1001,21 @@ onMounted(() =>
         </button>
       </footer>
     </section>
+    <dialog
+      ref="diffDialog"
+      class="diff-sheet"
+      aria-labelledby="changes-title"
+      @close="viewingChanges = false"
+    >
+      <Changes
+        v-if="viewingChanges && selected"
+        :engine="engine"
+        :thread="selected.id"
+        :title="title(selected)"
+        @close="diffDialog?.close()"
+        @revoke="revoke"
+      />
+    </dialog>
     <dialog
       ref="modelDialog"
       aria-labelledby="model-title"

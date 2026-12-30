@@ -271,6 +271,9 @@ footer div {
   align-items: center;
   gap: 8px;
 }
+footer button:not(.model-button) {
+  flex: none;
+}
 footer button,
 .brand button,
 header .mobile,
@@ -633,4 +636,48 @@ button[data-choice="stop"] {
   white-space: nowrap;
   font-size: 12px;
   max-width: 42vw;
+}
+dialog.diff-sheet {
+  width: min(720px, 94vw);
+  scroll-padding-top: 48px;
+}
+.paths {
+  background: white;
+  border-top: 1px solid #d7e4de;
+  width: min(100%, 800px);
+  margin: auto;
+  padding: 0 16px;
+  color: #155c51;
+}
+.path-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+}
+.path-title button {
+  width: 44px;
+  height: 40px;
+  justify-content: center;
+}
+.path-options {
+  overflow: auto;
+  max-height: min(150px, 24vh, calc(var(--screen, 100vh) * 0.22));
+}
+.path-options button {
+  min-height: 44px;
+  overflow-wrap: anywhere;
+  font: 13px monospace;
+  white-space: pre-wrap;
+  width: 100%;
+}
+
+@media (max-width: 400px) {
+  .model-button {
+    padding: 4px;
+    gap: 5px;
+  }
+  .model-button svg:last-child {
+    display: none;
+  }
 }

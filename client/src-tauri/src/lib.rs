@@ -112,6 +112,24 @@ async fn session_info(
 }
 
 #[tauri::command]
+async fn project_read(
+    state: tauri::State<'_, Session>,
+    engine: connection::Engine,
+    thread: String,
+    request: connection::project::Query,
+) -> std::result::Result<Value, Value> {
+    let client = state
+        .lock()
+        .await
+        .clone()
+        .ok_or_else(|| connection::read_failure("请先配对"))?;
+    client
+        .project(engine, thread, request)
+        .await
+        .map_err(connection::read_failure)
+}
+
+#[tauri::command]
 async fn list_models(
     state: tauri::State<'_, Session>,
     engine: connection::Engine,
@@ -183,6 +201,7 @@ pub fn run() {
             copy_code,
             pair,
             browse,
+            project_read,
             list_models,
             running_tasks,
             disconnect,

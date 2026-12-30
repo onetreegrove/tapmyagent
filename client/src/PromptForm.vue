@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import DiffBlock from "./DiffBlock.vue";
+import { literal } from "./project";
 import { X } from "lucide-vue-next";
 import type { Prompt } from "./useTurn";
 
@@ -47,15 +49,6 @@ function label(decision: string) {
   if (decision === "cancel") return "取消本轮";
   return card.kind === "permissions" ? "允许本轮" : "仅允许一次";
 }
-function literal(text: string) {
-  return text.replace(
-    /[\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,
-    (c) =>
-      JSON.stringify(c)
-        .slice(1, -1)
-        .replace(c, "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")),
-  );
-}
 async function respond(choice: string) {
   if (props.sending || invalid.value) return;
   error.value = "";
@@ -90,7 +83,7 @@ async function respond(choice: string) {
     <p v-if="change.kind.move_path">
       移至 {{ literal(change.kind.move_path) }}
     </p>
-    <pre>{{ literal(change.diff) }}</pre>
+    <DiffBlock :text="change.diff" />
   </div>
   <p
     v-if="

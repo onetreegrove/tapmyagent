@@ -61,6 +61,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) mod agy;
 pub(crate) mod codex;
 pub(crate) mod models;
+pub(crate) mod project;
 mod tasks;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
