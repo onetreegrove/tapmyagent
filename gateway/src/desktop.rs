@@ -29,6 +29,19 @@ pub struct Desktop {
     pub simulated: bool,
 }
 
+fn cli() -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    [
+        home.join(".local/bin/agy"),
+        "/opt/homebrew/bin/agy".into(),
+        "/usr/local/bin/agy".into(),
+    ]
+    .into_iter()
+    .find(|p| {
+        p.metadata()
+            .is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
+    })
+}
 // Bound subprocess output and lifetime even if a descendant holds stdout open.
 fn capture(cmd: &mut Command, budget: Duration, limit: usize) -> Result<Vec<u8>> {
     let mut child = cmd
@@ -195,6 +208,19 @@ fn turns(messages: BTreeMap<i64, Message>, active: bool) -> Value {
 }
 
 impl Desktop {
+    pub fn model_output() -> Result<Vec<u8>> {
+        let Some(path) = cli() else {
+            return Ok(Vec::new());
+        };
+        capture(
+            Command::new(path)
+                .arg("models")
+                .current_dir(std::env::var_os("HOME").context("missing home")?),
+            Duration::from_secs(12),
+            128 * 1024,
+        )
+    }
+
     fn index(&self) -> PathBuf {
         self.base.join("antigravity/conversation_summaries.db")
     }

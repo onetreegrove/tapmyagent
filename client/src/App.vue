@@ -2,6 +2,8 @@
 import { ref, computed, onMounted, nextTick, shallowRef, watch } from "vue";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import {
+  Cpu,
+  ChevronDown,
   ListChecks,
   Search,
   Menu,
@@ -30,6 +32,7 @@ import {
   type Turn,
   type Timeline,
 } from "./timeline";
+import ModelPicker from "./ModelPicker.vue";
 import PromptForm from "./PromptForm.vue";
 import MessageBody from "./MessageBody.vue";
 import { useMobile } from "./useMobile";
@@ -58,6 +61,8 @@ const more = ref<string>(),
 const { main, nearEnd, timeline, chat, unread, show, jump, scrolled, reset } =
   useReader();
 const operator = ref(false);
+const modelDialog = ref<HTMLDialogElement>();
+const pickingModel = ref(false);
 const taskDialog = ref<HTMLDialogElement>();
 const agyDialog = ref<HTMLDialogElement>();
 const action = ref<"stop" | "steer">("steer");
@@ -100,6 +105,7 @@ const {
   replies,
   status,
   draft,
+  selection,
   send,
   recover,
   pause,
@@ -152,7 +158,7 @@ const list = ref<Engine[]>(engines),
 useMobile(
   android,
   drawer,
-  [modal, dismissDialog, promptDialog, agyDialog, taskDialog],
+  [modal, dismissDialog, promptDialog, agyDialog, taskDialog, modelDialog],
   busy,
 );
 const current = computed(() => list.value.find((e) => e.id === engine.value));
@@ -242,6 +248,26 @@ const writable = computed(
           selected.value?.status?.type ?? "",
         )),
 );
+const canChoose = computed(
+  () =>
+    current.value?.capabilities.includes(
+      engine.value === "agy" ? "desktop.models" : "model.select",
+    ) ?? false,
+);
+const modelTarget = computed(() =>
+  writable.value && !operation.value && selected.value
+    ? key({ engine: engine.value, thread: selected.value.id })
+    : "",
+);
+watch(modelTarget, () => {
+  modelDialog.value?.close();
+  pickingModel.value = false;
+});
+async function showModels() {
+  pickingModel.value = true;
+  await nextTick();
+  if (pickingModel.value && modelTarget.value) modelDialog.value?.showModal();
+}
 const rendered = computed(() => {
   const op = operation.value;
   if (!op || !visible.value) return chat.value;
@@ -754,6 +780,10 @@ onMounted(() =>
                 : "有待处理请求"
               : status || "有待核对消息"
           }}
+          <div v-if="visible && operation.selection" class="requested-model">
+            指定 · {{ operation.selection.model }}
+            {{ operation.selection.effort }}
+          </div>
           <div v-if="controlNote">{{ controlNote }}</div>
         </div>
         <template v-if="activeTicket">
@@ -825,7 +855,23 @@ onMounted(() =>
         <button title="跳至顶部" aria-label="跳至顶部" @click="jump(false)">
           <ArrowUp />
         </button>
-        <div>
+        <button
+          v-if="modelTarget && (canChoose || selection)"
+          class="model-button"
+          :disabled="busy || !!error"
+          aria-haspopup="dialog"
+          @click="showModels"
+        >
+          <Cpu /><span>{{
+            selection
+              ? [selection.model, selection.effort].filter(Boolean).join(" · ")
+              : engine === "agy"
+                ? "模型 · 桌面默认"
+                : "模型 · 沿用会话"
+          }}</span
+          ><ChevronDown />
+        </button>
+        <div v-else>
           <LockKeyhole v-if="!composer" />{{
             composer ? current?.name : "只读预览"
           }}
@@ -846,6 +892,25 @@ onMounted(() =>
         </button>
       </footer>
     </section>
+    <dialog
+      ref="modelDialog"
+      aria-labelledby="model-title"
+      @close="pickingModel = false"
+    >
+      <ModelPicker
+        v-if="pickingModel"
+        :engine="engine"
+        :enabled="canChoose"
+        :selection="selection"
+        :desktop-model="timeline.desktopModel"
+        @revoke="revoke"
+        @cancel="modelDialog?.close()"
+        @apply="
+          selection = $event;
+          modelDialog?.close();
+        "
+      />
+    </dialog>
     <dialog
       ref="taskDialog"
       class="task-sheet"

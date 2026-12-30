@@ -5,19 +5,6 @@ use std::{
     sync::{LazyLock, Mutex},
 };
 
-fn cli() -> Option<PathBuf> {
-    let home = PathBuf::from(env::var_os("HOME")?);
-    [
-        home.join(".local/bin/agy"),
-        "/opt/homebrew/bin/agy".into(),
-        "/usr/local/bin/agy".into(),
-    ]
-    .into_iter()
-    .find(|p| {
-        p.metadata()
-            .is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
-    })
-}
 fn query() -> Result<Value> {
     let data = capture(
         Command::new(cli().context("未安装 AGY CLI")?)

@@ -4,7 +4,9 @@ import type { Page, Turn } from "./timeline";
 
 type Target = { engine: string; thread: string; revision?: string | null };
 export const key = (t: Target) => t.engine + ":" + t.thread;
+export type ModelSelection = { model: string; effort?: string };
 export type Pending = Target & {
+  selection?: ModelSelection;
   text: string;
   clientId: string;
   turnId?: string;
@@ -71,6 +73,15 @@ export function useTurn(
   const draft = computed({
     get: () => drafts.get(key(target())) ?? "",
     set: (s: string) => drafts.set(key(target()), s),
+  });
+  const selections = reactive(new Map<string, ModelSelection>());
+  const selection = computed({
+    get: () => selections.get(key(target())),
+    set: (value: ModelSelection | undefined) => {
+      const id = key(target());
+      if (value) selections.set(id, value);
+      else selections.delete(id);
+    },
   });
   const operation = ref<Pending>();
   const running = ref(false),
@@ -189,6 +200,7 @@ export function useTurn(
     status.value = "";
     notice.value = "";
     drafts.clear();
+    selections.clear();
   }
   async function track(op: Pending, write: boolean) {
     if (running.value) return;
@@ -202,6 +214,7 @@ export function useTurn(
     status.value = write ? "正在提交…" : "正在核对原会话…";
     if (write) {
       drafts.delete(key(op));
+      selections.delete(key(op));
       replies.value = [];
       await nextTick();
       if (run !== epoch) return;
@@ -317,6 +330,7 @@ export function useTurn(
             thread: op.thread,
             revision: write ? op.revision : null,
             text: write ? op.text : null,
+            ...(write && op.selection ? { selection: op.selection } : {}),
             observe: op.observing ? op.turnId : null,
           },
           events,
@@ -373,6 +387,7 @@ export function useTurn(
       } else {
         operation.value = undefined;
         drafts.set(key(op), op.text);
+        if (op.selection) selections.set(key(op), op.selection);
         noticeTarget.value = key(op);
         notice.value = failure?.message ?? String(e);
       }
@@ -387,7 +402,10 @@ export function useTurn(
   function send() {
     const text = draft.value.trim();
     if (!text || running.value || operation.value || !target().thread) return;
-    return track({ ...target(), text, clientId: "" }, true);
+    return track(
+      { ...target(), text, selection: selection.value, clientId: "" },
+      true,
+    );
   }
   function observe(turnId: string) {
     if (
@@ -432,6 +450,7 @@ export function useTurn(
     replies,
     status,
     draft,
+    selection,
     send,
     recover,
     dismiss,

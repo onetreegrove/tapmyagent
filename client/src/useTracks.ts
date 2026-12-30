@@ -59,6 +59,7 @@ export function useTracks(...args: Parameters<typeof useTurn>) {
     clearTurn,
     send,
     draft: primary.draft,
+    selection: primary.selection,
     recover: primary.recover,
     dismiss: primary.dismiss,
     operation: computed(() => current.value.operation.value),

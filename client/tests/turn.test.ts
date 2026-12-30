@@ -159,13 +159,22 @@ test("AGY replaces snapshots and recovery cannot submit or overwrite Codex with 
   try {
     engine.value = "codex";
     w.draft.value = "other";
+    w.selection.value = { model: "codex-only" };
     engine.value = "agy";
+    expect(w.selection.value).toBeUndefined();
+    w.selection.value = { model: "flash" };
     expect(w.draft.value).toBe("");
     w.draft.value = "hi";
     await w.send();
     expect(w.replies.value).toEqual([{ id: "i", text: "ab" }]);
     expect(invoke.mock.calls[0][1]).toMatchObject({
-      request: { engine: "agy", thread: "same", revision: "v1", text: "hi" },
+      request: {
+        engine: "agy",
+        thread: "same",
+        revision: "v1",
+        text: "hi",
+        selection: { model: "flash" },
+      },
     });
     engine.value = "codex";
     expect(w.visible.value).toBe(false);
@@ -173,6 +182,7 @@ test("AGY replaces snapshots and recovery cannot submit or overwrite Codex with 
     expect(invoke.mock.calls[2][1]).toMatchObject({
       request: { engine: "agy", thread: "same", revision: null, text: null },
     });
+    expect(w.selection.value?.model).toBe("codex-only");
     expect(w.draft.value).toBe("other");
     expect(finish).not.toHaveBeenCalled();
   } finally {
@@ -477,4 +487,48 @@ test("parallel observations keep mixed questions and answers scoped to the selec
   expect(finish).toHaveBeenCalledTimes(1);
   expect(w.tracking.value).toHaveLength(0);
   expect(w.anyRunning.value).toBe(false);
+});
+
+test("model selections follow each draft, survive preflight errors and stay out of recovery", async () => {
+  const w = setup();
+  const choice = { model: "slug", effort: "high" };
+  w.selection.value = choice;
+  w.draft.value = "hello";
+  w.target.value = "b";
+  expect(w.selection.value).toBeUndefined();
+  w.selection.value = { model: "other" };
+  w.target.value = "a";
+  invoke
+    .mockRejectedValueOnce({ message: "model changed" })
+    .mockResolvedValueOnce({});
+  await w.send();
+  expect(w.selection.value).toEqual(choice);
+  expect(w.draft.value).toBe("hello");
+  expect(invoke.mock.calls[0][1]).toMatchObject({
+    request: { selection: choice },
+  });
+  invoke
+    .mockRejectedValueOnce({ kind: "transient" })
+    .mockResolvedValueOnce({
+      pending: {
+        engine: "codex",
+        thread: "a",
+        text: "hello",
+        clientId: "id",
+        selection: choice,
+      },
+    })
+    .mockResolvedValueOnce({
+      turn: "t",
+      page: { data: [{ id: "t", status: "completed" }] },
+    });
+  await w.send();
+  expect(w.operation.value?.selection).toEqual(choice);
+  await w.recover();
+  expect(invoke.mock.calls[4][1]).not.toHaveProperty("request.selection");
+  expect(w.selection.value).toBeUndefined();
+  w.target.value = "b";
+  expect(w.selection.value?.model).toBe("other");
+  w.clearTurn();
+  expect(w.selection.value).toBeUndefined();
 });

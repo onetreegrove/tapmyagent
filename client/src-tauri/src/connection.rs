@@ -60,6 +60,7 @@ pub(super) fn read_failure(message: &str) -> Value {
 use serde::{Deserialize, Serialize};
 pub(crate) mod agy;
 pub(crate) mod codex;
+pub(crate) mod models;
 mod tasks;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -77,6 +78,8 @@ pub(crate) struct Operation {
     pub engine: Engine,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<models::Selection>,
     pub thread: String,
     pub text: String,
     pub client_id: String,
@@ -100,6 +103,7 @@ impl Operation {
         Ok(Self {
             engine,
             revision: None,
+            selection: None,
             thread,
             text,
             client_id: uuid::Uuid::new_v4().to_string(),

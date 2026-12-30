@@ -117,6 +117,7 @@ pub(crate) struct TurnRequest {
     revision: Option<String>,
     observe: Option<String>,
     text: Option<String>,
+    selection: Option<connection::models::Selection>,
 }
 
 #[tauri::command]
@@ -137,7 +138,11 @@ pub(crate) async fn send_turn(
         revision,
         observe,
         text,
+        selection,
     } = request;
+    if selection.is_some() && (observe.is_some() || text.is_none()) {
+        return Err(connection::read_failure("只能为新消息选择模型"));
+    }
     let _writing = if observe.is_none() {
         Some(
             writer
@@ -176,6 +181,7 @@ pub(crate) async fn send_turn(
             turn_id: Some(turn),
             client_id: String::new(),
             revision: None,
+            selection: None,
         };
         let page = tokio::select! {
             r=drive(&app,&state,&client,&track,&mut op,None,&events)=>r.map_err(connection::read_failure)?,
@@ -192,6 +198,7 @@ pub(crate) async fn send_turn(
     };
     let mut link = None;
     if client.pending.is_none() {
+        op.selection = selection;
         let opened = tokio::select! {
             result=async {
                 match engine {

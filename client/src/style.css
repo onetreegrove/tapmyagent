@@ -618,3 +618,19 @@ button[data-choice="stop"] {
   background: #e7f4ee;
   color: #155c51;
 }
+.model-button {
+  color: #155c51;
+  max-width: calc(100% - 96px);
+}
+.model-button span {
+  margin: 0;
+  color: inherit;
+  font-size: 13px;
+}
+.requested-model {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  max-width: 42vw;
+}

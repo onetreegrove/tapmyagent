@@ -1,5 +1,6 @@
 // The wire order is newest first. Keep only displayable text in memory.
 type Snapshot = {
+  desktopModel?: string | null;
   stoppedByHook?: boolean;
   inputRevision?: string | null;
   historyPartial?: boolean;
@@ -50,6 +51,7 @@ export function decode(page: Page<Turn>): Timeline {
   return {
     rows,
     inputRevision: page.inputRevision,
+    desktopModel: page.desktopModel,
     historyPartial: page.historyPartial,
     cursor: page.nextCursor || undefined,
   };

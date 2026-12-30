@@ -379,6 +379,37 @@ printf '{"response":{}}\n'
         })
         .await?;
         a.rpc(1, token, "initialize", json!({}), true).await?;
+        a.0.models
+            .read(|| Ok(b"flash\tFlash\npro\tPro\n".to_vec()))?;
+        let first = a
+            .rpc(1, token, "model/list", json!({"limit":1}), true)
+            .await?;
+        assert_eq!(first["data"][0]["model"], "flash");
+        let next = a
+            .rpc(
+                1,
+                token,
+                "model/list",
+                json!({"cursor":first["nextCursor"]}),
+                true,
+            )
+            .await?;
+        assert_eq!(next["data"][0]["model"], "pro");
+        let hidden = a
+            .rpc(
+                2,
+                viewer["token"].as_str().unwrap(),
+                "model/list",
+                json!({}),
+                true,
+            )
+            .await?;
+        assert_eq!(hidden["data"], json!([]));
+        assert!(
+            a.rpc(1, token, "model/list", json!({}), false)
+                .await
+                .is_err()
+        );
         let snap = a
             .rpc(1, token, "thread/resume", json!({"threadId":"one"}), true)
             .await?;

@@ -112,6 +112,22 @@ async fn session_info(
 }
 
 #[tauri::command]
+async fn list_models(
+    state: tauri::State<'_, Session>,
+    engine: connection::Engine,
+) -> std::result::Result<Vec<connection::models::Model>, Value> {
+    let client = state
+        .lock()
+        .await
+        .clone()
+        .ok_or_else(|| connection::read_failure("请先配对"))?;
+    client
+        .models(engine)
+        .await
+        .map_err(connection::read_failure)
+}
+
+#[tauri::command]
 async fn running_tasks(
     state: tauri::State<'_, Session>,
     engine: connection::Engine,
@@ -167,6 +183,7 @@ pub fn run() {
             copy_code,
             pair,
             browse,
+            list_models,
             running_tasks,
             disconnect,
             session_info

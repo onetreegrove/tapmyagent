@@ -1,6 +1,6 @@
 # TapMyAgent 引擎接入协议
 
-本页描述网关契约。当前客户端已实现配对、发现、会话列表、文字历史，以及 [Codex](../client/src-tauri/src/connection/codex.rs) 与 [AGY](../client/src-tauri/src/connection/agy.rs) 的原会话发送与恢复、Codex 审批与补充输入、AGY 本轮控制。其他能力按[路线图](roadmap.md)分阶段接入。设备授权由网关管理。客户端应按网关 UUID、引擎 ID 和原会话 ID 隔离数据，显示名或在线状态变化不影响身份。
+本页描述网关契约。当前客户端已实现配对、发现、会话列表、文字历史，以及 [Codex](../client/src-tauri/src/connection/codex.rs) 与 [AGY](../client/src-tauri/src/connection/agy.rs) 的原会话发送与恢复、模型选择、Codex 审批与补充输入、AGY 本轮控制。其他能力按[路线图](roadmap.md)分阶段接入。设备授权由网关管理。客户端应按网关 UUID、引擎 ID 和原会话 ID 隔离数据，显示名或在线状态变化不影响身份。
 
 ## 连接与发现
 
@@ -89,6 +89,15 @@
 2. 在 [gateway.rs](../gateway/src/gateway.rs) 接入普通 RPC 或双向运行时，注册断连清理与订阅处理。配置了 engines 白名单的部署还需加入对应 ID。重启网关后已配对的客户端会重新发现目录。
 3. 运行 `tapmyagent engines` 检查两种角色的目录。为[隔离联调](../client/smoke.ts)增加新引擎的数据，验证权限、列表和状态变化。
 4. 若增加新的交互类型，需扩展客户端支持的能力。不要把未实现的功能声明为可用，也不要把上游任意地址交给 客户端 携带设备 token 访问。
+
+## 模型选择
+
+操作设备在引擎在线、可续聊并声明相应能力时调用 `model/list`，按 `nextCursor` 翻页。客户端最多读取 10 页，每页 100 项。目录重复游标或超出页数上限时提示重试。选择以 `model` 为准，`displayName` 只用于展示。
+
+- Codex 需要 `runtime.full` 和 `model.select`。查询传 `includeHidden: false`，过滤隐藏项。新消息的 `turn/start` 可带 `model`，可选的 `effort` 必须来自该模型的 `supportedReasoningEfforts[].reasoningEffort`。提交前重新核对目录。
+- AGY 需要 `desktop.models` 和续聊能力。网关从 `agy models` 读取制表符分隔的 ID 与名称，最多取 500 个不同的有效 ID。命令限时 12 秒，输出上限 128 KiB。成功缓存 60 秒，失败缓存 5 秒。无 CLI 或旧网关可能返回空目录。新消息的 `message/submit` 可带 `model`，支持别名或匹配 `^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$` 的 ID。强度可包含在 ID 中，不传独立的 `effort`。
+
+未选择时省略模型字段。显式选择会随原请求保存在待核对记录中。断线恢复、接入已有轮次、审批和本轮控制均不再提交模型参数。
 
 ## 跨会话任务列表
 

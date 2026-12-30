@@ -3,6 +3,7 @@
 mod bridge;
 mod delivery;
 mod live;
+mod models;
 use crate::desktop::Desktop;
 use anyhow::{Context, Result, bail, ensure};
 pub use bridge::sidecar;
@@ -74,6 +75,7 @@ struct CatalogCache {
     data: Arc<Value>,
 }
 struct Inner {
+    models: models::Catalog,
     idle: Mutex<HashMap<(bool, String), IdleRevision>>,
     desktop: Desktop,
     db: Mutex<Connection>,
@@ -94,6 +96,7 @@ impl Agy {
         let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         db.busy_timeout(Duration::from_secs(1))?;
         let this = Self(Arc::new(Inner {
+            models: Default::default(),
             idle: Default::default(),
             desktop,
             db: Mutex::new(db),
@@ -255,6 +258,18 @@ impl Agy {
             let (device, operator) = this.device(&token_hash)?;
             let writable = operator && this.online();
             match method.as_str() {
+                "model/list" if writable && this.0.bridge.models() => {
+                    ensure!(has_id, "模型目录需要请求 ID");
+                    let rows = this.0.models.read(|| {
+                        if this.0.desktop.simulated {
+                            Ok(Vec::new())
+                        } else {
+                            Desktop::model_output()
+                        }
+                    })?;
+                    ensure!(this.device(&token_hash)?.1, "设备已撤销");
+                    return page(rows, &params);
+                }
                 "desktop/quota" => {
                     ensure!(
                         operator && this.0.writable && has_id,

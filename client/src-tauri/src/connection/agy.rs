@@ -35,6 +35,7 @@ fn page(mut snapshot: Value, thread: &str) -> Result<Value> {
         return Err("AGY 返回的会话或历史无效");
     }
     let mut page = snapshot["initialTurnsPage"].take();
+    page["desktopModel"] = snapshot["desktopModel"].take();
     page["inputRevision"] = json!(revision(&snapshot));
     page["historyPartial"] = json!(snapshot["historyPartial"] == true);
     Ok(page)
@@ -55,7 +56,7 @@ impl Client {
         page(result?, thread)
     }
 
-    async fn agy_link(&self, writing: bool) -> Result<Link> {
+    async fn agy_link(&self, submission: Option<&Operation>) -> Result<Link> {
         if self.device["role"] != "operator" {
             return Err(NO_WRITE);
         }
@@ -75,7 +76,13 @@ impl Client {
         };
         let live = engine["status"] == "online" && has("thread.watch");
         let controls = live && has("desktop.control");
-        if writing && (!live || !has("message.submit")) {
+        if let Some(s) = submission.and_then(|op| op.selection.as_ref()) {
+            if !models::available(Engine::Agy, engine) {
+                return Err("AGY 暂不支持选择模型，请刷新");
+            }
+            s.validate(Engine::Agy, &[])?;
+        }
+        if submission.is_some() && (!live || !has("message.submit")) {
             return Err(NO_WRITE);
         }
         if !has("message.receipt") {
@@ -96,7 +103,7 @@ impl Client {
         op: &mut Operation,
         expected: Option<&str>,
     ) -> Result<Link> {
-        let mut link = self.agy_link(true).await?;
+        let mut link = self.agy_link(Some(op)).await?;
         let s = link.call("thread/resume", params(&op.thread)).await?;
         bind(op, expected, &s)?;
         Ok(link)
@@ -108,7 +115,7 @@ impl Client {
         events: &Channel<Value>,
         run: &mut control::Run<'_>,
     ) -> Result<Value> {
-        self.agy_link(false).await?.follow(op, events, run).await
+        self.agy_link(None).await?.follow(op, events, run).await
     }
 }
 
@@ -262,8 +269,8 @@ impl Link {
         let result = self
             .call(
                 "message/submit",
-                json!({"threadId":op.thread,"clientId":op.client_id,
-            "revision":op.revision,"text":op.text}),
+                op.with_model(json!({"threadId":op.thread,"clientId":op.client_id,
+            "revision":op.revision,"text":op.text})),
             )
             .await;
         // A lost or malformed acknowledgement is not proof of non-delivery.

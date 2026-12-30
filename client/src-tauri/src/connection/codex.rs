@@ -50,18 +50,24 @@ impl Client {
             return Err(NO_WRITE);
         }
         let catalog = self.call("/gateway", "engines/list", json!({})).await?;
-        let enabled = catalog["engines"].as_array().is_some_and(|entries| {
-            entries.iter().any(|e| {
-                e["id"] == "codex"
-                    && e["status"] == "online"
-                    && e["protocol"] == "agent-v1"
-                    && e["capabilities"]
-                        .as_array()
-                        .is_some_and(|caps| caps.iter().any(|c| c == "runtime.full"))
+        let engine = catalog["engines"]
+            .as_array()
+            .and_then(|entries| {
+                entries.iter().find(|e| {
+                    e["id"] == "codex"
+                        && e["status"] == "online"
+                        && e["protocol"] == "agent-v1"
+                        && e["capabilities"]
+                            .as_array()
+                            .is_some_and(|caps| caps.iter().any(|c| c == "runtime.full"))
+                })
             })
-        });
-        if !enabled {
-            return Err(NO_WRITE);
+            .ok_or(NO_WRITE)?;
+        if let Some(s) = op.selection.as_ref().filter(|_| writing) {
+            if !models::available(Engine::Codex, engine) {
+                return Err("Codex 暂不支持选择模型，请刷新");
+            }
+            s.validate(Engine::Codex, &self.fetch_models(Engine::Codex).await?)?;
         }
         timeout(DEADLINE, async {
             let mut ws = self.open_with_capabilities(ROUTE, true).await?;
@@ -156,10 +162,10 @@ impl Link {
                 &mut self.ws,
                 3,
                 "turn/start",
-                json!({
+                op.with_model(json!({
                     "threadId":op.thread,"clientUserMessageId":op.client_id,
                     "input":[{"type":"text","text":op.text}]
-                }),
+                })),
                 |msg| buffer(&mut self.early, op, msg),
             ),
         )
