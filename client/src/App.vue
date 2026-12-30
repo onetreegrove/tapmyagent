@@ -15,6 +15,7 @@ import {
   LockKeyhole,
   ArrowDown,
   ArrowUp,
+  Send,
   TriangleAlert,
 } from "lucide-vue-next";
 import { engines, examples, type Thread, type Engine } from "./demo";
@@ -23,6 +24,7 @@ import {
   distinct,
   prepend,
   catchUp,
+  update,
   type Page,
   type Turn,
   type Timeline,
@@ -31,7 +33,9 @@ import MessageBody from "./MessageBody.vue";
 import { useMobile } from "./useMobile";
 import { useReader } from "./useReader";
 import { useRecovery } from "./useRecovery";
+import { useCodex, type Pending } from "./useCodex";
 type SessionInfo = {
+  pending?: Pending;
   address: string;
   id: string;
   role: string;
@@ -46,17 +50,45 @@ const more = ref<string>(),
   live = ref(""),
   query = ref(""),
   drawer = ref(false);
-const { main, timeline, chat, unread, show, jump, scrolled, reset } =
+const { main, nearEnd, timeline, chat, unread, show, jump, scrolled, reset } =
   useReader();
-const { busy, error, delay, retryable, run, retry } = useRecovery(
-  () => !!live.value && !revoked.value,
-  refresh,
-  () => {
-    revoked.value = true;
-    clear();
-    list.value = [];
-    drawer.value = false;
+const operator = ref(false);
+const dismissDialog = ref<HTMLDialogElement>();
+function revoke(message?: string) {
+  revoked.value = true;
+  if (message) error.value = message;
+  clearTurn();
+  clear();
+  list.value = [];
+  drawer.value = false;
+  dismissDialog.value?.close();
+}
+const {
+  operation,
+  running,
+  visible,
+  replies,
+  status,
+  draft,
+  send,
+  recover,
+  pause,
+  dismiss,
+  clearTurn,
+  feedback,
+} = useCodex(
+  () => (engine.value === "codex" ? (selected.value?.id ?? "") : ""),
+  nearEnd,
+  () => jump(true),
+  async (page) => {
+    await show(update(timeline.value, decode(page)), "refresh");
   },
+  revoke,
+);
+const { busy, error, delay, retryable, run, retry } = useRecovery(
+  () => !!live.value && !revoked.value && !running.value,
+  refresh,
+  revoke,
 );
 const modal = ref<HTMLDialogElement>(),
   address = ref("wss://"),
@@ -67,8 +99,36 @@ const list = ref<Engine[]>(engines),
   engine = ref("codex"),
   rows = shallowRef<Thread[]>([]),
   selected = ref<Thread>();
-useMobile(android, drawer, modal, busy);
+useMobile(android, drawer, [modal, dismissDialog], busy);
 const current = computed(() => list.value.find((e) => e.id === engine.value));
+const composer = computed(
+  () =>
+    !!live.value &&
+    operator.value &&
+    engine.value === "codex" &&
+    current.value?.status === "online" &&
+    current.value.capabilities.includes("runtime.full") &&
+    !!selected.value,
+);
+const writable = computed(
+  () =>
+    composer.value &&
+    selected.value?.canAcceptDirectInput !== false &&
+    !["active", "systemError"].includes(selected.value?.status?.type ?? ""),
+);
+const rendered = computed(() => {
+  const op = operation.value;
+  if (!op || !visible.value) return chat.value;
+  return timeline.value.rows
+    .filter(
+      (r) => r.id !== op.turnId && (!op.clientId || r.clientId !== op.clientId),
+    )
+    .flatMap((r) => r.messages);
+});
+function submit() {
+  if (!busy.value && !error.value && writable.value && !operation.value)
+    void send();
+}
 const title = (t: Thread) => t.name || t.preview || t.id;
 const project = (t: Thread) =>
   t.cwd?.split(/[\\/]/).filter(Boolean).pop() || "未分组";
@@ -100,6 +160,7 @@ function page(id: string, cursor?: string) {
 }
 async function threads() {
   const next = await page(engine.value, more.value);
+  if (revoked.value) return;
   rows.value = distinct([...rows.value, ...next.data]);
   more.value =
     next.nextCursor === more.value ? undefined : next.nextCursor || undefined;
@@ -133,6 +194,7 @@ async function historyPage() {
     selected.value,
     timeline.value.cursor,
   );
+  if (revoked.value) return;
   await show(prepend(timeline.value, earlier), "older");
 }
 async function read(t: Thread) {
@@ -141,6 +203,7 @@ async function read(t: Thread) {
     return;
   }
   const next = await history(engine.value, t);
+  if (revoked.value) return;
   reset();
   selected.value = t;
   drawer.value = false;
@@ -155,11 +218,15 @@ async function load(id: string, keep = false, catalog = list.value) {
           .map(([type, name, cwd], i) => ({ type, name, cwd, id: String(i) }))
           .filter((t) => t.type === id),
       };
+  if (revoked.value) return;
   const next = distinct(result.data);
   const retaining = same && !!result.nextCursor && rows.value.length > 0;
   const combined = retaining ? distinct([...next, ...rows.value]) : next;
   const retained = same && combined.find((t) => t.id === selected.value?.id);
-  const first = retained || combined[0];
+  const restoreId =
+    !selected.value && id === "codex" ? operation.value?.thread : undefined;
+  const first =
+    retained || combined.find((t) => t.id === restoreId) || combined[0];
   // Publish the new view only when its history is ready. A failed read must
   // leave the previous thread and its pagination cursors intact.
   if (!selected.value) {
@@ -175,6 +242,7 @@ async function load(id: string, keep = false, catalog = list.value) {
       history(id, retained, cursor),
     );
   }
+  if (revoked.value) return;
   if (!same) query.value = "";
   list.value = catalog;
   engine.value = id;
@@ -219,6 +287,7 @@ async function connect() {
     // Never carry a demo thread ID into the first live history request.
     clear();
     list.value = [];
+    operator.value = d.role === "operator";
     device.value = d.id;
     live.value = d.address;
     saved.value = !!d.saved;
@@ -232,6 +301,8 @@ async function connect() {
 }
 async function leave() {
   await invoke("disconnect");
+  clearTurn();
+  operator.value = false;
   clear();
   live.value = "";
   revoked.value = false;
@@ -249,6 +320,8 @@ onMounted(() =>
         if (info) {
           list.value = [];
           live.value = info.address;
+          operator.value = info.role === "operator";
+          operation.value = info.pending || undefined;
           device.value = info.id;
           saved.value = info.saved;
         }
@@ -259,6 +332,7 @@ onMounted(() =>
       }
     }
     await refresh();
+    if (operation.value) void recover();
   }),
 );
 </script>
@@ -348,7 +422,7 @@ onMounted(() =>
         <button
           class="icon"
           title="刷新会话"
-          :disabled="busy || revoked"
+          :disabled="busy || revoked || running"
           @click="run(refresh)"
         >
           <RefreshCw :class="{ spin: busy }" />
@@ -382,7 +456,7 @@ onMounted(() =>
             加载更早的对话
           </button>
           <article
-            v-for="m in chat"
+            v-for="m in rendered"
             :key="m.key"
             v-memo="[m, current?.name]"
             :class="{ mine: m.user }"
@@ -390,18 +464,66 @@ onMounted(() =>
             <b v-if="!m.user"><Terminal />{{ current?.name }}</b>
             <MessageBody :text="m.text" />
           </article>
-          <p v-if="!chat.length">
+          <template v-if="visible && operation">
+            <article class="mine outgoing">
+              <div>{{ operation.text }}</div>
+            </article>
+            <article v-for="part in replies" :key="part.id" class="stream">
+              <b><Terminal />Codex</b><MessageBody :text="part.text" />
+            </article>
+          </template>
+          <p v-if="!chat.length && !visible">
             {{
               busy ? "正在读取…" : !engine ? "暂无可用引擎" : "暂无可显示的文字"
             }}
           </p>
         </div>
       </main>
+      <div class="turn-status" v-if="operation" role="status">
+        <div>
+          {{ visible ? "" : "其他 Codex 会话 · "
+          }}{{ status || "有待核对消息" }}
+        </div>
+        <button v-if="running" @click="pause">暂停跟踪</button>
+        <template v-else>
+          <button :disabled="busy" @click="recover">核对结果</button>
+          <button @click="dismissDialog?.showModal()">移除</button>
+        </template>
+      </div>
+      <div v-else-if="feedback" class="error">{{ feedback }}</div>
+      <form
+        v-if="composer && !operation"
+        class="composer"
+        @submit.prevent="submit"
+      >
+        <textarea
+          v-model="draft"
+          rows="2"
+          aria-label="发送给 Codex"
+          :disabled="!writable"
+          :placeholder="writable ? '继续此会话…' : '会话不可输入，请稍后刷新'"
+          @keydown.ctrl.enter.prevent="!$event.isComposing && submit()"
+          @keydown.meta.enter.prevent="!$event.isComposing && submit()"
+        ></textarea>
+        <button
+          type="submit"
+          class="primary"
+          aria-label="发送"
+          :disabled="busy || running || !writable || !draft.trim() || !!error"
+        >
+          <Send />
+        </button>
+      </form>
       <footer>
         <button title="跳至顶部" aria-label="跳至顶部" @click="jump(false)">
           <ArrowUp />
         </button>
-        <div><LockKeyhole />只读预览 · {{ chat.length }} 条消息</div>
+        <div>
+          <LockKeyhole v-if="!composer" />{{
+            composer ? "Codex" : "只读预览"
+          }}
+          · {{ rendered.length + (visible ? 1 + replies.length : 0) }} 条消息
+        </div>
         <button
           title="跳至底部"
           aria-label="跳至底部"
@@ -412,6 +534,16 @@ onMounted(() =>
         </button>
       </footer>
     </section>
+    <dialog ref="dismissDialog">
+      <div class="heading">移除本地发送记录？</div>
+      <p>
+        请先在 Mac 上核对消息。移除后不会取消桌面任务，重复发送可能创建新一轮。
+      </p>
+      <form method="dialog" class="choices">
+        <button>取消</button
+        ><button class="primary" @click="dismiss">确认移除</button>
+      </form>
+    </dialog>
     <dialog
       ref="modal"
       @close="
@@ -430,7 +562,7 @@ onMounted(() =>
       <p v-if="!isTauri()">浏览器仅展示离线示例。请在 Tauri 应用中连接网关。</p>
       <template v-else-if="damaged"
         ><p>无法读取已保存的配对。请在 Mac 上核对旧设备授权。</p>
-        <button class="primary" :disabled="busy" @click="run(leave)">
+        <button class="primary" :disabled="busy || running" @click="run(leave)">
           移除本地凭据
         </button>
       </template>
@@ -441,12 +573,18 @@ onMounted(() =>
             saved ? "已在 Android 加密保存。" : "凭据仅在本次进程有效。"
           }}断开将清除本地凭据。请在 Mac 上撤销不再使用的设备授权。
         </p>
-        <button class="primary" :disabled="busy" @click="run(leave)">
+        <p v-if="operation">
+          断开会移除本地发送记录，桌面任务仍可能继续。请先核对结果。
+        </p>
+        <button class="primary" :disabled="busy || running" @click="run(leave)">
           断开并返回示例
         </button></template
       >
       <form v-else @submit.prevent="connect">
-        <p>只读码仅能查看 AGY。查看 Codex 需要操作码，应用只会读取历史。</p>
+        <p>
+          只读码仅能查看 AGY。操作码允许向 Codex 原会话发送消息，任务沿用 Mac
+          上的权限。
+        </p>
         <label
           >网关地址<input
             v-model="address"
@@ -471,7 +609,7 @@ onMounted(() =>
           ><input
             type="checkbox"
             v-model="remember"
-          />在此设备加密保存配对，启动时重连</label
+          />加密保存配对和待核对的发送内容，启动时重连</label
         >
         <div v-if="error" class="error">{{ error }}</div>
         <button class="primary" :disabled="busy">

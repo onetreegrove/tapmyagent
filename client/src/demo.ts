@@ -2,6 +2,8 @@ export type Thread = {
   id: string;
   name?: string;
   preview?: string;
+  canAcceptDirectInput?: boolean | null;
+  status?: { type: string };
   cwd?: string;
 };
 export type Engine = {

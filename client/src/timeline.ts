@@ -1,9 +1,14 @@
 // The wire order is newest first. Keep only displayable text in memory.
 export type Page<T> = { data: T[]; nextCursor?: string | null };
 export type Msg = { key: string; user: boolean; text: string };
-type Item = { type: string; text?: string; content?: { text?: string }[] };
-export type Turn = { id: string; items?: Item[] };
-type Row = { id: string; messages: Msg[] };
+type Item = {
+  clientId?: string;
+  type: string;
+  text?: string;
+  content?: { text?: string }[];
+};
+export type Turn = { status?: string; id: string; items?: Item[] };
+type Row = { clientId?: string; id: string; messages: Msg[] };
 export type Timeline = { rows: Row[]; cursor?: string };
 
 export function distinct<T extends { id: string }>(rows: T[]): T[] {
@@ -20,6 +25,7 @@ export function decode(page: Page<Turn>): Timeline {
     .reverse()
     .map(({ id, items }) => ({
       id,
+      clientId: items?.find((i) => i.type === "userMessage")?.clientId,
       messages: (items ?? []).flatMap((item, index) => {
         const user = item.type === "userMessage";
         const text = user

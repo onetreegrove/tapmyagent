@@ -1,4 +1,5 @@
 mod connection;
+mod turn;
 use connection::{Client, Result};
 use serde_json::Value;
 use tokio::sync::Mutex;
@@ -64,7 +65,12 @@ async fn pair(
 }
 
 #[tauri::command]
-async fn disconnect(_app: tauri::AppHandle, state: tauri::State<'_, Session>) -> Result<()> {
+async fn disconnect(
+    writer: tauri::State<'_, turn::Writer>,
+    _app: tauri::AppHandle,
+    state: tauri::State<'_, Session>,
+) -> Result<()> {
+    let _lock = writer.gate.try_lock().map_err(|_| "请先暂停跟踪")?;
     let mut guard = state.lock().await;
     #[cfg(target_os = "android")]
     android(&_app)
@@ -108,9 +114,10 @@ async fn browse(
     thread: Option<String>,
     cursor: Option<String>,
 ) -> std::result::Result<Value, Value> {
-    let guard = state.lock().await;
-    let client = guard
-        .as_ref()
+    let client = state
+        .lock()
+        .await
+        .clone()
         .ok_or_else(|| connection::read_failure("请先配对"))?;
     client
         .page(engine, thread, cursor)
@@ -133,7 +140,11 @@ pub fn run() {
     );
     builder
         .manage(Session::default())
+        .manage(turn::Writer::default())
         .invoke_handler(tauri::generate_handler![
+            turn::codex_turn,
+            turn::pause_turn,
+            turn::dismiss_turn,
             copy_code,
             pair,
             browse,

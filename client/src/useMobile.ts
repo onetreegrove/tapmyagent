@@ -4,7 +4,7 @@ import { onBackButtonPress } from "@tauri-apps/api/app";
 export function useMobile(
   android: boolean,
   drawer: Ref<boolean>,
-  modal: Ref<HTMLDialogElement | undefined>,
+  dialogs: Ref<HTMLDialogElement | undefined>[],
   busy: Ref<boolean>,
 ) {
   const viewport = window.visualViewport;
@@ -18,13 +18,15 @@ export function useMobile(
     if (field?.matches("input, textarea"))
       field.scrollIntoView({ block: "nearest" });
   }
+  const opened = () => dialogs.find((dialog) => dialog.value?.open)?.value;
   function dismiss() {
-    if (modal.value?.open) {
-      if (!busy.value) modal.value.close();
+    const modal = opened();
+    if (modal) {
+      if (!busy.value) modal.close();
     } else drawer.value = false;
   }
   function escape(e: KeyboardEvent) {
-    if (e.key === "Escape" && !modal.value?.open) drawer.value = false;
+    if (e.key === "Escape" && !opened()) drawer.value = false;
   }
   onMounted(() => {
     fit();
@@ -41,7 +43,7 @@ export function useMobile(
     let listening = false;
     let listener: ReturnType<typeof onBackButtonPress> | undefined;
     function sync() {
-      const active = drawer.value || !!modal.value?.open;
+      const active = drawer.value || !!opened();
       if (active === listening) return;
       listening = active;
       if (active) listener = onBackButtonPress(dismiss);
@@ -52,11 +54,12 @@ export function useMobile(
       listener = undefined;
     }
     onMounted(() => {
-      if (modal.value)
-        open.observe(modal.value, {
-          attributes: true,
-          attributeFilter: ["open"],
-        });
+      for (const modal of dialogs)
+        if (modal.value)
+          open.observe(modal.value, {
+            attributes: true,
+            attributeFilter: ["open"],
+          });
     });
     watch(drawer, sync);
     onBeforeUnmount(() => {

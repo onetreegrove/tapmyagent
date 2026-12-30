@@ -85,14 +85,18 @@ public final class AndroidBridge extends Plugin {
     public void saveSession(Invoke invoke) {
         FileOutputStream out = null;
         try {
-            KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, STORE);
-            generator.init(new KeyGenParameterSpec.Builder(ALIAS,
+            SecretKey key = (SecretKey) store().getKey(ALIAS, null);
+            if (key == null) {
+                KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, STORE);
+                generator.init(new KeyGenParameterSpec.Builder(ALIAS,
                     KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
                     .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                     .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                     .setKeySize(256).build());
+                key = generator.generateKey();
+            }
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.ENCRYPT_MODE, generator.generateKey());
+            cipher.init(Cipher.ENCRYPT_MODE, key);
             byte[] encrypted = cipher.doFinal(invoke.getRawArgs().getBytes(StandardCharsets.UTF_8));
             byte[] iv = cipher.getIV();
             if (iv.length != 12) throw new IllegalStateException();

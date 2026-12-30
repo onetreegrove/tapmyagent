@@ -69,5 +69,5 @@ export function useReader() {
     else if (follow || (mode === "refresh" && !restore)) jump(true);
     else if (restore && !restore()) jump(true);
   }
-  return { main, timeline, chat, unread, show, jump, scrolled, reset };
+  return { main, nearEnd, timeline, chat, unread, show, jump, scrolled, reset };
 }

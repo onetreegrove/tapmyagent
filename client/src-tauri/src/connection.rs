@@ -36,7 +36,14 @@ pub(super) fn read_failure(message: &str) -> Value {
     json!({"kind":kind,"message":message})
 }
 
+pub(crate) mod codex;
+type Socket = tokio_tungstenite::WebSocketStream<tokio_rustls::client::TlsStream<TcpStream>>;
+
+#[derive(Clone)]
 pub(super) struct Client {
+    pub(crate) pending: Option<codex::Operation>,
+    #[cfg(target_os = "android")]
+    pub(crate) pem: String,
     base: Url,
     token: String,
     tls: Arc<ClientConfig>,
@@ -87,6 +94,9 @@ impl Client {
         .with_root_certificates(roots)
         .with_no_client_auth();
         Ok(Self {
+            pending: None,
+            #[cfg(target_os = "android")]
+            pem: pem.to_owned(),
             base,
             token,
             device,
@@ -101,6 +111,12 @@ impl Client {
             .map_err(|_| TIMEOUT)?
     }
     async fn request(&self, route: &str, method: &str, params: Value) -> Result<Value> {
+        let mut ws = self.open(route).await?;
+        let result = rpc(&mut ws, 2, method, params).await;
+        let _ = ws.close(None).await;
+        result
+    }
+    async fn open(&self, route: &str) -> Result<Socket> {
         let mut url = self.base.clone();
         url.set_path(route);
         let host = url
@@ -146,59 +162,63 @@ impl Client {
             tokio_tungstenite::tungstenite::Error::Io(_) => INTERRUPTED,
             _ => "网关握手失败，请检查网络和服务状态",
         })?;
-        for (id, name, args) in [
-            (
-                1,
-                "initialize",
-                json!({"clientInfo":{"name":"tapmyagent_preview","version":"0.1.0"},"capabilities":{"experimentalApi":true}}),
-            ),
-            (2, method, params),
-        ] {
-            ws.send(Message::Text(
-                json!({"id":id,"method":name,"params":args}).to_string(),
-            ))
+        let info=rpc(&mut ws,1,"initialize",json!({"clientInfo":{"name":"tapmyagent_preview","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}})).await?;
+        let valid = if let Some(engine) = route.strip_prefix("/engines/") {
+            info["protocol"] == "agent-v1" && info["engineId"] == engine
+        } else {
+            info["protocol"] == "gateway-v1" && info["channel"] == route[1..]
+        };
+        if !valid {
+            return Err("网关协议不匹配");
+        }
+        ws.send(Message::Text(json!({"method":"initialized"}).to_string()))
             .await
             .map_err(|_| INTERRUPTED)?;
-            loop {
-                let frame = ws
-                    .next()
-                    .await
-                    .ok_or(INTERRUPTED)?
-                    .map_err(|_| INTERRUPTED)?;
-                let raw = match frame {
-                    Message::Text(raw) => raw,
-                    Message::Close(Some(reason)) if reason.reason == "revoked" => {
-                        return Err(REVOKED)
-                    }
-                    Message::Close(_) => return Err(INTERRUPTED),
-                    _ => continue,
-                };
-                let reply: Value = serde_json::from_str(&raw).map_err(|_| "响应无效")?;
-                if reply["id"] != id || reply.get("method").is_some() {
-                    continue;
-                }
-                let result = reply
-                    .get("result")
-                    .ok_or("请求被拒绝，请检查引擎状态和权限")?;
-                if id == 2 {
-                    let _ = ws.close(None).await;
-                    return Ok(result.clone());
-                }
-                let valid = if let Some(engine) = route.strip_prefix("/engines/") {
-                    result["protocol"] == "agent-v1" && result["engineId"] == engine
-                } else {
-                    result["protocol"] == "gateway-v1" && result["channel"] == route[1..]
-                };
-                if !valid {
-                    return Err("网关协议不匹配");
-                }
-                ws.send(Message::Text(json!({"method":"initialized"}).to_string()))
-                    .await
-                    .map_err(|_| INTERRUPTED)?;
-                break;
+        Ok(ws)
+    }
+}
+
+async fn next_json(ws: &mut Socket) -> Result<Value> {
+    loop {
+        match ws.next().await {
+            Some(Ok(Message::Text(raw))) => {
+                return serde_json::from_str(&raw).map_err(|_| "响应无效")
             }
+            Some(Ok(Message::Close(Some(reason)))) if reason.reason == "revoked" => {
+                return Err(REVOKED)
+            }
+            Some(Ok(Message::Ping(_))) => ws.flush().await.map_err(|_| INTERRUPTED)?,
+            Some(Ok(Message::Pong(_))) => continue,
+            _ => return Err(INTERRUPTED),
         }
-        Err("请求失败")
+    }
+}
+
+pub(crate) const REJECTED: &str = "请求被拒绝，请检查引擎状态和权限";
+async fn rpc(ws: &mut Socket, id: u32, method: &str, params: Value) -> Result<Value> {
+    rpc_with_events(ws, id, method, params, |_| {}).await
+}
+async fn rpc_with_events(
+    ws: &mut Socket,
+    id: u32,
+    method: &str,
+    params: Value,
+    mut notify: impl FnMut(Value),
+) -> Result<Value> {
+    ws.send(Message::Text(
+        json!({"id":id,"method":method,"params":params}).to_string(),
+    ))
+    .await
+    .map_err(|_| INTERRUPTED)?;
+    loop {
+        let mut reply = next_json(ws).await?;
+        if reply["id"] == id && reply.get("method").is_none() {
+            if !reply["error"].is_null() {
+                return Err(REJECTED);
+            }
+            return reply.get_mut("result").map(Value::take).ok_or("响应无效");
+        }
+        notify(reply);
     }
 }
 
@@ -213,11 +233,11 @@ fn identity(device: &Value) -> Result<Value> {
 
 impl Client {
     pub(super) fn info(&self) -> Value {
-        json!({"address":self.base.as_str(),"id":self.device["id"],"role":self.device["role"],"saved":self.saved})
+        json!({"address":self.base.as_str(),"id":self.device["id"],"role":self.device["role"],"saved":self.saved,"pending":self.pending})
     }
     #[cfg(any(target_os = "android", test))]
     pub(super) fn credentials(&self, pem: &str) -> Value {
-        json!({"address":self.base.as_str(),"device": self.device,"pem":pem,"token":self.token})
+        json!({"address":self.base.as_str(),"device": self.device,"pem":pem,"token":self.token,"pending":self.pending})
     }
     #[cfg(any(target_os = "android", test))]
     pub(super) fn restore(v: Value) -> Result<Self> {
@@ -229,6 +249,7 @@ impl Client {
             v["pem"].as_str().ok_or(err)?,
             identity(&v["device"])?,
         )?;
+        client.pending = serde_json::from_value(v["pending"].clone()).map_err(|_| err)?;
         client.saved = true;
         Ok(client)
     }
@@ -311,6 +332,24 @@ mod tests {
             assert!(Client::new(addr, "a".repeat(32), "").is_err());
         }
         assert!(Client::new("wss://host", "a".repeat(32), "PRIVATE KEY").is_err());
+    }
+    #[test]
+    fn restore_pending_before_and_after_ack() {
+        let v = json!({"address":"wss://host","token":"a".repeat(64),"pem":"","device":{"id":"b".repeat(16),"role":"operator"}});
+        let mut client = Client::restore(v).unwrap();
+        assert!(client.pending.is_none());
+        let mut op = codex::Operation::new("target".into(), "pending text".into()).unwrap();
+        for turn in [None, Some("received".to_string())] {
+            op.turn_id = turn;
+            client.pending = Some(op.clone());
+            let restored = Client::restore(client.credentials("")).unwrap();
+            let info = restored.info();
+            assert_eq!(info["pending"]["clientId"], op.client_id);
+            assert_eq!(info["pending"]["turnId"], json!(op.turn_id));
+            assert_eq!(info["pending"]["thread"], "target");
+            assert_eq!(info["pending"]["text"], "pending text");
+            assert!(info.get("token").is_none());
+        }
     }
     #[test]
     fn restore_validates_credentials_and_keeps_token_private() {
