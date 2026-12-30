@@ -5,8 +5,20 @@ cd "$(dirname "$0")/.."
 out="$PWD/../artifacts/mobile"
 mkdir -p "$out"
 
+# Only replace the entry we just built. Keep other recorded hashes intact.
+update_preview_checksum() (
+  cd "$out"
+  local tmp
+  tmp=$(mktemp .SHA256SUMS.XXXXXX)
+  if [[ -f SHA256SUMS ]]; then
+    awk -v name="$1" '$2 != name' SHA256SUMS > "$tmp"
+  fi
+  shasum -a 256 "$1" >> "$tmp"
+  mv "$tmp" SHA256SUMS
+)
+
 case "${1:-}" in
-  android|android-release|android-rehearse)
+  android|android-release|android-rehearse|android-deliver)
     if [[ -z "${JAVA_HOME:-}" && -d /opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home ]]; then
       export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
     fi
@@ -14,6 +26,10 @@ case "${1:-}" in
     export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
     export NDK_HOME="${NDK_HOME:-$ANDROID_HOME/ndk/29.0.14206865}"
     tools="$ANDROID_HOME/build-tools/37.0.0"
+    if [[ "$1" == android-deliver ]]; then
+      shift
+      exec python3 scripts/android_delivery.py "$@"
+    fi
     [[ -f "$NDK_HOME/source.properties" && -x "$tools/apksigner" ]] || {
       echo "请按 client/README.md 配置 NDK_HOME 和 Android Build Tools 37.0.0" >&2
       exit 1
@@ -39,6 +55,7 @@ case "${1:-}" in
     grep -F "launchable-activity: name='com.tapmyagent.client.preview.MainActivity'" <<<"$manifest"
     unzip -p "$apk" lib/arm64-v8a/libtap_client.so | cmp - src-tauri/target/aarch64-linux-android/debug/libtap_client.so
     install -m 644 "$apk" "$out/TapMyAgent-arm64-debug.apk"
+    update_preview_checksum TapMyAgent-arm64-debug.apk
     ;;
   ios|ios-unsigned)
     if [[ "$1" == ios ]]; then
@@ -60,10 +77,11 @@ case "${1:-}" in
     xcrun lipo "$app/$(plutil -extract CFBundleExecutable raw "$info")" -verify_arch arm64
     if [[ "$1" == ios-unsigned ]]; then
       ditto -c -k --keepParent "$archive" "$out/TapMyAgent-iphoneos-arm64-unsigned.xcarchive.zip"
+      update_preview_checksum TapMyAgent-iphoneos-arm64-unsigned.xcarchive.zip
     fi
     ;;
   *)
-    echo "Usage: bash scripts/mobile.sh android|android-release|android-rehearse|ios|ios-unsigned" >&2
+    echo "Usage: bash scripts/mobile.sh android|android-release|android-rehearse|android-deliver|ios|ios-unsigned" >&2
     exit 2
     ;;
 esac

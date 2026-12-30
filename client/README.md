@@ -69,6 +69,19 @@ bun run android:release --code 1001 --revision d82c6fe
 3. 1002 来自基线代码。实际回退前先验证旧代码能读当前凭据格式，再用 `bun run android:release --revision 已验证的提交 --code 更高版本号` 构建。Android 会阻止直接安装更低版本号，详见 [Android 应用版本控制](https://developer.android.com/studio/publish/versioning)。
 4. 测试结束后在应用内断开网关，在网关侧撤销测试设备。卸载演练包时确认包名以 `.rehearsal` 结尾。
 
+### Android 内测交付
+
+从 `client/` 运行 `bun run android:deliver --code 构建编号`。脚本会核对正式包的摘要、包名、版本、架构、签名指纹和对齐，随后在 `artifacts/mobile/delivery-构建编号/` 下生成 ZIP 与外部 `SHA256SUMS`。它不读取签名私钥，不覆盖已有交付目录，也不会上传文件。ZIP 仅含 APK、构建记录、[安装说明](../docs/android-install.md)、[隐私说明](../docs/privacy.md)、依赖清单、许可文本和包内校验清单。
+
+新版正式构建在签名前从临时工程离线采集 Android ARM64 的 Cargo 普通依赖、Bun 生产依赖和 Gradle Release 运行库，随 APK 保存 `THIRD_PARTY.md` 和 `NOTICES.txt`。若缺少本地 POM、许可声明或所需许可文本，先核查依赖及缓存再构建。交付前需人工复核署名、通知与源码提供要求。
+
+历史构建 1001 缺少随包归档的清单。仅在可核对原始提交、依赖锁文件、本机 Android 生成工程和离线缓存时，用以下命令补录。清单将注明补录来源，无法据此证明原构建的完整依赖状态。
+
+```sh
+bun run android:deliver --code 1001 --backfill
+(cd ../artifacts/mobile/delivery-1001 && shasum -a 256 -c SHA256SUMS)
+```
+
 ### iPhone
 
 使用安装了 iOS 平台的完整 Xcode、XcodeGen 和 CocoaPods。用 `xcodebuild -showsdks` 核对 SDK。若归档提示缺少目标，在 Xcode 的 Settings → Components 补齐匹配的 iOS 平台。仅安装命令行工具不足以打包。

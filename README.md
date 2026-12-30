@@ -26,7 +26,7 @@ bun run tauri dev
 
 构建手机端请从 `client/` 运行 `bun run android:device` 或 `bun run ios:device`。没有 Apple 开发签名时，可用 `bun run ios:unsigned` 验证真机归档。详见[手机端构建](client/README.md#手机端构建)。
 
-Android 正式签名候选包使用独立包名 `com.tapmyagent.client`，可与预览版并存，首次使用需重新配对。详见 [Android 签名与回退](client/README.md#android-签名与回退)。
+Android 正式签名候选包使用独立包名 `com.tapmyagent.client`，可与预览版并存，首次使用需重新配对。内测用户请先阅读[安装说明](docs/android-install.md)和[隐私说明](docs/privacy.md)。构建者可查看 [Android 签名与回退](client/README.md#android-签名与回退)及[内测包制作](client/README.md#android-内测交付)。
 
 ## 连接 Mac
 
@@ -46,6 +46,8 @@ Android 正式签名候选包使用独立包名 `com.tapmyagent.client`，可与
 
 ## 清理本地构建缓存
 
-在仓库根目录运行 `python3 scripts/clean.py` 预览。停止正在进行的构建后，运行 `python3 scripts/clean.py --apply` 执行。仅处理脚本列出的 Git 忽略路径，保留 Android 当前目标、宿主调试依赖、移动端交付包和证书密钥。预览依据文件分配块估算，硬链接和共享数据会影响实际释放量。
+在仓库根目录运行 `python3 scripts/clean.py` 预览。停止正在进行的构建后，运行 `python3 scripts/clean.py --apply` 执行。默认清理发布构建、增量缓存和部分跨平台构建产物，保留宿主与 Android 调试依赖。
+
+磁盘紧张时可用 `python3 scripts/clean.py --deep` 预览，再用 `python3 scripts/clean.py --deep --apply` 额外清理 Rust 调试依赖和 Android 构建中间文件。下次编译需要重建依赖，耗时会增加。两种模式都只处理脚本列出的 Git 忽略路径，保留移动端交付包和签名密钥。预览依据文件分配块估算，硬链接和共享数据会影响实际释放量。
 
 两个 Rust 工程默认关闭开发和测试构建的增量缓存与调试信息。仍会复用编译过的依赖。需要源码调试时可临时设置 `CARGO_PROFILE_DEV_DEBUG=2`，需要增量编译时设置 `CARGO_INCREMENTAL=1`。

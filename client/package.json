@@ -6,6 +6,7 @@
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
     "tauri": "tauri",
+    "android:deliver": "bash scripts/mobile.sh android-deliver",
     "android:release": "bash scripts/mobile.sh android-release",
     "android:rehearse": "bash scripts/mobile.sh android-rehearse",
     "android:device": "bash scripts/mobile.sh android",

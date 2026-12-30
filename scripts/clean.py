@@ -1,4 +1,4 @@
-"""Preview or prune rebuildable caches, keeping Android and host dependencies."""
+"""Preview or prune rebuildable caches. Keep debug dependencies by default."""
 import argparse
 import os
 import subprocess
@@ -13,11 +13,20 @@ CACHES = [
       for part in ("debug/incremental", "release", "x86_64-pc-windows-gnu")),
     f"{CLIENT}/aarch64-apple-ios",
     f"{CLIENT}/aarch64-apple-ios-sim",
+    f"{CLIENT}/aarch64-linux-android/release",
     "client/src-tauri/gen/apple/Externals/arm64",
     "build/main-cache/android/app/build",
     *(f"artifacts/{rc}/android/app/build" for rc in RC),
     "artifacts/mac-build",
     *(f"artifacts/{rc}/artifacts/mac-build" for rc in RC),
+]
+DEEP_CACHES = [
+    # Keep top-level binaries, the Android JNI symlink target and app bundles.
+    *(f"{base}/debug/{part}"
+      for base in (CLIENT, GATEWAY, f"{CLIENT}/aarch64-linux-android")
+      for part in ("deps", ".fingerprint", "build")),
+    f"{CLIENT}/aarch64-linux-android/debug/incremental",
+    "client/src-tauri/gen/android/app/build/intermediates",
 ]
 KEEP = (".pem", ".key", ".crt", ".cer", ".der", ".p12", ".pfx", ".jks",
         ".keystore", ".mobileprovision", ".sqlite", ".sqlite3", ".db",
@@ -47,10 +56,12 @@ def prune(folder, apply, seen):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true", help="delete the listed caches")
+    parser.add_argument("--deep", action="store_true",
+                        help="also prune host and Android debug dependency caches")
     args = parser.parse_args()
     os.chdir(ROOT)
     targets = []
-    for relative in CACHES:
+    for relative in CACHES + (DEEP_CACHES if args.deep else []):
         path = ROOT / relative
         if not path.is_dir():
             continue

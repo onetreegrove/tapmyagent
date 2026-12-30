@@ -1,13 +1,16 @@
 """Release preflight tests. No signing keys, APKs or Android SDK required."""
+import json
 import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 with patch.dict(os.environ, ANDROID_HOME="/unused"):
     import android_release as release
+    import android_delivery as delivery
 
 
 class ReleaseChecks(unittest.TestCase):
@@ -51,6 +54,77 @@ class ReleaseChecks(unittest.TestCase):
                 release, "output", return_value=manifest
             ), self.assertRaisesRegex(SystemExit, reason):
                 release.check_apk("unused.apk", package, 1001, "0.1.1")
+
+
+    def test_reject_incorrect_signer_or_missing_scheme(self):
+        pin = release.PIN.read_text().strip()
+        report = (f"Signer #1 certificate SHA-256 digest: {pin}\nNumber of signers: 1\n"
+                  "Verified using v2 scheme (APK Signature Scheme v2): true\n"
+                  "Verified using v3 scheme (APK Signature Scheme v3): true")
+        for bad in [report.replace(pin, "0" * 64), report.replace("signers: 1", "signers: 2"),
+                    report.replace("v2): true", "v2): false"), report.replace("v3): true", "v3): false")]:
+            with patch.object(release, "output", return_value=bad), self.assertRaisesRegex(
+                SystemExit, "签名证书"
+            ):
+                release.verify_signature("unused.apk", pin)
+
+
+class DeliveryChecks(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name) / "release-1001"
+        self.folder.mkdir()
+        self.name = "TapMyAgent-0.1.1-1001-arm64.apk"
+        self.row = dict(file=self.name, commit="a" * 40, versionName="0.1.1", versionCode=1001)
+        self.write_metadata()
+        self.files = {self.name: b"apk", "THIRD_PARTY.md": b"index", "NOTICES.txt": b"text"}
+        for name, data in self.files.items():
+            (self.folder / name).write_bytes(data)
+        (self.folder / "SHA256SUMS").write_text(delivery.checksums(self.files))
+        for method in ["check_apk", "verify_signature"]:
+            stub = patch.object(delivery, method)
+            stub.start()
+            self.addCleanup(stub.stop)
+
+    def write_metadata(self):
+        data = dict(package=release.PACKAGE, signerSha256=release.PIN.read_text().strip(),
+                    builds=[self.row])
+        (self.folder / "build.json").write_text(json.dumps(data))
+
+    def test_only_review_files_and_no_overwrite(self):
+        (self.folder / "password").write_text("private")
+        archive = delivery.deliver(self.folder, 1001, False)
+        delivery.verify_signature.assert_called_once_with(self.folder / self.name,
+                                                         release.PIN.read_text().strip())
+        with zipfile.ZipFile(archive) as bundle:
+            files = {n: bundle.read(n) for n in bundle.namelist()}
+        sums = files.pop("SHA256SUMS")
+        self.assertEqual(set(files), set(self.files) | {"build.json", "PRIVACY.md", "INSTALL.md"})
+        self.assertEqual(sums.decode(), delivery.checksums(files))
+        with self.assertRaisesRegex(SystemExit, "拒绝覆盖"):
+            delivery.deliver(self.folder, 1001, False)
+
+    def test_reject_changed_notice_or_apk(self):
+        for name, original in self.files.items():
+            (self.folder / name).write_bytes(b"modified")
+            with self.subTest(name=name), self.assertRaisesRegex(SystemExit, "摘要"):
+                delivery.verify(self.folder, 1001)
+            (self.folder / name).write_bytes(original)
+        delivery.verify_signature.assert_not_called()
+
+    def test_reject_unexpected_filename(self):
+        self.row["file"] = "../other.apk"
+        self.write_metadata()
+        with self.assertRaisesRegex(SystemExit, "文件名"):
+            delivery.verify(self.folder, 1001)
+
+    def test_legacy_build_requires_explicit_backfill(self):
+        for name in delivery.NOTICES:
+            (self.folder / name).unlink()
+        (self.folder / "SHA256SUMS").write_text(delivery.checksums({self.name: b"apk"}))
+        with self.assertRaisesRegex(SystemExit, "backfill"):
+            delivery.deliver(self.folder, 1001, False)
 
 
 if __name__ == "__main__":

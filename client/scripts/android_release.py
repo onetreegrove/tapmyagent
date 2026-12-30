@@ -12,6 +12,8 @@ import tarfile
 import tempfile
 import zipfile
 
+from android_notices import collect
+
 CLIENT = Path(__file__).resolve().parents[1]
 ROOT = CLIENT.parent
 TOOLS = Path(os.environ["ANDROID_HOME"]) / "build-tools/37.0.0"
@@ -121,6 +123,10 @@ def sign(apk, target, keys, expected):
         "--ks-pass", password, "--v4-signing-enabled", "false",
         "--out", target, apk,
     ], check=True)
+    verify_signature(target, expected)
+
+
+def verify_signature(target, expected):
     report = output(TOOLS / "apksigner", "verify", "--verbose", "--print-certs", target)
     certs = re.findall(r" certificate SHA-256 digest: ([a-f0-9]{64})$", report, re.M)
     require(set(certs) == {expected} and "Number of signers: 1" in report.splitlines()
@@ -165,6 +171,10 @@ def main():
                 apk, version, commit = stage(Path(work), revision, package, code)
                 check_apk(apk, package, code, version)
                 target = result / f"TapMyAgent-{version}-{code}-arm64.apk"
+                if not qa:
+                    for name, content in collect(Path(work) / "client", apk, f"构建时采集 · {commit}").items():
+                        (result / name).write_bytes(content)
+                        sums.append(f"{hashlib.sha256(content).hexdigest()}  {name}\n")
                 sign(apk, target, keys, expected)
                 sums.append(f"{hashlib.sha256(target.read_bytes()).hexdigest()}  {target.name}\n")
                 records.append(dict(file=target.name, commit=commit, versionName=version, versionCode=code))
