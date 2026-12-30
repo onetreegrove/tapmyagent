@@ -1,0 +1,125 @@
+// A real loopback gateway with disposable TLS, device registry and AGY data.
+import { Database } from "bun:sqlite";
+import { join } from "node:path";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+import { Readable } from "node:stream";
+
+process.umask(0o077);
+const root = mkdtempSync("/tmp/tapmyagent-");
+const file = (name: string) => join(root, name);
+const gateway = [
+  join(import.meta.dir, "../gateway/target/debug/tapmyagent"),
+  "--isolated",
+  root,
+];
+function run(args: string[]) {
+  const result = Bun.spawnSync(args, { stderr: "pipe" });
+  if (result.exitCode !== 0) throw Error(result.stderr.toString());
+  return result.stdout.toString().trim();
+}
+function fixture() {
+  mkdirSync(file("config/projects"), { recursive: true });
+  mkdirSync(file("antigravity/conversations"), { recursive: true });
+  writeFileSync(
+    file("config/projects/one.json"),
+    JSON.stringify({
+      id: "one",
+      name: "Demo",
+      projectResources: { resources: [{ folderUri: "file:///tmp" }] },
+    }),
+  );
+  const db = new Database(file("antigravity/conversation_summaries.db"));
+  db.exec(`
+ CREATE TABLE conversation_summaries(conversation_id,project_id,title,last_modified_time,not_fully_idle,status,step_count,source,app_data_dir,nesting_depth);
+ CREATE TABLE conversations_fts(conversation_id,chunk_index,user_body,agent_body,user_step_byte_offsets,agent_step_byte_offsets,archived,chunk_first_step,chunk_last_step);
+ INSERT INTO conversation_summaries VALUES('one','one','demo','2026-12-26',0,'CASCADE_RUN_STATUS_IDLE',2,'','antigravity',0);
+ INSERT INTO conversations_fts VALUES('one',0,'question','answer',cast('[[0,0]]' as blob),cast('[[1,0]]' as blob),0,0,1);`);
+  db.close();
+  const steps = new Database(file("antigravity/conversations/one.db"));
+  steps.exec(
+    "CREATE TABLE steps(idx,step_type,status); INSERT INTO steps VALUES(0,14,3),(1,15,3)",
+  );
+  steps.close();
+  writeFileSync(
+    file("cert.cnf"),
+    `[req]
+distinguished_name=dn
+prompt=no
+x509_extensions=ext
+[dn]
+CN=localhost
+[ext]
+subjectAltName=IP:127.0.0.1
+basicConstraints=critical,CA:FALSE
+extendedKeyUsage=serverAuth
+`,
+  );
+  run([
+    "openssl",
+    "req",
+    "-config",
+    file("cert.cnf"),
+    "-x509",
+    "-newkey",
+    "rsa:2048",
+    "-nodes",
+    "-days",
+    "1",
+    "-keyout",
+    file("tls.key"),
+    "-out",
+    file("tls.pem"),
+  ]);
+}
+try {
+  fixture();
+  run([...gateway, "init"]);
+  const code = run([...gateway, "pair", "--read-only"]);
+  const child = Bun.spawn(
+    [
+      ...gateway,
+      "serve",
+      root,
+      root,
+      root,
+      file("app.plist"),
+      "2.43.1",
+      "synthetic",
+    ],
+    { stdin: "pipe", stdout: "pipe", stderr: "inherit" },
+  );
+  try {
+    const lines = createInterface({ input: Readable.fromWeb(child.stdout) });
+    const port = (await lines[Symbol.asyncIterator]().next()).value;
+    if (!port || !/^\d+$/.test(port)) throw Error("隔离网关启动失败");
+    const test = Bun.spawn(
+      [
+        "cargo",
+        "test",
+        "--locked",
+        "--lib",
+        "isolated_gateway",
+        "--",
+        "--ignored",
+      ],
+      {
+        cwd: join(import.meta.dir, "src-tauri"),
+        stdout: "inherit",
+        stderr: "inherit",
+        env: {
+          ...process.env,
+          TEST_PORT: port,
+          TEST_PEM: file("tls.pem"),
+          TEST_PAIR: code,
+        },
+      },
+    );
+    if (await test.exited) throw Error("配对与读取测试失败");
+  } finally {
+    child.stdin.end();
+    if (await child.exited) throw Error("隔离网关异常退出");
+  }
+} finally {
+  rmSync(root, { recursive: true, force: true });
+}

@@ -15,5 +15,5 @@ artifacts/
 .local/
 .idea/
 
-/server/config.local.json
-/server/mac-public.pem
+/gateway/config.local.json
+*.pem

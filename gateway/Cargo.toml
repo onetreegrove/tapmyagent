@@ -1,0 +1,26 @@
+[package]
+name = "tapmyagent"
+version = "0.2.0-rc.1"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+futures-util = { version = "0.3", features = ["sink"] }
+hex = "0.4"
+libc = "0.2"
+rand = "0.8"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs","tls12"] }
+tokio-tungstenite = "0.24"
+chrono = "0.4"
+url = "2"
+percent-encoding = "2"
+base64 = "0.22"
+serde_yaml = "0.9"
+regex = "1"
+uuid = { version = "1", features = ["v4"] }
+plist = "1"

@@ -1,0 +1,8 @@
+{
+  "host": "127.0.0.1",
+  "port": 8393,
+  "desktopVersion": "2.43.1",
+  "desktopPlist": "/Applications/Antigravity.app/Contents/Info.plist",
+  "shared": "~/Library/CodexSharePilot",
+  "desktopHome": "~/.gemini"
+}

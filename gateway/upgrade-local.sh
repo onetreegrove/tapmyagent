@@ -1,0 +1,43 @@
+#!/bin/bash
+# Upgrade an already running local installation. Preserve the launch mode and registry.
+set -euo pipefail
+cd "$(dirname "$0")"
+cli="$HOME/.local/bin/tapmyagent"
+candidate="${1:-$PWD/target/release/tapmyagent}"
+[[ "$candidate" == /* && -f "$candidate" && -x "$candidate" && ! -L "$candidate" ]]
+if cmp -s "$cli" "$candidate"; then
+    "$cli" doctor
+    exit
+fi
+before=$("$cli" status)
+grep -q '网关已运行' <<<"$before" || { echo "网关未运行，取消更新" >&2; exit 1; }
+pending=$("$cli" agy-pending)
+[[ -z "$pending" ]] || { echo "还有待确认的 AGY 消息，取消更新" >&2; exit 1; }
+"$cli" update-idle
+switched=0
+recover() {
+    trap - EXIT
+    if (( switched )); then
+        echo "候选服务验证失败，正在恢复上一版本" >&2
+        "$cli" stop && "$cli" rollback || exit 2
+    fi
+    "$cli" start && "$cli" doctor
+    exit 1
+}
+"$cli" stop
+trap recover EXIT
+"$cli" upgrade "$candidate"
+switched=1
+"$cli" start
+cmp "$cli" "$candidate"
+"$cli" doctor
+if grep -q '续聊 已连接' <<<"$before"; then
+    for ((i=0;i<30;i++)); do
+        status=$("$cli" status)
+        if grep -q '续聊 已连接' <<<"$status"; then break; fi
+        sleep 1
+    done
+    grep -q '续聊 已连接' <<<"$status"
+fi
+trap - EXIT
+"$cli" --version

@@ -1,6 +1,6 @@
 # TapMyAgent 引擎接入协议
 
-从 Android 0.1.6-test.10 起，服务器管理设备授权和引擎目录。Android 保存每台网关的一个设备凭证，连接、任务、草稿和回执按本地网关 UUID、稳定引擎 ID、原会话 ID 隔离。引擎显示名、顺序和在线状态的变化不改变会话身份。
+本页描述网关契约。当前客户端已实现配对、发现、会话列表和文字历史，其他能力按[路线图](roadmap.md)分阶段接入。设备授权由网关管理。客户端应按网关 UUID、引擎 ID 和原会话 ID 隔离数据，显示名或在线状态变化不影响身份。
 
 ## 连接与发现
 
@@ -28,27 +28,27 @@
 }
 ```
 
-网关在订阅期间约每 8 秒检查一次目录，有变化时发送完整列表。Android 在前台订阅，每次建立引擎连接前重新发现，也可在服务器行手动刷新。连接失败时保留缓存并标记目录中断。空列表是有效结果，仍可管理主机。暂时失联不会清除草稿。只有删除整台主机才清理该主机的各引擎草稿。
+网关在订阅期间约每 8 秒检查一次目录，有变化时发送完整列表。空列表是有效结果。客户端应在重连后重新发现引擎。
 
 - ID 必须唯一且匹配 `[a-z0-9][a-z0-9_-]{0,63}`。不要给不同数据源复用相同的 ID。
 - 未获授权的引擎从目录中省略，直接连接相应路径也会被拒绝。客户端没有选择设备角色的逻辑。
-- `online` 可用，`history` 表示离线但历史可读，`offline` 不可连接。适配器探测异常或超时会单独标记为离线。Android test.16 禁用未知协议、未知状态或缺少 `thread.list`、`activity.groups`、`activity.snapshots` 任一能力的条目。
+- `online` 可用，`history` 表示离线但历史可读，`offline` 不可连接。适配器探测异常或超时会单独标记为离线。客户端应禁用未知协议、未知状态或缺少 `thread.list`、`activity.groups`、`activity.snapshots` 任一能力的条目。
 - 服务端在每次请求时核对授权。适配器还应在执行写操作时重新检查设备权限、引擎状态和会话条件。
 
 ## agent-v1
 
-历史数据结构沿用现有 app-server 风格的 JSON-RPC，会话提供原始 ID、标题、项目分组字段、状态和时间戳。适配器将上游协议转换为下列方法。可直接参考 [历史映射](../server/src/adapter.ts)、[安卓协议客户端](../android/app/src/main/java/com/tapmyagent/android/data/remote/AppServerApi.kt) 和 [回环驱动](../tests/integration/Driver.kt)。
+历史数据结构沿用现有 app-server 风格的 JSON-RPC，会话提供原始 ID、标题、项目分组字段、状态和时间戳。适配器将上游协议转换为下列方法。参见 [Rust 客户端](../client/src-tauri/src/connection.rs)和 [AGY 适配器](../gateway/src/agy.rs)。
 
 | 能力 | 适配器契约 |
 | --- | --- |
 | `thread.list` | 基础能力。实现 `thread/list`、`thread/loaded/list`、`thread/read`、`thread/resume`、`thread/turns/list`、`thread/items/list`、`thread/unsubscribe`。列表返回 data 和 nextCursor。只读快照将 canAcceptDirectInput 设为 false |
-| `activity.groups` | 由网关为支持 `thread.list` 的引擎自动提供。Android 通过 `activity/list` 取得时间与项目目录、分组计数和独立分页 |
+| `activity.groups` | 由网关为支持 `thread.list` 的引擎自动提供。客户端 通过 `activity/list` 取得时间与项目目录、分组计数和独立分页 |
 | `activity.search` | 网关从授权会话中分批检索标题、项目或消息正文 |
 | `activity.snapshots` | 由网关自动提供。分组和翻页请求可绑定到同一版目录 |
 | `project.list` | 可选。设置 `nativeProjects: true`，实现分页的 `project/list`，返回 `data` 和 `nextCursor`。每个项目包含稳定的 `id`、`name` 和 `roots: [{path}]`，会话用 `projectId` 标记归属 |
 | `thread.watch` | 在 resume 时订阅并在 unsubscribe 或断开时释放。poll 返回变化的 peer、threadId 和 state，由网关发送 `thread/changed`。状态为 changed、missing 或 unavailable |
 | `message.receipt` | 支持 `message/receipt` 核对之前的提交。断线或写入暂不可用时仍应允许核对 |
-| `message.submit` | 与 receipt 配套使用。可写的 resume 结果应返回 inputRevision 和 canAcceptDirectInput。按设备 ID 与 clientId 联合去重并保护会话版本。相同请求必须保持 threadId、revision、正文及模型选择一致，省略 model 与指定模型不同。缺少模型记录的旧请求只能使用 message/receipt 核对，禁止自动重发。见[文本续聊契约](continuation.md) |
+| `message.submit` | 与 receipt 配套使用。可写的 resume 结果应返回 inputRevision 和 canAcceptDirectInput。按设备 ID 与 clientId 联合去重并保护会话版本。相同请求必须保持 threadId、revision、正文及模型选择一致，省略 model 与指定模型不同。缺少模型记录的旧请求只能使用 message/receipt 核对，禁止自动重发。见[回执实现](../gateway/src/agy/delivery.rs) |
 | `thread.archives` | 允许通过 `thread/list` 的 archived 筛选查看归档，无归档写入权限 |
 | `desktop.quota` | 仅操作设备。使用带 ID 的 `desktop/quota`，可传 `force: true` 手动刷新。独立于 `account.read`，不开放账号管理或额度重置。 |
 | `desktop.control` | 仅操作设备且需续聊扩展和 Hook 开关。原生事件唤醒 thread/changed。thread/resume 的 desktopLive 提供 phase、tool、reason、fullyIdle、waiting 及可用时的一次性 key。desktop/inspect 的 events 返回脱敏事件。 |
@@ -63,17 +63,17 @@
 | `thread.goal`、`thread.review`、`thread.compact` | 已有会话分别提供 `/goal`、`/review`、`/compact`，对应 `thread/goal/*`、`review/start`、`thread/compact/start` |
 | `thread.shell` | 消息首字符 `!` 进入 Shell 模式，执行 `thread/shellCommand` |
 | `runtime.full` | 使用完整的 app-server 运行时，包括 turn/start、事件、反向审批请求、工具、队列和配置等。可通过 open 对接双向流。适配器应将握手结果规范化为 agent-v1 |
-| `thread.create`、`model.select`、`account.read` | 运行时的新建任务、模型选择和账号信息功能，按实际能力分别声明。当前新建任务面板要求完整运行时 |
+| `thread.create`、`model.select`、`account.read` | 运行时的新建任务、模型选择和账号信息功能，按实际能力分别声明。新建任务需要核对引擎能力 |
 
 ## 活动视图
 
-test.16 的 [网关索引](../server/src/activity.ts) 按引擎连接分别缓存普通和归档列表。首载或刷新时遍历上游所有摘要页和可选的原生项目目录，不读取回合正文。视图切换、搜索和分页共用快照，断开连接后释放。新引擎只需满足基础历史接口，网关自动提供 `activity.groups`、`activity.snapshots` 和 `activity.search`。刷新期间收到新的刷新请求时，网关在本次读取结束后再扫描一次，合并等待中的刷新。此版需要同步升级网关和 Android。
+[网关索引](../gateway/src/activity.rs) 按引擎连接分别缓存普通和归档列表。首载或刷新时遍历上游所有摘要页和可选的原生项目目录，不读取回合正文。视图切换、搜索和分页共用快照，断开连接后释放。新引擎只需满足基础历史接口，网关自动提供 `activity.groups`、`activity.snapshots` 和 `activity.search`。刷新期间收到新的刷新请求时，网关在本次读取结束后再扫描一次，合并等待中的刷新。
 
 - `activity/list` 必传 `zoneId` 和 `dayStarts`。后者是手机所在时区今天、昨天、6 天前和 29 天前各自零点的 Unix 秒数，按自然日计算以处理夏令时。时间组依次为 `t:today`、`t:yesterday`、`t:week`、`t:month` 和 `t:older`。只显示非空时间组。手机端跨日或更换时区后重取目录、清空旧游标。
 - 全局首屏返回 `projects` 和 `times`，各自包含稳定的 `key` 和完整的 `count`。项目还包含 `projectId`、`name`、`path`、`folders` 和 `lastActiveAt`，保留未归档目录中的空项目。全局前 50 条摘要用于任务中心等入口。所有摘要都有 `projectKey`、`projectName` 和 `timeKey`，按 `recencyAt` 或 `updatedAt` 倒序，同秒按原始会话 ID 升序。
-- 每组使用自己的 `groupKey` 和 `cursor` 请求 `data` 和 `nextCursor`。安卓组内每页 20 条，网关接受 `limit` 1 到 100。游标绑定分组、时区、日期边界、搜索词 `searchTerm` 和归档范围 `archived`，刷新时设 `refresh: true`。搜索项目名和目录可命中整组，按标题搜索只统计匹配会话，并按各项目最新匹配会话的时间排序。
-- 刷新可用 `knownSnapshot` 传入上次的版本。版本一致且摘要和项目均未变化时复用原 `snapshotId` 和分页游标，其余情况生成新版本。每页均返回该值，客户端在分组首载、翻页和定位会话时传回。刷新或重连后，旧版本请求和旧游标会收到 `reset: true`。Android 重新拉取目录，丢弃旧游标和未经确认的行，按原请求深度重载已展开的分组。自动恢复只重试一次，之后可手动重试。
-- `focusId` 对应的 `focus` 可定位组内分页之外的当前会话，不改变游标。安卓只把当前引擎的会话草稿 ID 列表放入 `draftIds`，不发送草稿内容。只有完整普通目录中缺失的 `missingDraftIds` 才在列表顶部单独显示。
+- 每组使用自己的 `groupKey` 和 `cursor` 请求 `data` 和 `nextCursor`。网关接受 `limit` 1 到 100。游标绑定分组、时区、日期边界、搜索词 `searchTerm` 和归档范围 `archived`，刷新时设 `refresh: true`。搜索项目名和目录可命中整组，按标题搜索只统计匹配会话，并按各项目最新匹配会话的时间排序。
+- 刷新可用 `knownSnapshot` 传入上次的版本。版本一致且摘要和项目均未变化时复用原 `snapshotId` 和分页游标，其余情况生成新版本。每页均返回该值，客户端在分组首载、翻页和定位会话时传回。刷新或重连后，旧版本请求和旧游标会收到 `reset: true`。客户端 重新拉取目录，丢弃旧游标和未经确认的行，按原请求深度重载已展开的分组。自动恢复只重试一次，之后可手动重试。
+- `focusId` 对应的 `focus` 可定位组内分页之外的当前会话，不改变游标。客户端只把当前引擎的会话草稿 ID 列表放入 `draftIds`，不发送草稿内容。只有完整普通目录中缺失的 `missingDraftIds` 才在列表顶部单独显示。
 - 手动开合按本地网关、引擎、视图和稳定分组标识保存，优先于自动定位。时间组初始展开，项目初始展开当前会话所在组，搜索时临时展开命中组。退出搜索恢复原选择。
 - 归属优先使用原生 ID，缺少 ID 时按唯一精确匹配的根目录归入原生项目。没有唯一匹配时按完整 `cwd` 分组。项目名只用于展示。客户端把 `key` 当作不透明标识，原生项目新建任务时向 `thread/start` 传递 `projectId` 和工作目录。
 
@@ -85,10 +85,10 @@ test.16 的 [网关索引](../server/src/activity.ts) 按引擎连接分别缓�
 
 ## 增加一个引擎
 
-1. 在 [engines.rs](../server-rs/src/engines.rs) 中实现本机探测、设备授权和目录描述，确保运行时与 CLI 的目录一致。描述方法只探测状态，不能创建会话或发送消息。
-2. 在 [gateway.rs](../server-rs/src/gateway.rs) 接入普通 RPC 或双向运行时，注册断连清理与订阅处理。配置了 engines 白名单的部署还需加入对应 ID。重启网关后已配对的客户端会重新发现目录。
-3. 使用 `tapmyagent engines` 检查两种角色的目录。在 [隔离联调](../tests/integration/write-integration.ts) 中验证列表、恢复、权限和状态变化。示例中的第三引擎没有 Android 枚举或专属界面。
-4. 若增加新的交互类型，需扩展客户端支持的能力。不要把未实现的功能声明为可用，也不要把上游任意地址交给 Android 携带设备 token 访问。
+1. 在 [engines.rs](../gateway/src/engines.rs) 中实现本机探测、设备授权和目录描述，确保运行时与 CLI 的目录一致。描述方法只探测状态，不能创建会话或发送消息。
+2. 在 [gateway.rs](../gateway/src/gateway.rs) 接入普通 RPC 或双向运行时，注册断连清理与订阅处理。配置了 engines 白名单的部署还需加入对应 ID。重启网关后已配对的客户端会重新发现目录。
+3. 运行 `tapmyagent engines` 检查两种角色的目录。为[隔离联调](../client/smoke.ts)增加新引擎的数据，验证权限、列表和状态变化。
+4. 若增加新的交互类型，需扩展客户端支持的能力。不要把未实现的功能声明为可用，也不要把上游任意地址交给 客户端 携带设备 token 访问。
 
 ## AGY 本轮操作
 
@@ -100,4 +100,4 @@ test.16 的 [网关索引](../server/src/activity.ts) 按引擎连接分别缓�
 
 ### AGY 实时历史降级
 
-AGY 的 `thread/resume` 响应可在顶层返回 `historyPartial: true`。这表示活动会话的实时步骤补读失败，已发布的索引历史仍可用。客户端提示最新消息可能不完整，后续成功同步后清除提示。无此字段时按原有协议处理。旧网关不提供该信号。该字段不代表投递失败，不能据此重发。
+AGY 的 `thread/resume` 响应可在顶层返回 `historyPartial: true`。这表示活动会话的实时步骤补读失败，已发布的索引历史仍可用。客户端提示最新消息可能不完整，后续成功同步后清除提示。无此字段时按原有协议处理。该字段不代表投递失败，不能据此重发。
