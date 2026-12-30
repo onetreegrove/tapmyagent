@@ -19,6 +19,22 @@ use tokio_tungstenite::{
 use url::Url;
 
 pub(super) type Result<T> = std::result::Result<T, &'static str>;
+const REVOKED: &str = "设备授权已失效，请在管理中断开并重新配对";
+const DENIED: &str = "无法访问该引擎，请检查设备权限";
+const INTERRUPTED: &str = "连接中断";
+const UNREACHABLE: &str = "无法连接网关，请检查地址和网络";
+const TIMEOUT: &str = "网关响应超时，请刷新重试";
+const OVERLOADED: &str = "网关繁忙，请稍后再试";
+
+pub(super) fn read_failure(message: &str) -> Value {
+    let kind = match message {
+        REVOKED => "revoked",
+        DENIED => "denied",
+        UNREACHABLE | TIMEOUT | INTERRUPTED | OVERLOADED => "transient",
+        _ => "other",
+    };
+    json!({"kind":kind,"message":message})
+}
 
 pub(super) struct Client {
     base: Url,
@@ -82,7 +98,7 @@ impl Client {
     async fn call(&self, route: &str, method: &str, params: Value) -> Result<Value> {
         timeout(Duration::from_secs(20), self.request(route, method, params))
             .await
-            .map_err(|_| "网关响应超时，请刷新重试")?
+            .map_err(|_| TIMEOUT)?
     }
     async fn request(&self, route: &str, method: &str, params: Value) -> Result<Value> {
         let mut url = self.base.clone();
@@ -92,13 +108,23 @@ impl Client {
             .ok_or("缺少主机")?
             .trim_matches(['[', ']'])
             .to_owned();
-        let tcp = TcpStream::connect((host.as_str(), url.port_or_known_default().unwrap_or(443)))
-            .await
-            .map_err(|_| "无法连接网关，请检查地址和网络")?;
+        let tcp = timeout(
+            Duration::from_secs(6),
+            TcpStream::connect((host.as_str(), url.port_or_known_default().unwrap_or(443))),
+        )
+        .await
+        .map_err(|_| TIMEOUT)?
+        .map_err(|_| UNREACHABLE)?;
         let tls = TlsConnector::from(self.tls.clone())
             .connect(ServerName::try_from(host).map_err(|_| "主机名无效")?, tcp)
             .await
-            .map_err(|_| "TLS 验证失败，请核对域名和证书")?;
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::UnexpectedEof
+                | std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::TimedOut
+                | std::io::ErrorKind::ConnectionAborted => INTERRUPTED,
+                _ => "TLS 验证失败，请核对域名和证书",
+            })?;
         let mut request = url.as_str().into_client_request().map_err(|_| "地址无效")?;
         request.headers_mut().insert(
             "authorization",
@@ -110,10 +136,14 @@ impl Client {
             tokio_tungstenite::tungstenite::Error::Http(response) if response.status() == 401 => {
                 match route {
                     "/pair" => "配对码无效、已使用或已过期",
-                    "/gateway" => "设备授权已失效，请在管理中断开并重新配对",
-                    _ => "无法访问该引擎，请检查设备权限",
+                    "/gateway" => REVOKED,
+                    _ => DENIED,
                 }
             }
+            tokio_tungstenite::tungstenite::Error::Http(response) if response.status() == 503 => {
+                OVERLOADED
+            }
+            tokio_tungstenite::tungstenite::Error::Io(_) => INTERRUPTED,
             _ => "网关握手失败，请检查网络和服务状态",
         })?;
         for (id, name, args) in [
@@ -128,14 +158,21 @@ impl Client {
                 json!({"id":id,"method":name,"params":args}).to_string(),
             ))
             .await
-            .map_err(|_| "请求发送失败")?;
+            .map_err(|_| INTERRUPTED)?;
             loop {
                 let frame = ws
                     .next()
                     .await
-                    .ok_or("连接已关闭")?
-                    .map_err(|_| "连接中断")?;
-                let Message::Text(raw) = frame else { continue };
+                    .ok_or(INTERRUPTED)?
+                    .map_err(|_| INTERRUPTED)?;
+                let raw = match frame {
+                    Message::Text(raw) => raw,
+                    Message::Close(Some(reason)) if reason.reason == "revoked" => {
+                        return Err(REVOKED)
+                    }
+                    Message::Close(_) => return Err(INTERRUPTED),
+                    _ => continue,
+                };
                 let reply: Value = serde_json::from_str(&raw).map_err(|_| "响应无效")?;
                 if reply["id"] != id || reply.get("method").is_some() {
                     continue;
@@ -157,7 +194,7 @@ impl Client {
                 }
                 ws.send(Message::Text(json!({"method":"initialized"}).to_string()))
                     .await
-                    .map_err(|_| "初始化失败")?;
+                    .map_err(|_| INTERRUPTED)?;
                 break;
             }
         }
@@ -242,13 +279,27 @@ impl Client {
         if let Some(cursor) = cursor {
             params["cursor"] = Value::String(cursor);
         }
-        self.call(&route, method, params).await
+        let page = self.call(&route, method, params).await;
+        // An engine 401 can mean a missing engine or a revoked device.
+        if matches!(page, Err(DENIED)) {
+            self.call("/gateway", "engines/list", json!({})).await?;
+        }
+        page
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_retry_transport_failures() {
+        for message in [INTERRUPTED, TIMEOUT, UNREACHABLE, OVERLOADED] {
+            assert_eq!(read_failure(message)["kind"], "transient");
+        }
+        for message in [REVOKED, DENIED, "TLS 验证失败", "响应无效"] {
+            assert_ne!(read_failure(message)["kind"], "transient");
+        }
+    }
     #[test]
     fn reject_invalid_input() {
         for addr in [

@@ -52,7 +52,9 @@ svg {
 }
 .shell {
   display: flex;
-  height: 100dvh;
+  position: relative;
+  height: var(--screen, 100dvh);
+  container-type: size;
   padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
 }
 aside,
@@ -247,9 +249,9 @@ b svg {
   border-radius: 7px;
 }
 pre {
-  padding: 18px 21px;
+  padding: 12px 16px 16px;
   overflow: auto;
-  border-radius: 13px;
+  margin: 0;
   color: #c4f5d9;
   background: #172b2a;
   font:
@@ -261,12 +263,65 @@ footer {
   min-height: 55px;
   position: relative;
 }
-footer button {
-  position: absolute;
-  right: 16px;
+footer {
+  justify-content: space-between;
 }
+footer div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+footer button,
+.brand button,
+header .mobile,
+header .icon,
+.heading button {
+  min-width: 44px;
+  min-height: 44px;
+  justify-content: center;
+}
+footer button.unread {
+  color: white;
+  background: #155c51;
+}
+.code-block {
+  max-width: 100%;
+  background: #172b2a;
+  overflow: hidden;
+  border-radius: 13px;
+}
+.copy {
+  margin-left: auto;
+  color: #d2e8df;
+  padding: 10px 14px;
+  font-size: 13px;
+}
+.copy:hover {
+  background: #28423e;
+}
+.copy-source {
+  position: fixed;
+  left: -9999px;
+  top: 0;
+}
+main {
+  overflow-anchor: none;
+}
+main,
+nav,
+pre {
+  overscroll-behavior: contain;
+}
+body {
+  overflow: hidden;
+}
+
 dialog {
   width: min(440px, 94vw);
+  max-height: calc(var(--screen, 100dvh) - 32px);
+  top: 0;
+  bottom: auto;
+  margin: max(16px, calc((var(--screen, 100dvh) - 560px) / 2)) auto 0;
   color: inherit;
   border: 0;
   box-shadow: 0 15px 70px #0b352d30;
@@ -295,7 +350,18 @@ textarea {
   padding: 10px;
   background: #ffefe8;
   color: #983f21;
+  justify-content: center;
   font-size: 13px;
+}
+.error small {
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+.error button {
+  color: white;
+  background: #983f21;
+  flex: none;
 }
 .mobile,
 .shade {
@@ -332,19 +398,21 @@ textarea {
     inset: 0;
     z-index: 1;
   }
-  header {
+  header,
+  footer {
     padding: 0 10px;
     gap: 4px;
-    min-height: 65px;
+    min-height: 58px;
   }
   header strong {
     font-size: 14px;
   }
   .primary {
     padding: 8px 10px;
+    min-height: 42px;
   }
   .paper {
-    padding: 18px;
+    padding: 14px 16px;
   }
   .mine {
     max-width: 95%;
@@ -373,4 +441,54 @@ textarea {
   height: 18px;
   margin: 0;
   accent-color: #155c51;
+}
+
+@media (max-width: 760px) {
+  dialog {
+    padding: 18px;
+  }
+  .tabs button,
+  .more {
+    min-height: 44px;
+  }
+  .brand {
+    min-height: 48px;
+  }
+  .server {
+    margin: 6px 0;
+  }
+  .search {
+    margin: 10px 0 4px;
+  }
+  .caption {
+    padding: 5px 10px;
+  }
+  .search button {
+    padding: 2px;
+  }
+}
+
+/* When a keyboard leaves only a few rows, keep search results tappable. */
+@container (max-height: 500px) and (max-width: 760px) {
+  .brand {
+    height: 44px;
+    min-height: 44px;
+  }
+  .caption,
+  .server {
+    display: none;
+  }
+  .search {
+    margin: 6px 0;
+    padding: 6px 10px;
+  }
+  .tabs button {
+    min-height: 38px;
+  }
+  nav button {
+    padding: 7px 10px;
+  }
+}
+.search input::-webkit-search-cancel-button {
+  display: none;
 }

@@ -1,4 +1,3 @@
-export type Msg = { user: boolean; text: string };
 export type Thread = {
   id: string;
   name?: string;
@@ -65,19 +64,3 @@ export const examples = [
     "优先检查正文对比度、编辑器选区和焦点边框。",
   ],
 ];
-export function messages(turns: any[]): Msg[] {
-  return [...turns].reverse().flatMap((t) =>
-    (t.items ?? []).flatMap((item: any) => {
-      const user = item.type === "userMessage";
-      const text = user
-        ? item.content
-            ?.map((c: any) => c.text)
-            .filter(Boolean)
-            .join("\n")
-        : item.type === "agentMessage"
-          ? item.text
-          : null;
-      return typeof text === "string" && text ? [{ user, text }] : [];
-    }),
-  );
-}

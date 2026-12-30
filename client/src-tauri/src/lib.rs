@@ -11,6 +11,20 @@ fn android(app: &tauri::AppHandle) -> tauri::State<'_, tauri::plugin::PluginHand
 }
 
 #[tauri::command]
+async fn copy_code(_app: tauri::AppHandle, text: String) -> Result<()> {
+    #[cfg(target_os = "android")]
+    return android(&_app)
+        .run_mobile_plugin_async::<()>("copyCode", serde_json::json!({"text":text}))
+        .await
+        .map_err(|_| "复制失败");
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = text;
+        Err("仅支持 Android")
+    }
+}
+
+#[tauri::command]
 async fn pair(
     _app: tauri::AppHandle,
     state: tauri::State<'_, Session>,
@@ -93,10 +107,15 @@ async fn browse(
     engine: Option<String>,
     thread: Option<String>,
     cursor: Option<String>,
-) -> Result<Value> {
+) -> std::result::Result<Value, Value> {
     let guard = state.lock().await;
-    let client = guard.as_ref().ok_or("请先配对")?;
-    client.page(engine, thread, cursor).await
+    let client = guard
+        .as_ref()
+        .ok_or_else(|| connection::read_failure("请先配对"))?;
+    client
+        .page(engine, thread, cursor)
+        .await
+        .map_err(connection::read_failure)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -104,10 +123,10 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "android")]
     let builder = builder.plugin(
-        tauri::plugin::Builder::<tauri::Wry>::new("local-network")
+        tauri::plugin::Builder::<tauri::Wry>::new("android-bridge")
             .setup(|app, api| {
                 use tauri::Manager;
-                app.manage(api.register_android_plugin("com.tapmyagent.mobile", "LocalNetwork")?);
+                app.manage(api.register_android_plugin("com.tapmyagent.mobile", "AndroidBridge")?);
                 Ok(())
             })
             .build(),
@@ -115,6 +134,7 @@ pub fn run() {
     builder
         .manage(Session::default())
         .invoke_handler(tauri::generate_handler![
+            copy_code,
             pair,
             browse,
             disconnect,

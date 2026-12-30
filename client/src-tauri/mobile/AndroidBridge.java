@@ -1,6 +1,14 @@
 package com.tapmyagent.mobile;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.os.PersistableBundle;
+import android.view.View;
+import android.webkit.WebView;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import android.os.Build;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
@@ -25,14 +33,46 @@ import app.tauri.plugin.Plugin;
 @TauriPlugin(permissions = {
     @Permission(alias = "lan", strings = {"android.permission.ACCESS_LOCAL_NETWORK"})
 })
-public final class LocalNetwork extends Plugin {
+public final class AndroidBridge extends Plugin {
     private static final String ALIAS = "tapmyagent.gateway.v1";
     private static final String STORE = "AndroidKeyStore";
+    private final Activity host;
     private final AtomicFile record;
 
-    public LocalNetwork(Activity activity) {
+    public AndroidBridge(Activity activity) {
         super(activity);
+        host = activity;
         record = new AtomicFile(new File(activity.getNoBackupFilesDir(), "gateway.v1"));
+    }
+
+    @Override
+    public void load(WebView webView) {
+        // Edge-to-edge WebViews may not report the keyboard via visualViewport.
+        webView.post(() -> {
+            View content = host.findViewById(android.R.id.content);
+            ViewCompat.setOnApplyWindowInsetsListener(content, (view, window) -> {
+                Insets bars = window.getInsets(WindowInsetsCompat.Type.systemBars()
+                    | WindowInsetsCompat.Type.displayCutout() | WindowInsetsCompat.Type.ime());
+                view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                return WindowInsetsCompat.CONSUMED;
+            });
+            ViewCompat.requestApplyInsets(content);
+        });
+    }
+
+    @Command
+    public void copyCode(Invoke invoke) {
+        try {
+            String text = invoke.getArgs().getString("text");
+            ClipData clip = ClipData.newPlainText("TapMyAgent", text);
+            PersistableBundle extras = new PersistableBundle();
+            extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+            clip.getDescription().setExtras(extras);
+            host.getSystemService(ClipboardManager.class).setPrimaryClip(clip);
+            invoke.resolve();
+        } catch (Exception e) {
+            invoke.reject("Cannot copy code");
+        }
     }
 
     private KeyStore store() throws Exception {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, nextTick } from "vue";
+import { ref, computed, onMounted, shallowRef } from "vue";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   Search,
@@ -14,17 +14,23 @@ import {
   Terminal,
   LockKeyhole,
   ArrowDown,
+  ArrowUp,
   TriangleAlert,
 } from "lucide-vue-next";
+import { engines, examples, type Thread, type Engine } from "./demo";
 import {
-  engines,
-  examples,
-  messages,
-  type Msg,
-  type Thread,
-  type Engine,
-} from "./demo";
-type Page<T> = { data: T[]; nextCursor?: string | null };
+  decode,
+  distinct,
+  prepend,
+  catchUp,
+  type Page,
+  type Turn,
+  type Timeline,
+} from "./timeline";
+import MessageBody from "./MessageBody.vue";
+import { useMobile } from "./useMobile";
+import { useReader } from "./useReader";
+import { useRecovery } from "./useRecovery";
 type SessionInfo = {
   address: string;
   id: string;
@@ -32,17 +38,26 @@ type SessionInfo = {
   saved: boolean;
 };
 const android = isTauri() && /Android/i.test(navigator.userAgent);
-const remember = ref(false),
+const revoked = ref(false),
+  remember = ref(false),
   saved = ref(false),
   damaged = ref(false);
 const more = ref<string>(),
-  older = ref<string>();
-const seen = new Set<string>();
-const live = ref(""),
-  busy = ref(false),
-  error = ref(""),
+  live = ref(""),
   query = ref(""),
   drawer = ref(false);
+const { main, timeline, chat, unread, show, jump, scrolled, reset } =
+  useReader();
+const { busy, error, delay, retryable, run, retry } = useRecovery(
+  () => !!live.value && !revoked.value,
+  refresh,
+  () => {
+    revoked.value = true;
+    clear();
+    list.value = [];
+    drawer.value = false;
+  },
+);
 const modal = ref<HTMLDialogElement>(),
   address = ref("wss://"),
   code = ref(""),
@@ -50,9 +65,9 @@ const modal = ref<HTMLDialogElement>(),
   device = ref("");
 const list = ref<Engine[]>(engines),
   engine = ref("codex"),
-  rows = ref<Thread[]>([]),
-  selected = ref<Thread>(),
-  chat = ref<Msg[]>([]);
+  rows = shallowRef<Thread[]>([]),
+  selected = ref<Thread>();
+useMobile(android, drawer, modal, busy);
 const current = computed(() => list.value.find((e) => e.id === engine.value));
 const title = (t: Thread) => t.name || t.preview || t.id;
 const project = (t: Thread) =>
@@ -70,118 +85,148 @@ const available = (e: Engine) =>
   ["thread.list", "activity.groups", "activity.snapshots"].every((c) =>
     e.capabilities?.includes(c),
   );
-async function run(fn: () => Promise<void>) {
-  if (busy.value) return;
-  busy.value = true;
-  error.value = "";
-  try {
-    await fn();
-  } catch (e) {
-    error.value = String(e);
-    if (live.value && error.value.includes("设备授权已失效")) {
-      clear();
-      list.value = [];
-      drawer.value = false;
-    }
-  } finally {
-    busy.value = false;
-  }
+function finishSearch(e: KeyboardEvent) {
+  if (!e.isComposing) (e.target as HTMLInputElement).blur();
 }
 function clear() {
-  more.value = older.value = undefined;
-  seen.clear();
+  more.value = undefined;
   rows.value = [];
-  chat.value = [];
   selected.value = undefined;
+  query.value = "";
+  reset();
+}
+function page(id: string, cursor?: string) {
+  return invoke<Page<Thread>>("browse", { engine: id, cursor });
 }
 async function threads() {
-  const page = await invoke<Page<Thread>>("browse", {
-    engine: engine.value,
-    cursor: more.value,
-  });
-  const known = new Map(rows.value.map((row) => [row.id, row]));
-  for (const row of page.data) known.set(row.id, row);
-  rows.value = Array.from(known.values());
-  more.value = page.nextCursor || undefined;
+  const next = await page(engine.value, more.value);
+  rows.value = distinct([...rows.value, ...next.data]);
+  more.value =
+    next.nextCursor === more.value ? undefined : next.nextCursor || undefined;
+}
+async function history(
+  id: string,
+  t: Thread,
+  cursor?: string,
+): Promise<Timeline> {
+  if (!live.value)
+    return {
+      rows: [
+        {
+          id: t.id,
+          messages: examples[+t.id].slice(3).map((text, i) => ({
+            key: t.id + ":" + i,
+            user: i % 2 === 0,
+            text,
+          })),
+        },
+      ],
+    };
+  return decode(
+    await invoke<Page<Turn>>("browse", { engine: id, thread: t.id, cursor }),
+  );
 }
 async function historyPage() {
-  const result = await invoke<Page<{ id: string; items: unknown[] }>>(
-    "browse",
-    {
-      engine: engine.value,
-      thread: selected.value?.id,
-      cursor: older.value,
-    },
+  if (!selected.value || !timeline.value.cursor) return;
+  const earlier = await history(
+    engine.value,
+    selected.value,
+    timeline.value.cursor,
   );
-  const main = document.querySelector("main");
-  const position = main && older.value ? main.scrollHeight - main.scrollTop : 0;
-  const page = result.data.filter((t) => !t.id || !seen.has(t.id));
-  const batch = messages(page);
-  for (const turn of page) if (turn.id) seen.add(turn.id);
-  chat.value = [...batch, ...chat.value];
-  older.value = result.nextCursor || undefined;
-  await nextTick();
-  if (main && position) main.scrollTop = main.scrollHeight - position;
+  await show(prepend(timeline.value, earlier), "older");
 }
 async function read(t: Thread) {
-  seen.clear();
-  older.value = undefined;
-  selected.value = t;
-  drawer.value = false;
-  chat.value = [];
-  document.querySelector("main")?.scrollTo(0, 0);
-  if (!live.value) {
-    chat.value = examples[+t.id]
-      .slice(3)
-      .map((text, i) => ({ user: i % 2 === 0, text }));
+  if (t.id === selected.value?.id) {
+    drawer.value = false;
     return;
   }
-  await historyPage();
+  const next = await history(engine.value, t);
+  reset();
+  selected.value = t;
+  drawer.value = false;
+  await show(next, live.value ? "first" : "demo");
 }
-async function load(id: string, keep?: Thread) {
+async function load(id: string, keep = false, catalog = list.value) {
+  const same = keep && id === engine.value;
+  const result: Page<Thread> = live.value
+    ? await page(id)
+    : {
+        data: examples
+          .map(([type, name, cwd], i) => ({ type, name, cwd, id: String(i) }))
+          .filter((t) => t.type === id),
+      };
+  const next = distinct(result.data);
+  const retaining = same && !!result.nextCursor && rows.value.length > 0;
+  const combined = retaining ? distinct([...next, ...rows.value]) : next;
+  const retained = same && combined.find((t) => t.id === selected.value?.id);
+  const first = retained || combined[0];
+  // Publish the new view only when its history is ready. A failed read must
+  // leave the previous thread and its pagination cursors intact.
+  if (!selected.value) {
+    // A missing or unreadable first thread must not hide the rest of the list.
+    list.value = catalog;
+    engine.value = id;
+    rows.value = combined;
+    more.value = result.nextCursor || undefined;
+  }
+  let fresh: Timeline = first ? await history(id, first) : { rows: [] };
+  if (retained && live.value) {
+    fresh = await catchUp(timeline.value, fresh, (cursor) =>
+      history(id, retained, cursor),
+    );
+  }
+  if (!same) query.value = "";
+  list.value = catalog;
   engine.value = id;
-  query.value = "";
-  clear();
-  if (!id) return;
-  if (live.value) await threads();
-  else
-    rows.value = examples
-      .map(([type, name, cwd], i) => ({ type, name, cwd, id: String(i) }))
-      .filter((t) => t.type === id);
-  const first =
-    rows.value.find((t) => t.id === keep?.id) ||
-    (more.value && keep) ||
-    rows.value[0];
-  if (first) await read(first);
+  rows.value = combined;
+  if (!retaining) more.value = result.nextCursor || undefined;
+  selected.value = first;
+  if (!keep) drawer.value = false;
+  if (!retained) reset();
+  await show(fresh, !live.value ? "demo" : retained ? "refresh" : "first");
 }
 async function refresh() {
-  const keep = selected.value;
-  if (live.value) {
-    clear();
-    list.value = [];
-    list.value = (await invoke<{ engines: Engine[] }>("browse")).engines;
-  } else list.value = engines;
+  const catalog = live.value
+    ? (await invoke<{ engines: Engine[] }>("browse")).engines
+    : engines;
+  const active = catalog.find((e) => e.id === engine.value);
+  if (selected.value && active?.status === "offline") {
+    list.value = catalog;
+    throw {
+      kind: "transient",
+      message: active.name + " 暂时离线，已保留当前会话",
+    };
+  }
   const id =
-    list.value.find((e) => available(e) && e.id === engine.value)?.id ||
-    list.value.find(available)?.id ||
-    "";
-  await load(id, id === engine.value ? keep : undefined);
+    (active && available(active) ? active.id : undefined) ||
+    catalog.find(available)?.id;
+  if (!id) {
+    clear();
+    list.value = catalog;
+    engine.value = "";
+    return;
+  }
+  await load(id, true, catalog);
 }
 async function connect() {
-  const d = await invoke<SessionInfo>("pair", {
-    remember: remember.value,
-    address: address.value.trim(),
-    code: code.value.trim(),
-    pem: pem.value.trim(),
+  const ok = await run(async () => {
+    const d = await invoke<SessionInfo>("pair", {
+      remember: remember.value,
+      address: address.value.trim(),
+      code: code.value.trim(),
+      pem: pem.value.trim(),
+    });
+    // Never carry a demo thread ID into the first live history request.
+    clear();
+    list.value = [];
+    device.value = d.id;
+    live.value = d.address;
+    saved.value = !!d.saved;
+    modal.value?.close();
+    drawer.value = false;
   });
-  // Never carry a demo thread ID into the first live history request.
-  clear();
-  device.value = d.id;
-  live.value = d.address;
-  saved.value = !!d.saved;
-  modal.value?.close();
-  drawer.value = false;
-  await refresh();
+  if (!ok) return;
+  await run(refresh);
   if (remember.value && !saved.value && !error.value)
     error.value = "配对成功，但设备无法加密保存凭据。本次仅在进程内有效。";
 }
@@ -189,14 +234,12 @@ async function leave() {
   await invoke("disconnect");
   clear();
   live.value = "";
+  revoked.value = false;
   device.value = "";
   damaged.value = saved.value = remember.value = false;
   modal.value?.close();
   drawer.value = false;
   await refresh();
-}
-function parts(text: string) {
-  return text.split(/(?:~~~|`{3})[^\n]*\n([\s\S]*?)(?:~~~|`{3})/);
 }
 onMounted(() =>
   run(async () => {
@@ -204,6 +247,7 @@ onMounted(() =>
       try {
         const info = await invoke<SessionInfo | null>("session_info");
         if (info) {
+          list.value = [];
           live.value = info.address;
           device.value = info.id;
           saved.value = info.saved;
@@ -224,7 +268,13 @@ onMounted(() =>
     <aside>
       <div class="brand">
         <img src="../mark.svg" alt="" />TapMyAgent <small>PREVIEW</small
-        ><button class="mobile" @click="drawer = false"><X /></button>
+        ><button
+          class="mobile"
+          aria-label="收起会话列表"
+          @click="drawer = false"
+        >
+          <X />
+        </button>
       </div>
       <div class="tabs">
         <button
@@ -232,20 +282,30 @@ onMounted(() =>
           :key="e.id"
           :disabled="busy || !available(e)"
           :class="{ active: e.id === engine }"
-          @click="run(() => load(e.id))"
+          @click="e.id !== engine && run(() => load(e.id))"
         >
           {{ e.name }}<span v-if="!available(e)"> · 不可用</span>
         </button>
       </div>
       <label class="search"
-        ><Search /><input v-model="query" placeholder="搜索会话或项目" /><button
+        ><Search /><input
+          v-model="query"
+          type="search"
+          enterkeyhint="search"
+          @keydown.enter="finishSearch"
+          placeholder="搜索会话或项目" /><button
           v-if="query"
+          aria-label="清空搜索"
           @click="query = ''"
         >
           <X /></button
       ></label>
       <div class="caption">
         最近会话 <span>{{ filtered.length }}</span>
+      </div>
+      <div v-if="error && drawer" class="error" role="status">
+        {{ error
+        }}<button v-if="retryable" :disabled="busy" @click="retry">重试</button>
       </div>
       <nav>
         <button
@@ -288,7 +348,7 @@ onMounted(() =>
         <button
           class="icon"
           title="刷新会话"
-          :disabled="busy"
+          :disabled="busy || revoked"
           @click="run(refresh)"
         >
           <RefreshCw :class="{ spin: busy }" />
@@ -297,28 +357,38 @@ onMounted(() =>
           <Plug />{{ live ? "管理" : "连接网关" }}
         </button>
       </header>
-      <div v-if="error" class="error"><TriangleAlert />{{ error }}</div>
-      <main>
-        <div class="paper">
+      <div v-if="error && !drawer" class="error" role="status">
+        <TriangleAlert />
+        <div>
+          {{ error }}<small v-if="delay"> · {{ delay }} 秒后重试</small>
+        </div>
+        <button v-if="retryable" :disabled="busy" @click="retry">
+          立即重试
+        </button>
+      </div>
+      <main ref="main" @scroll.passive="scrolled" :aria-busy="busy">
+        <div class="paper" :key="engine + '/' + (selected?.id ?? '')">
           <div class="label">
             <BookOpen />{{
               live ? "网关会话 · 文本摘要" : "示例会话 · 未连接网关"
             }}
           </div>
           <button
-            v-if="older"
+            v-if="timeline.cursor"
             class="more"
             :disabled="busy"
             @click="run(historyPage)"
           >
             加载更早的对话
           </button>
-          <article v-for="(m, i) in chat" :key="i" :class="{ mine: m.user }">
+          <article
+            v-for="m in chat"
+            :key="m.key"
+            v-memo="[m, current?.name]"
+            :class="{ mine: m.user }"
+          >
             <b v-if="!m.user"><Terminal />{{ current?.name }}</b>
-            <template v-for="(part, j) in parts(m.text)" :key="j">
-              <pre v-if="j % 2">{{ part.trimEnd() }}</pre>
-              <div v-else>{{ part.trim() }}</div></template
-            >
+            <MessageBody :text="m.text" />
           </article>
           <p v-if="!chat.length">
             {{
@@ -328,11 +398,15 @@ onMounted(() =>
         </div>
       </main>
       <footer>
-        <LockKeyhole />只读预览 · {{ chat.length }} 条消息<button
+        <button title="跳至顶部" aria-label="跳至顶部" @click="jump(false)">
+          <ArrowUp />
+        </button>
+        <div><LockKeyhole />只读预览 · {{ chat.length }} 条消息</div>
+        <button
           title="跳至底部"
-          @click="
-            $el.querySelector('main').scrollTo({ top: 1e9, behavior: 'smooth' })
-          "
+          aria-label="跳至底部"
+          :class="{ unread }"
+          @click="jump(true)"
         >
           <ArrowDown />
         </button>
@@ -346,9 +420,12 @@ onMounted(() =>
       "
       @cancel="busy && $event.preventDefault()"
     >
+      <div v-if="error && (live || damaged)" class="error">{{ error }}</div>
       <div class="heading">
         {{ live ? "已配对网关" : "连接 Mac 网关"
-        }}<button :disabled="busy" @click="modal?.close()"><X /></button>
+        }}<button aria-label="关闭" :disabled="busy" @click="modal?.close()">
+          <X />
+        </button>
       </div>
       <p v-if="!isTauri()">浏览器仅展示离线示例。请在 Tauri 应用中连接网关。</p>
       <template v-else-if="damaged"
@@ -368,7 +445,7 @@ onMounted(() =>
           断开并返回示例
         </button></template
       >
-      <form v-else @submit.prevent="run(connect)">
+      <form v-else @submit.prevent="connect">
         <p>只读码仅能查看 AGY。查看 Codex 需要操作码，应用只会读取历史。</p>
         <label
           >网关地址<input

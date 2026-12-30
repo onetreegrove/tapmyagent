@@ -38,7 +38,7 @@ adb -s "$SERIAL" install -r ../artifacts/mobile/TapMyAgent-arm64-debug.apk
 adb -s "$SERIAL" shell am start -n com.tapmyagent.client.preview/.MainActivity
 ```
 
-Android 17 及以上在用户提交配对时才请求[局域网权限](https://developer.android.com/privacy-and-security/local-network-permission)。拒绝后应在系统设置恢复授权。[Android 桥接](src-tauri/mobile/LocalNetwork.java)由 Rust 构建脚本加入生成工程，负责权限和可选的凭据加密。
+Android 17 及以上在用户提交配对时才请求[局域网权限](https://developer.android.com/privacy-and-security/local-network-permission)。拒绝后应在系统设置恢复授权。[Android 桥接](src-tauri/mobile/AndroidBridge.java)由 Rust 构建脚本加入生成工程，负责权限、可选的凭据加密、系统栏和键盘适配，以及用户主动触发的代码复制。
 
 ### iPhone
 
@@ -67,16 +67,24 @@ bun run ios:unsigned
 
 如果操作授权下缺少 Codex，先确认 Mac 上 Codex 已运行并执行 `~/.local/bin/tapmyagent engines`。旧版网关若在 Codex 之前自启，可能需要在连接空闲时重启网关。本分支的网关在查询时重新检查共享套接字，仍遵守显式启用列表。
 
+## 阅读和断线恢复
+
+- 进入真实会话时定位到最新消息。底部左右箭头跳到已加载内容的开头或结尾。加载更早的对话后，原先可见的消息留在原处。代码块可以横向滚动或一键复制。Android 返回键可逐层收起输入法、对话框和会话抽屉。
+- 刷新时若停在底部，跟随最新回复。若正在读旧内容，保留阅读位置，右下角箭头变绿提示有更新。应用回前台或收到系统网络恢复事件时会重试未完成的读取，否则刷新当前会话。
+- 连接中断、超时或网关繁忙时保留当前正文，前台依次等待 1、3、8 秒重试失败的查询，之后可点「立即重试」。切换操作会取消待执行的重试。配对、证书不受信任和授权失效不自动重试。撤销授权后，下一次查询确认失效即清空会话。
+- 恢复时先读最新一页，必要时再向前取最多四页。与已加载历史重叠时按轮次 ID 合并，更新未完成的回复。若间隔过长没有重叠，只显示新取到的连续历史，可继续向前翻页。正文和滚动位置只保留在当前进程中，强制停止后仅恢复主动保存的配对。
+
 ## 验证
 
 ```sh
 bun run build
+bun test tests
 cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
 cargo build --locked --manifest-path ../gateway/Cargo.toml
 bun smoke.ts
 ```
 
-最后两步用于 macOS 联调，需要 Bun 和 OpenSSL。测试复用仓库的隔离网关及合成 AGY 数据，在回环地址生成临时 TLS 服务，验证拒绝未信任证书、配对、目录和历史文本。不会使用真实配对码或向模型发消息。
+[时间线测试](tests/timeline.test.ts)覆盖千条消息、重复页、断线补页、补页失败和异常游标。最后两步用于 macOS 联调，需要 Bun 和 OpenSSL。测试复用仓库的隔离网关及合成 AGY 数据，在回环地址生成临时 TLS 服务，验证拒绝未信任证书、配对、目录和历史文本。不会使用真实配对码或向模型发消息。
 
 ### 可选的真实网关测试
 
