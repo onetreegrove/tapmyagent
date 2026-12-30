@@ -40,6 +40,35 @@ adb -s "$SERIAL" shell am start -n com.tapmyagent.client.preview/.MainActivity
 
 Android 17 及以上在用户提交配对时才请求[局域网权限](https://developer.android.com/privacy-and-security/local-network-permission)。拒绝后应在系统设置恢复授权。[Android 桥接](src-tauri/mobile/AndroidBridge.java)由 Rust 构建脚本加入生成工程，负责权限、可选的凭据加密、系统栏和键盘适配，以及用户主动触发的代码复制。
 
+### Android 签名与回退
+
+各通道独立存储设备授权和待核对记录。首次安装正式包需要重新配对。请先在原应用核对未完成的发送。
+
+| 通道 | 包名 | 签名 |
+| --- | --- | --- |
+| 调试 | `com.tapmyagent.client.preview` | 本机调试证书 |
+| 升级演练 | `com.tapmyagent.client.rehearsal` | 同批三个包共用一把临时密钥，构建后销毁密钥 |
+| 正式签名候选 | `com.tapmyagent.client` | [项目固定证书指纹](scripts/android-signer.sha256) |
+
+在 macOS 安装上述工具及 Python 3.9 或更高版本后，从 `client/` 运行。以下是本轮构建示例。脚本默认从 Git 的 `HEAD` 导出客户端，不包含未提交的改动。仅选择受信任的提交，构建过程会运行该提交中的代码。
+
+```sh
+bun run android:rehearse --baseline 98cf60e
+bun run android:release --code 1001 --revision d82c6fe
+(cd ../artifacts/mobile/release-1001 && shasum -a 256 -c SHA256SUMS)
+```
+
+[构建脚本](scripts/android_release.py)在临时工程中生成 Android 入口，检查包名、版本、ARM64、权限声明、调试标记、签名和 16 KiB ZIP 对齐。输出目录包含 APK、校验清单 `SHA256SUMS` 和记录提交、版本、签名指纹的 `build.json`。同名输出目录已存在时会停止，复测前请归档已有产物。
+
+正式签名使用 `~/.local/share/tapmyagent/release-keys/` 中已有的 `release.p12` 和单行 `password` 文件，密钥别名为 `tapmyagent`。目录和文件仅允许当前用户访问。缺失或指纹不符时应恢复原备份。脚本不会创建或替换正式密钥。演练无需正式密钥。
+
+#### 保留凭据的升级演练
+
+1. 从仓库根目录的 `artifacts/mobile/rehearsal/` 取同一批 APK。在未安装演练包的模拟器上先装 1000，配对隔离网关并勾选加密保存，核对一个已知会话并记录设备 ID。
+2. 用 `adb -s "$SERIAL" install -r APK文件路径` 依次覆盖安装 1001 和 1002。每次安装后启动并强停重启，核对会话、设备 ID、授权数量和角色。期间不再申请配对码，也不卸载或清除应用数据。
+3. 1002 来自基线代码。实际回退前先验证旧代码能读当前凭据格式，再用 `bun run android:release --revision 已验证的提交 --code 更高版本号` 构建。Android 会阻止直接安装更低版本号，详见 [Android 应用版本控制](https://developer.android.com/studio/publish/versioning)。
+4. 测试结束后在应用内断开网关，在网关侧撤销测试设备。卸载演练包时确认包名以 `.rehearsal` 结尾。
+
 ### iPhone
 
 使用安装了 iOS 平台的完整 Xcode、XcodeGen 和 CocoaPods。用 `xcodebuild -showsdks` 核对 SDK。若归档提示缺少目标，在 Xcode 的 Settings → Components 补齐匹配的 iOS 平台。仅安装命令行工具不足以打包。
