@@ -24,10 +24,23 @@ pub(super) struct Client {
     base: Url,
     token: String,
     tls: Arc<ClientConfig>,
+    device: Value,
+    pub(super) saved: bool,
+}
+
+fn hex(value: &str, length: usize) -> bool {
+    value.len() == length && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 impl Client {
     fn new(address: &str, code: String, pem: &str) -> Result<Self> {
+        if !hex(&code, 32) {
+            return Err("请输入 32 位配对码");
+        }
+        Self::with_credential(address, code, pem, Value::Null)
+    }
+
+    fn with_credential(address: &str, token: String, pem: &str, device: Value) -> Result<Self> {
         let base = Url::parse(address).map_err(|_| "地址无效")?;
         if base.scheme() != "wss"
             || base.host().is_none()
@@ -38,9 +51,6 @@ impl Client {
             || base.fragment().is_some()
         {
             return Err("请填写 WSS 根地址");
-        }
-        if code.len() != 32 || !code.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err("请输入 32 位配对码");
         }
         let mut roots = RootCertStore::empty();
         if pem.trim().is_empty() {
@@ -62,8 +72,10 @@ impl Client {
         .with_no_client_auth();
         Ok(Self {
             base,
-            token: code,
+            token,
+            device,
             tls: Arc::new(tls),
+            saved: false,
         })
     }
 
@@ -94,9 +106,16 @@ impl Client {
                 .parse()
                 .map_err(|_| "凭据格式错误")?,
         );
-        let (mut ws, _) = client_async(request, tls)
-            .await
-            .map_err(|_| "握手失败，请检查配对码或设备权限")?;
+        let (mut ws, _) = client_async(request, tls).await.map_err(|err| match err {
+            tokio_tungstenite::tungstenite::Error::Http(response) if response.status() == 401 => {
+                match route {
+                    "/pair" => "配对码无效、已使用或已过期",
+                    "/gateway" => "设备授权已失效，请在管理中断开并重新配对",
+                    _ => "无法访问该引擎，请检查设备权限",
+                }
+            }
+            _ => "网关握手失败，请检查网络和服务状态",
+        })?;
         for (id, name, args) in [
             (
                 1,
@@ -131,7 +150,7 @@ impl Client {
                 let valid = if let Some(engine) = route.strip_prefix("/engines/") {
                     result["protocol"] == "agent-v1" && result["engineId"] == engine
                 } else {
-                    result["protocol"] == "gateway-v1" && result["channel"] == &route[1..]
+                    result["protocol"] == "gateway-v1" && result["channel"] == route[1..]
                 };
                 if !valid {
                     return Err("网关协议不匹配");
@@ -146,20 +165,60 @@ impl Client {
     }
 }
 
-impl Client {
-    pub(super) fn address(&self) -> String {
-        self.base.to_string()
+fn identity(device: &Value) -> Result<Value> {
+    if !device["id"].as_str().is_some_and(|id| hex(id, 16))
+        || !matches!(device["role"].as_str(), Some("operator" | "viewer"))
+    {
+        return Err("设备信息无效");
     }
-    pub(super) async fn pair(address: &str, code: String, pem: &str) -> Result<(Self, Value)> {
+    Ok(json!({"id":device["id"],"role":device["role"]}))
+}
+
+impl Client {
+    pub(super) fn info(&self) -> Value {
+        json!({"address":self.base.as_str(),"id":self.device["id"],"role":self.device["role"],"saved":self.saved})
+    }
+    #[cfg(any(target_os = "android", test))]
+    pub(super) fn credentials(&self, pem: &str) -> Value {
+        json!({"address":self.base.as_str(),"device": self.device,"pem":pem,"token":self.token})
+    }
+    #[cfg(any(target_os = "android", test))]
+    pub(super) fn restore(v: Value) -> Result<Self> {
+        let err = "保存的配对信息无效，请重新配对";
+        let token = v["token"].as_str().filter(|s| hex(s, 64)).ok_or(err)?;
+        let mut client = Self::with_credential(
+            v["address"].as_str().ok_or(err)?,
+            token.into(),
+            v["pem"].as_str().ok_or(err)?,
+            identity(&v["device"])?,
+        )?;
+        client.saved = true;
+        Ok(client)
+    }
+    pub(super) async fn pair(address: &str, code: String, pem: &str) -> Result<Self> {
         let mut client = Self::new(address, code, pem)?;
         let device = client.call("/pair", "device/pair", json!({})).await?;
-        client.token = device["token"].as_str().ok_or("配对响应无效")?.to_owned();
-        Ok((client, json!({"id":device["id"],"role":device["role"]})))
+        client.token = device["token"]
+            .as_str()
+            .filter(|s| hex(s, 64))
+            .ok_or("配对响应无效")?
+            .to_owned();
+        client.device = identity(&device)?;
+        Ok(client)
     }
+    #[cfg(test)]
     pub(super) async fn browse(
         &self,
         engine: Option<String>,
         thread: Option<String>,
+    ) -> Result<Value> {
+        self.page(engine, thread, None).await
+    }
+    pub(super) async fn page(
+        &self,
+        engine: Option<String>,
+        thread: Option<String>,
+        cursor: Option<String>,
     ) -> Result<Value> {
         let Some(id) = engine else {
             return self.call("/gateway", "engines/list", json!({})).await;
@@ -173,20 +232,17 @@ impl Client {
             return Err("引擎 ID 无效");
         }
         let route = format!("/engines/{id}");
-        match thread {
-            None => {
-                self.call(&route, "thread/list", json!({"limit":50,"archived":false}))
-                    .await
-            }
-            Some(t) => {
-                self.call(
-                    &route,
-                    "thread/turns/list",
-                    json!({"threadId":t,"sortDirection":"desc","limit":20,"itemsView":"summary"}),
-                )
-                .await
-            }
+        let (method, mut params) = match thread {
+            None => ("thread/list", json!({"limit":50,"archived":false})),
+            Some(t) => (
+                "thread/turns/list",
+                json!({"threadId":t,"sortDirection":"desc","limit":20,"itemsView":"summary"}),
+            ),
+        };
+        if let Some(cursor) = cursor {
+            params["cursor"] = Value::String(cursor);
         }
+        self.call(&route, method, params).await
     }
 }
 
@@ -205,6 +261,15 @@ mod tests {
         }
         assert!(Client::new("wss://host", "a".repeat(32), "PRIVATE KEY").is_err());
     }
+    #[test]
+    fn restore_validates_credentials_and_keeps_token_private() {
+        let mut v = json!({"address":"wss://host","token":"a".repeat(64),"pem":"","device":{"id":"b".repeat(16),"role":"operator"}});
+        let client = Client::restore(v.clone()).unwrap();
+        assert_eq!(client.credentials("")["token"], v["token"]);
+        assert!(client.info().get("token").is_none());
+        v["token"] = json!("a".repeat(32));
+        assert!(Client::restore(v).is_err());
+    }
     #[tokio::test]
     #[ignore = "run via bun smoke.ts"]
     async fn isolated_gateway() {
@@ -217,13 +282,17 @@ mod tests {
             .await
             .unwrap_err()
             .contains("TLS"));
-        let (c, d) = Client::pair(
+        let c = Client::pair(
             &url,
             code,
             &std::fs::read_to_string(var("TEST_PEM")).unwrap(),
         )
         .await
         .unwrap();
+        let d = c.info();
+        let c = Client::restore(c.credentials(&std::fs::read_to_string(var("TEST_PEM")).unwrap()))
+            .unwrap();
+        assert_eq!(c.info()["id"], d["id"]);
         assert_eq!(d["role"], "viewer");
         assert!(d.get("token").is_none());
         assert!(c.browse(Some("../codex".into()), None).await.is_err());
@@ -251,3 +320,6 @@ mod tests {
             .any(|i| i["text"] == "answer"));
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod live;

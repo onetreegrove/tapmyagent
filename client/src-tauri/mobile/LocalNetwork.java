@@ -2,6 +2,17 @@ package com.tapmyagent.mobile;
 
 import android.app.Activity;
 import android.os.Build;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.util.AtomicFile;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
 import app.tauri.PermissionState;
 import app.tauri.annotation.Command;
 import app.tauri.annotation.Permission;
@@ -10,13 +21,80 @@ import app.tauri.annotation.TauriPlugin;
 import app.tauri.plugin.Invoke;
 import app.tauri.plugin.Plugin;
 
-// Only invoked by Rust when the user submits the gateway pairing form.
+// Rust-only plugin. No WebView capability grants access to these commands.
 @TauriPlugin(permissions = {
     @Permission(alias = "lan", strings = {"android.permission.ACCESS_LOCAL_NETWORK"})
 })
 public final class LocalNetwork extends Plugin {
+    private static final String ALIAS = "tapmyagent.gateway.v1";
+    private static final String STORE = "AndroidKeyStore";
+    private final AtomicFile record;
+
     public LocalNetwork(Activity activity) {
         super(activity);
+        record = new AtomicFile(new File(activity.getNoBackupFilesDir(), "gateway.v1"));
+    }
+
+    private KeyStore store() throws Exception {
+        KeyStore keys = KeyStore.getInstance(STORE);
+        keys.load(null);
+        return keys;
+    }
+
+    @Command
+    public void saveSession(Invoke invoke) {
+        FileOutputStream out = null;
+        try {
+            KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, STORE);
+            generator.init(new KeyGenParameterSpec.Builder(ALIAS,
+                    KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256).build());
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, generator.generateKey());
+            byte[] encrypted = cipher.doFinal(invoke.getRawArgs().getBytes(StandardCharsets.UTF_8));
+            byte[] iv = cipher.getIV();
+            if (iv.length != 12) throw new IllegalStateException();
+            out = record.startWrite();
+            out.write(iv);
+            out.write(encrypted);
+            record.finishWrite(out);
+            invoke.resolve();
+        } catch (Exception e) {
+            if (out != null) record.failWrite(out);
+            invoke.reject("Cannot save session");
+        }
+    }
+
+    @Command
+    public void loadSession(Invoke invoke) {
+        try {
+            if (!record.getBaseFile().exists()) {
+                invoke.resolve();
+                return;
+            }
+            byte[] data = record.readFully();
+            SecretKey key = (SecretKey) store().getKey(ALIAS, null);
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, data, 0, 12));
+            byte[] clear = cipher.doFinal(data, 12, data.length - 12);
+            invoke.resolveObject(new String(clear, StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            invoke.reject("Cannot restore session");
+        }
+    }
+
+    @Command
+    public void forgetSession(Invoke invoke) {
+        try {
+            store().deleteEntry(ALIAS);
+            record.delete();
+            if (record.getBaseFile().exists()) throw new IllegalStateException();
+            invoke.resolve();
+        } catch (Exception e) {
+            invoke.reject("Cannot remove session");
+        }
     }
 
     @Command

@@ -17,7 +17,7 @@ pub struct Engines {
     pub agy: Option<Agy>,
     pub sample: Option<Agy>,
     pub sample_online: Arc<AtomicBool>,
-    codex: bool,
+    codex: Option<bool>,
 }
 fn describe(id: &str, name: &str, mut entry: Value, projects: bool) -> Value {
     entry["protocol"] = json!("agent-v1");
@@ -63,7 +63,8 @@ impl Engines {
         ids: Option<Vec<String>>,
         writable: bool,
     ) -> Result<Self> {
-        let codex = enabled(&ids, "codex", shared.join("server.sock").exists());
+        // None means auto-discovery: the desktop may start after the login service.
+        let codex = ids.as_ref().map(|list| list.iter().any(|id| id == "codex"));
         let sample = desktop
             .simulated
             .then(|| Agy::new(desktop.clone(), false))
@@ -79,10 +80,14 @@ impl Engines {
             sample_online: Arc::new(AtomicBool::new(true)),
         })
     }
+    fn codex_enabled(&self) -> bool {
+        self.codex
+            .unwrap_or_else(|| self.shared.join("server.sock").exists())
+    }
     pub fn allowed(&self, route: &str, operator: bool) -> bool {
         match route {
             "/pair" | "/gateway" => true,
-            "/engines/codex" => operator && self.codex,
+            "/engines/codex" => operator && self.codex_enabled(),
             "/engines/agy" => self.agy.is_some(),
             "/engines/another-agent" => operator && self.sample.is_some(),
             _ => false,
@@ -90,7 +95,7 @@ impl Engines {
     }
     pub async fn list(&self, operator: bool) -> Value {
         let mut list = vec![];
-        if self.codex && operator {
+        if operator && self.codex_enabled() {
             list.push(codex_description(&self.shared))
         }
         if let Some(agy) = &self.agy {
@@ -155,4 +160,38 @@ pub async fn list(d: Desktop, shared: PathBuf, ids: Option<Vec<String>>) -> Resu
         }
     }
     Ok(json!({"operator":op,"viewer":viewer}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn discovers_late_codex_without_bypassing_permissions() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&root).unwrap();
+        let desktop = Desktop {
+            base: root.clone(),
+            state: root.clone(),
+            plist: root.join("missing"),
+            version: String::new(),
+            simulated: false,
+        };
+        let auto = Engines::new(desktop.clone(), root.clone(), None, false).unwrap();
+        let denied = Engines::new(desktop, root.clone(), Some(vec![]), false).unwrap();
+        let route = "/engines/codex";
+        assert!(!auto.allowed(route, true));
+        assert_eq!(auto.list(true).await["engines"], json!([]));
+        let path = root.join("server.sock");
+        let _socket = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        assert!(auto.allowed(route, true));
+        assert_eq!(auto.list(true).await["engines"][0]["id"], "codex");
+        assert!(!auto.allowed(route, false));
+        assert_eq!(auto.list(false).await["engines"], json!([]));
+        assert!(!denied.allowed(route, true));
+        assert_eq!(denied.list(true).await["engines"], json!([]));
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(root).unwrap();
+        assert!(!auto.allowed(route, true));
+    }
 }

@@ -2,7 +2,7 @@
 
 通过手机或另一台电脑，查看 Mac 上的 Codex 与 Antigravity（AGY）编程会话。目标是在离开工位后继续原会话，并能确认操作是否生效。
 
-当前为 **Tauri 只读预览版**。可体验离线示例，也可以配对现有 Mac 网关，切换引擎、搜索已加载的会话、读取历史文本。发送、审批、实时订阅与凭据持久化尚未开放。
+当前为 **Tauri 只读预览版**。可体验离线示例，也可以配对现有 Mac 网关，切换引擎、搜索已加载的会话、分页读取历史文本。Android 支持加密保存配对，已在模拟器上验证 Codex 和 AGY 真实会话。发送、审批和实时订阅尚未开放。
 
 [实施路线图](docs/roadmap.md) · [架构决策](docs/cross-platform.md) · [网关协议](docs/engine-protocol.md)
 
@@ -24,7 +24,7 @@ bun run tauri dev
 
 已有运行中的 Rust 网关时，直接在 Mac 执行 `~/.local/bin/tapmyagent pair --read-only`，在客户端点「连接网关」。首次安装见[网关说明](gateway/README.md)。
 
-只读码只能查看 AGY。访问 Codex 需要操作授权，即使预览版仅提供查询，操作令牌仍具有写权限。退出应用后需重新配对。请撤销不再使用的测试设备。
+只读码只能查看 AGY。同时查看 Codex 和 AGY 请用 `~/.local/bin/tapmyagent pair`。此授权具有写权限，预览客户端仅提供查询。Android 可勾选加密保存配对，其他情况下应用进程结束后需重新配对。请在 Mac 撤销不再使用的测试设备。
 
 ## 仓库结构
 
