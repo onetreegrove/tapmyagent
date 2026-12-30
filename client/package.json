@@ -5,7 +5,10 @@
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "android:device": "bash scripts/mobile.sh android",
+    "ios:device": "bash scripts/mobile.sh ios",
+    "ios:unsigned": "bash scripts/mobile.sh ios-unsigned"
   },
   "dependencies": {
     "@tauri-apps/api": "~2.12.0",

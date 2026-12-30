@@ -18,6 +18,8 @@ bun run tauri dev
 
 无需网关即可体验离线示例。仅预览界面可运行 `bun run dev`。连接真实网关请用 Tauri 应用。详见[客户端与联调说明](client/README.md)。
 
+构建手机端请从 `client/` 运行 `bun run android:device` 或 `bun run ios:device`。没有 Apple 开发签名时，可用 `bun run ios:unsigned` 验证真机归档。详见[手机端构建](client/README.md#手机端构建)。
+
 ## 连接 Mac
 
 已有运行中的 Rust 网关时，直接在 Mac 执行 `~/.local/bin/tapmyagent pair --read-only`，在客户端点「连接网关」。首次安装见[网关说明](gateway/README.md)。
