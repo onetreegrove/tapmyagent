@@ -17,6 +17,8 @@ use tokio::{
 pub(crate) struct Writer {
     pub gate: RwLock<()>,
     writing: Mutex<()>,
+    forking: Mutex<()>,
+    pub(crate) queue: Mutex<()>,
     tracks: std::sync::Mutex<HashMap<(Engine, String), Weak<Track>>>,
 }
 
@@ -114,6 +116,126 @@ pub(crate) async fn dismiss_turn(
     journal(&app, &state, None).await
 }
 
+#[tauri::command]
+pub(crate) async fn change_thread(
+    state: tauri::State<'_, Session>,
+    writer: tauri::State<'_, Writer>,
+    profile: String,
+    thread: String,
+    change: codex::Change,
+) -> std::result::Result<(), Value> {
+    let _gate = writer
+        .gate
+        .try_read()
+        .map_err(|_| connection::read_failure("正在切换网关"))?;
+    // Reserve this thread against both new sends and concurrent actions,
+    // without interfering with subscriptions to unrelated threads.
+    let _reservation = writer
+        .register(&profile, Engine::Codex, &thread)
+        .map_err(connection::read_failure)?;
+    let client = state
+        .lock()
+        .await
+        .client(&profile)
+        .map_err(connection::read_failure)?;
+    client
+        .change_thread(&thread, change)
+        .await
+        .map_err(connection::read_failure)
+}
+
+#[tauri::command]
+pub(crate) async fn codex_command(
+    state: tauri::State<'_, Session>,
+    writer: tauri::State<'_, Writer>,
+    profile: String,
+    thread: String,
+    request: codex::commands::Request,
+) -> std::result::Result<Value, Value> {
+    let _gate = writer
+        .gate
+        .try_read()
+        .map_err(|_| connection::read_failure("正在切换网关"))?;
+    // Reserve this thread against both new sends and concurrent actions,
+    // without interfering with subscriptions to unrelated threads.
+    let _reservation = writer
+        .register(&profile, Engine::Codex, &thread)
+        .map_err(connection::read_failure)?;
+    let client = state
+        .lock()
+        .await
+        .client(&profile)
+        .map_err(connection::read_failure)?;
+    client
+        .command(&thread, request)
+        .await
+        .map_err(connection::read_failure)
+}
+
+#[tauri::command]
+pub(crate) async fn permission_options(
+    state: tauri::State<'_, Session>,
+    writer: tauri::State<'_, Writer>,
+    profile: String,
+    thread: Option<String>,
+) -> std::result::Result<Value, Value> {
+    let _gate = writer
+        .gate
+        .try_read()
+        .map_err(|_| connection::read_failure("正在切换网关"))?;
+    let _reservation = thread
+        .as_deref()
+        .map(|t| writer.register(&profile, Engine::Codex, t))
+        .transpose()
+        .map_err(connection::read_failure)?;
+    let client = state
+        .lock()
+        .await
+        .client(&profile)
+        .map_err(connection::read_failure)?;
+    client
+        .permission_options(thread.as_deref())
+        .await
+        .map_err(connection::read_failure)
+}
+
+#[tauri::command]
+pub(crate) async fn fork_thread(
+    state: tauri::State<'_, Session>,
+    writer: tauri::State<'_, Writer>,
+    profile: String,
+    thread: String,
+    request: codex::Fork,
+) -> std::result::Result<Value, Value> {
+    let _gate = writer
+        .gate
+        .try_read()
+        .map_err(|_| connection::read_failure("正在切换网关"))?;
+    let _fork = writer
+        .forking
+        .try_lock()
+        .map_err(|_| connection::read_failure("正在创建分支"))?;
+    // A historical fork reads only closed turns. Keep the source's live
+    // subscription intact while a newer turn is still running.
+    let _reservation = request
+        .latest
+        .then(|| writer.register(&profile, Engine::Codex, &thread))
+        .transpose()
+        .map_err(connection::read_failure)?;
+    let client = state
+        .lock()
+        .await
+        .client(&profile)
+        .map_err(connection::read_failure)?;
+    client.fork_thread(&thread, request).await.map_err(|e| {
+        if e == codex::FORK_UNKNOWN {
+            json!({"kind":"unknown","message":e})
+        } else {
+            connection::read_failure(e)
+        }
+    })
+}
+
 enum Link {
     Codex(codex::Link),
     Agy(agy::Link),
@@ -127,7 +249,13 @@ pub(crate) struct TurnRequest {
     revision: Option<String>,
     observe: Option<String>,
     text: Option<String>,
+    #[serde(default)]
+    files: Vec<codex::media::Media>,
+    #[serde(default)]
+    refs: Vec<codex::resources::Resource>,
     selection: Option<connection::models::Selection>,
+    permission: Option<codex::Permission>,
+    create: Option<codex::NewThread>,
 }
 
 #[tauri::command]
@@ -149,8 +277,28 @@ pub(crate) async fn send_turn(
         revision,
         observe,
         text,
+        files,
+        refs,
         selection,
+        permission,
+        create,
     } = request;
+    if !files.is_empty() || !refs.is_empty() {
+        if refs.len() > 16 {
+            return Err(connection::read_failure("最多引用 16 个资源"));
+        }
+        if engine != Engine::Codex || observe.is_some() || create.is_some() || text.is_none() {
+            return Err(connection::read_failure(
+                "仅支持向 Codex 已有会话发送附件和资源引用",
+            ));
+        }
+        codex::media::check(&files).map_err(connection::read_failure)?;
+    }
+    if permission.is_some()
+        && (engine != Engine::Codex || create.is_some() || observe.is_some() || text.is_none())
+    {
+        return Err(connection::read_failure("只能为新的 Codex 轮次指定权限"));
+    }
     if selection.is_some() && (observe.is_some() || text.is_none()) {
         return Err(connection::read_failure("只能为新消息选择模型"));
     }
@@ -169,9 +317,48 @@ pub(crate) async fn send_turn(
         .await
         .client(&profile)
         .map_err(connection::read_failure)?;
+    let (thread, fresh) = if let Some(new) = &create {
+        if engine != Engine::Codex
+            || !thread.is_empty()
+            || observe.is_some()
+            || selection.is_some()
+            || revision.is_some()
+            || !text.as_deref().is_some_and(Operation::valid_text)
+        {
+            return Err(connection::read_failure(
+                "请填写有效的首条消息，最多 64 KiB",
+            ));
+        }
+        let (id, link) = client.create_codex(new).await.map_err(|e| {
+            if e == codex::CREATE_UNKNOWN {
+                json!({"kind":"creationUnknown","message":e})
+            } else {
+                connection::read_failure(e)
+            }
+        })?;
+        events
+            .send(json!({"type":"created","thread":id}))
+            .map_err(|_| json!({"kind":"creationUnknown","message":codex::CREATE_UNKNOWN}))?;
+        if new.permission.is_some_and(|p| !link.matches_permission(p)) {
+            return Err(
+                json!({"kind":"other","created":id,"message":"新会话的实际权限与选择不符，首条消息未发送，请重新核对权限"}),
+            );
+        }
+        (id, Some(Link::Codex(link)))
+    } else {
+        (thread, None)
+    };
+    let created = create.as_ref().map(|_| thread.clone());
+    let failure = |message| {
+        let mut error = connection::read_failure(message);
+        if let Some(id) = &created {
+            error["created"] = json!(id);
+        }
+        error
+    };
     let (track, mut stop) = writer
         .register(&profile, engine, &thread)
-        .map_err(connection::read_failure)?;
+        .map_err(failure)?;
     // Explicitly follow an existing desktop turn. Never journal this as a
     // submitted message or enter the turn/start path.
     if let Some(turn) = observe {
@@ -188,6 +375,7 @@ pub(crate) async fn send_turn(
         let mut op = Operation {
             engine,
             thread,
+            attachment_count: 0,
             text: String::new(),
             turn_id: Some(turn),
             client_id: String::new(),
@@ -201,28 +389,39 @@ pub(crate) async fn send_turn(
         return Ok(json!({"page":page,"turn":op.turn_id}));
     }
     let mut op = match (text, client.pending.clone()) {
-        (Some(text), None) => {
-            Operation::new(engine, thread, text).map_err(connection::read_failure)?
+        (Some(text), None) => if files.is_empty() && refs.is_empty() {
+            Operation::new(engine, thread, text)
+        } else {
+            Operation::compose(engine, thread, text, files.len() + refs.len())
         }
+        .map_err(connection::read_failure)?,
         (None, Some(op)) if op.engine == engine && op.thread == thread => op,
         _ => return Err(connection::read_failure("请先核对上次发送的结果")),
     };
-    let mut link = None;
-    if client.pending.is_none() {
+    let mut link = fresh;
+    if client.pending.is_none() && link.is_none() {
         op.selection = selection;
         let opened = tokio::select! {
             result=async {
                 match engine {
-                    Engine::Codex => client.attach(&op,true).await.map(Link::Codex),
+                    Engine::Codex => {
+                        client.validate_resources(&op.thread,&refs).await?;
+                        let mut link=client.attach_media(&op,true,files).await?;
+                        link.refs=refs;
+                        if let Some(choice)=permission { link.choose_permission(choice).await?; }
+                        Ok(Link::Codex(link))
+                    },
                     Engine::Agy => client.agy_prepare(&mut op, revision.as_deref()).await.map(Link::Agy),
                 }
             }=>result.map_err(connection::read_failure)?,
             _=stop.changed()=>return Err(connection::read_failure("已取消发送")),
         };
+        link = Some(opened);
+    }
+    if link.is_some() {
         journal(&app, &state, Some(op.clone()))
             .await
-            .map_err(connection::read_failure)?;
-        link = Some(opened);
+            .map_err(failure)?;
     }
     let _ = events.send(json!({"type":"record","clientId":op.client_id}));
     let result = tokio::select! {
@@ -231,12 +430,10 @@ pub(crate) async fn send_turn(
     };
     match result {
         Ok(page) => {
-            journal(&app, &state, None)
-                .await
-                .map_err(connection::read_failure)?;
-            Ok(json!({"page":page,"turn":op.turn_id}))
+            journal(&app, &state, None).await.map_err(failure)?;
+            Ok(json!({"page":page,"turn":op.turn_id,"created":created}))
         }
-        Err(message) => Err(connection::read_failure(message)),
+        Err(message) => Err(failure(message)),
     }
 }
 
@@ -251,6 +448,17 @@ async fn drive(
 ) -> Result<Value> {
     // Only a freshly prepared link can submit. Every retry below is read-only.
     let inbox = &track.codex;
+    #[cfg(target_os = "android")]
+    if client.saved {
+        let _ = inbox.alerts.set(crate::alerts::Alerts {
+            app: app.clone(),
+            profile: track.profile.clone(),
+            token: uuid::Uuid::new_v4().to_string(),
+        });
+        if let Some(alerts) = inbox.alerts.get() {
+            alerts.start().await;
+        }
+    }
     let mut run = track.agy.run();
     let first = match link {
         Some(Link::Agy(mut link)) => link.submit(op, events, &mut run).await,
@@ -284,6 +492,12 @@ async fn drive(
         )
     {
         journal(app, state, None).await?;
+    }
+    #[cfg(target_os = "android")]
+    if let (Some(alerts), Ok(page)) = (inbox.alerts.get(), &result) {
+        if let Some(kind) = crate::alerts::outcome(op, page) {
+            alerts.post(op, kind, &Value::Null).await;
+        }
     }
     result
 }

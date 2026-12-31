@@ -1,5 +1,17 @@
 // Each interactive link follows one turn. Only start() creates a turn.
 // Reconciliation uses server identities, never message text or timestamps.
+pub(crate) mod commands;
+mod create;
+mod fork;
+mod manage;
+pub(crate) mod media;
+mod permissions;
+pub(crate) mod queue;
+pub(crate) mod resources;
+pub(crate) use create::{NewThread, CREATE_UNKNOWN};
+pub(crate) use fork::{Fork, FORK_UNKNOWN};
+pub(crate) use manage::Change;
+pub(crate) use permissions::Permission;
 pub(crate) mod prompts;
 use super::*;
 use tauri::ipc::Channel;
@@ -35,7 +47,11 @@ impl Operation {
 }
 
 pub(crate) struct Link {
+    pub(crate) refs: Vec<resources::Resource>,
+    files: Vec<media::Media>,
     ws: Socket,
+    permission: Option<permissions::Mode>,
+    effective: Value,
     page: Value,
     early: std::collections::VecDeque<Value>,
 }
@@ -45,7 +61,7 @@ fn ready(thread: &Value) -> bool {
 }
 
 impl Client {
-    pub(crate) async fn attach(&self, op: &Operation, writing: bool) -> Result<Link> {
+    async fn codex_engine(&self) -> Result<Value> {
         if self.device["role"] != "operator" {
             return Err(NO_WRITE);
         }
@@ -63,11 +79,28 @@ impl Client {
                 })
             })
             .ok_or(NO_WRITE)?;
-        if let Some(s) = op.selection.as_ref().filter(|_| writing) {
-            if !models::available(Engine::Codex, engine) {
-                return Err("Codex 暂不支持选择模型，请刷新");
+        Ok(engine.clone())
+    }
+
+    pub(crate) async fn attach(&self, op: &Operation, writing: bool) -> Result<Link> {
+        self.attach_media(op, writing, vec![]).await
+    }
+    pub(crate) async fn attach_media(
+        &self,
+        op: &Operation,
+        writing: bool,
+        files: Vec<media::Media>,
+    ) -> Result<Link> {
+        let engine = self.codex_engine().await?;
+        let mut catalog = vec![];
+        if writing && (op.selection.is_some() || !files.is_empty()) {
+            if !models::available(Engine::Codex, &engine) {
+                return Err("Codex 暂不支持选择模型或发送附件，请刷新");
             }
-            s.validate(Engine::Codex, &self.fetch_models(Engine::Codex).await?)?;
+            catalog = self.fetch_models(Engine::Codex).await?;
+            if let Some(s) = &op.selection {
+                s.validate(Engine::Codex, &catalog)?;
+            }
         }
         timeout(DEADLINE, async {
             let mut ws = self.open_with_capabilities(ROUTE, true).await?;
@@ -90,8 +123,15 @@ impl Client {
             if writing && !ready(thread) {
                 return Err("会话正在运行或不接受输入，请稍后刷新");
             }
+            if !files.is_empty() {
+                models::validate_media(&catalog, op.selection.as_ref(), &result["model"], &files)?;
+            }
             Ok(Link {
+                refs: vec![],
+                files,
                 ws,
+                permission: None,
+                effective: permissions::effective(&result),
                 page: result["initialTurnsPage"].take(),
                 early,
             })
@@ -128,7 +168,7 @@ fn event(op: &Operation, msg: &Value) -> Option<Value> {
         "item/completed" if p["item"]["type"] == "agentMessage" => Some(
             json!({"type":"replace","id":p["item"]["id"].as_str()?,"text":p["item"]["text"].as_str()?}),
         ),
-        _ => None,
+        _ => runtime::live(method, p),
     }
 }
 
@@ -142,7 +182,10 @@ fn buffer(queue: &mut std::collections::VecDeque<Value>, op: &Operation, msg: Va
         || matches!(
             msg["method"].as_str(),
             Some(
-                "serverRequest/resolved"
+                "thread/settings/updated"
+                    | "serverRequest/resolved"
+                    | "turn/plan/updated"
+                    | "item/commandExecution/terminalInteraction"
                     | "item/started"
                     | "item/agentMessage/delta"
                     | "item/completed"
@@ -156,18 +199,29 @@ fn buffer(queue: &mut std::collections::VecDeque<Value>, op: &Operation, msg: Va
 
 impl Link {
     pub async fn start(&mut self, op: &mut Operation) -> Result<()> {
+        let mut input = Vec::new();
+        if !op.text.is_empty() {
+            input.push(json!({"type":"text","text":op.text}));
+        }
+        for file in std::mem::take(&mut self.files) {
+            input.push(serde_json::to_value(file).map_err(|_| REJECTED)?);
+        }
+        input.extend(self.refs.iter().map(resources::Resource::wire));
+        let mut params = op.with_model(json!({
+            "threadId":op.thread,"clientUserMessageId":op.client_id,
+            "input":input
+        }));
+        if let Some(mode) = self.permission.take() {
+            mode.apply(&mut params, false);
+            if self.effective["mode"] != json!(mode) {
+                self.effective = Value::Null;
+            }
+        }
         let ack = timeout(
             DEADLINE,
-            rpc_with_events(
-                &mut self.ws,
-                3,
-                "turn/start",
-                op.with_model(json!({
-                    "threadId":op.thread,"clientUserMessageId":op.client_id,
-                    "input":[{"type":"text","text":op.text}]
-                })),
-                |msg| buffer(&mut self.early, op, msg),
-            ),
+            rpc_with_events(&mut self.ws, 3, "turn/start", params, |msg| {
+                buffer(&mut self.early, op, msg)
+            }),
         )
         .await
         .map_err(|_| TIMEOUT)??;
@@ -209,6 +263,7 @@ impl Link {
             }
             let turn = op.identify(&self.page)?;
             if terminal(&turn["status"]) {
+                self.page["effectivePermission"] = self.effective.clone();
                 return Ok(self.page.take());
             }
             let items: Vec<_> = turn["items"]
@@ -218,9 +273,10 @@ impl Link {
                 .filter(|i| i["type"] == "agentMessage")
                 .map(|i| json!({"id":i["id"],"text":i["text"]}))
                 .collect();
-            let _ = channel.send(json!({"type":"snapshot","turn":op.turn_id,"items":items}));
+            let _ = channel.send(json!({"type":"snapshot","turn":op.turn_id,"items":items,"effective":self.effective}));
         } else {
-            let _ = channel.send(json!({"type":"accepted","turn":op.turn_id}));
+            let _ = channel
+                .send(json!({"type":"accepted","turn":op.turn_id,"effective":self.effective}));
         }
         let mut replies = inbox.subscribe();
         let mut prompts = prompts::Prompts::default();
@@ -253,6 +309,12 @@ impl Link {
                     }
                 }
             };
+            if msg["method"] == "thread/settings/updated" && msg["params"]["threadId"] == op.thread
+            {
+                self.effective = permissions::effective(&msg["params"]["threadSettings"]);
+                let _ = channel.send(json!({"type":"permission","effective":self.effective}));
+                continue;
+            }
             if msg.is_null() && prompts.waiting() {
                 idle.as_mut()
                     .reset(tokio::time::Instant::now() + Duration::from_secs(60));
@@ -263,10 +325,23 @@ impl Link {
                 if e["type"] == "ended" {
                     break;
                 }
+                #[cfg(target_os = "android")]
+                if let Some(alerts) = inbox.alerts.get() {
+                    let kind = match e["type"].as_str() {
+                        Some("prompt") if e["card"]["kind"] == "input" => Some("input"),
+                        Some("prompt") => Some("approval"),
+                        Some("resolved") if !prompts.waiting() => Some("clear"),
+                        _ => None,
+                    };
+                    if let Some(k) = kind {
+                        alerts.post(op, k, &msg["id"]).await;
+                    }
+                }
                 let _ = channel.send(e);
             }
         }
-        let page = self.snapshot(op).await?;
+        let mut page = self.snapshot(op).await?;
+        page["effectivePermission"] = self.effective.clone();
         let turn = op.identify(&page)?;
         if !terminal(&turn["status"]) {
             return Err(UNKNOWN);

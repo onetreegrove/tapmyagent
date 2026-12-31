@@ -16,7 +16,11 @@ const PERMISSIONS: &str = "item/permissions/requestApproval";
 const INPUT: &str = "item/tool/requestUserInput";
 
 #[derive(Default)]
-pub(crate) struct Inbox(Mutex<Option<mpsc::Sender<Reply>>>);
+pub(crate) struct Inbox {
+    replies: Mutex<Option<mpsc::Sender<Reply>>>,
+    #[cfg(target_os = "android")]
+    pub(crate) alerts: std::sync::OnceLock<crate::alerts::Alerts>,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,7 +41,7 @@ pub(super) struct Reply {
 impl Inbox {
     pub(super) fn subscribe(&self) -> mpsc::Receiver<Reply> {
         let (tx, rx) = mpsc::channel(4);
-        *self.0.lock().unwrap() = Some(tx);
+        *self.replies.lock().unwrap() = Some(tx);
         rx
     }
 }
@@ -54,7 +58,7 @@ pub(crate) async fn answer_codex(
         .ok_or(STALE)?;
     track
         .codex
-        .0
+        .replies
         .lock()
         .unwrap()
         .as_ref()
@@ -564,7 +568,7 @@ mod tests {
             assert_eq!(offer["type"], "steer");
             let (done, ack) = oneshot::channel();
             inbox
-                .0
+                .replies
                 .lock()
                 .unwrap()
                 .as_ref()

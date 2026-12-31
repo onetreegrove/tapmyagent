@@ -1,4 +1,6 @@
+mod alerts;
 mod connection;
+mod local;
 mod turn;
 use connection::profiles::Profiles;
 use connection::{Client, Result};
@@ -10,6 +12,26 @@ type Session = Mutex<Profiles>;
 fn android(app: &tauri::AppHandle) -> tauri::State<'_, tauri::plugin::PluginHandle<tauri::Wry>> {
     use tauri::Manager;
     app.state()
+}
+
+#[tauri::command]
+async fn open_web(_app: tauri::AppHandle, href: String) -> Result<()> {
+    let url = url::Url::parse(&href).map_err(|_| "无效的网页链接")?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || href.len() > 4096
+    {
+        return Err("只支持普通网页链接");
+    }
+    #[cfg(target_os = "android")]
+    return android(&_app)
+        .run_mobile_plugin_async::<()>("openWeb", serde_json::json!({"url":url.as_str()}))
+        .await
+        .map_err(|_| "没有可用的浏览器");
+    #[cfg(not(target_os = "android"))]
+    Err("请复制链接到浏览器打开")
 }
 
 #[tauri::command]
@@ -105,6 +127,11 @@ async fn disconnect(
     let mut guard = state.lock().await;
     guard.check(profile.as_deref())?;
     let mut next = guard.clone();
+    #[cfg(target_os = "android")]
+    if let Some(id) = profile.as_deref() {
+        alerts::disable(&_app, id).await?;
+        local::remove(&_app, id).await?;
+    }
     next.remove_current();
     next.persist(&_app).await?;
     *guard = next;
@@ -156,6 +183,76 @@ async fn project_read(
 }
 
 #[tauri::command]
+async fn share_file(
+    _app: tauri::AppHandle,
+    state: tauri::State<'_, Session>,
+    profile: String,
+    engine: connection::Engine,
+    thread: String,
+    path: String,
+    data: String,
+) -> std::result::Result<(), Value> {
+    let client = state
+        .lock()
+        .await
+        .client(&profile)
+        .map_err(connection::read_failure)?;
+    let file = client
+        .project(engine, thread, connection::project::Query::File { path })
+        .await
+        .map_err(connection::read_failure)?;
+    if file["data"] != data {
+        return Err(connection::read_failure(
+            "文件内容已变化，请重新预览后再分享",
+        ));
+    }
+    let session = state.lock().await;
+    session
+        .check(Some(&profile))
+        .map_err(connection::read_failure)?;
+    #[cfg(target_os = "android")]
+    return android(&_app)
+        .run_mobile_plugin_async::<()>("shareFile", file)
+        .await
+        .map_err(|_| connection::read_failure("无法打开系统分享"));
+    #[cfg(not(target_os = "android"))]
+    Err(connection::read_failure("仅支持 Android 分享"))
+}
+
+#[tauri::command]
+async fn thread_directory(
+    state: tauri::State<'_, Session>,
+    profile: String,
+    request: connection::directory::Directory,
+) -> std::result::Result<Value, Value> {
+    let client = state
+        .lock()
+        .await
+        .client(&profile)
+        .map_err(connection::read_failure)?;
+    client
+        .directory(request)
+        .await
+        .map_err(connection::read_failure)
+}
+
+#[tauri::command]
+async fn codex_projects(
+    state: tauri::State<'_, Session>,
+    profile: String,
+) -> std::result::Result<Vec<Value>, Value> {
+    let client = state
+        .lock()
+        .await
+        .client(&profile)
+        .map_err(connection::read_failure)?;
+    client
+        .codex_projects()
+        .await
+        .map_err(connection::read_failure)
+}
+
+#[tauri::command]
 async fn list_models(
     state: tauri::State<'_, Session>,
     profile: String,
@@ -184,6 +281,16 @@ async fn running_tasks(
         .client(&profile)
         .map_err(connection::read_failure)?;
     client.tasks(engine).await.map_err(connection::read_failure)
+}
+
+#[tauri::command]
+async fn fork_source(
+    state: tauri::State<'_, Session>,
+    profile: String,
+    thread: String,
+) -> Result<Option<String>> {
+    let client = state.lock().await.client(&profile)?;
+    client.fork_source(&thread).await
 }
 
 #[tauri::command]
@@ -220,6 +327,7 @@ pub fn run() {
     );
     builder
         .manage(Session::default())
+        .manage(connection::search::Searches::default())
         .manage(turn::Writer::default())
         .invoke_handler(tauri::generate_handler![
             connection::codex::prompts::answer_codex,
@@ -227,14 +335,33 @@ pub fn run() {
             turn::send_turn,
             turn::pause_turn,
             turn::dismiss_turn,
+            open_web,
             copy_code,
             pair,
             browse,
+            connection::codex::resources::input_resources,
+            connection::account::account_action,
+            connection::plugins::plugin_action,
             project_read,
+            share_file,
+            connection::search::search_threads,
+            connection::search::stop_search,
+            thread_directory,
+            turn::change_thread,
+            turn::codex_command,
+            connection::codex::queue::thread_queue,
+            turn::permission_options,
+            turn::fork_thread,
+            fork_source,
+            codex_projects,
             list_models,
             running_tasks,
             switch_gateway,
             disconnect,
+            alerts::alert_settings,
+            alerts::take_alert,
+            connection::tasks::alert_thread,
+            local::local_data,
             session_info
         ])
         .run(tauri::generate_context!())

@@ -15,7 +15,7 @@ fn millis(time: std::io::Result<SystemTime>) -> u64 {
         .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_millis() as u64)
 }
-fn open_file(root: &Path, path: &Path, content: bool) -> Result<Value> {
+pub(crate) fn open_file(root: &Path, path: &Path, content: bool) -> Result<Value> {
     ensure!(root.is_absolute() && within(root, path) && !root.symlink_metadata()?.is_symlink());
     let base = root.canonicalize()?;
     ensure!(

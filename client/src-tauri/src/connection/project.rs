@@ -9,13 +9,50 @@ const INVALID: &str = "项目响应不完整，请重试";
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub(crate) enum Query {
+    Runtime { cursor: Option<String> },
+    Agents,
+    Terminals,
+    Slash { query: String },
+    File { path: String },
     Paths { query: String },
     Changes { cursor: Option<String> },
 }
 
-fn clean(s: &str) -> bool {
+pub(super) fn clean(s: &str) -> bool {
     !s.chars()
         .any(|c| c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+}
+
+const LIMIT: u64 = 8 * 1024 * 1024;
+fn file_result(path: &str, v: Value) -> Result<Value> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let raw = v["dataBase64"]
+        .as_str()
+        .filter(|s| s.len() <= 11_184_812)
+        .ok_or(INVALID)?;
+    let bytes = STANDARD.decode(raw).map_err(|_| INVALID)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("文件超过预览限制 8 MiB");
+    }
+    let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else if bytes.starts_with(&[255, 216, 255]) {
+        "image/jpeg"
+    } else if bytes.starts_with(b"GIF89a") || bytes.starts_with(b"GIF87a") {
+        "image/gif"
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        "image/webp"
+    } else if !bytes.contains(&0) && std::str::from_utf8(&bytes).is_ok() {
+        "text/plain"
+    } else {
+        "application/octet-stream"
+    };
+    let name = path
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty() && !s.starts_with('.') && s.len() <= 240)
+        .ok_or(INVALID)?;
+    Ok(json!({"name":name,"mime":mime,"size":bytes.len(),"data":raw}))
 }
 
 fn paths(response: &Value, root: Option<&str>) -> Result<Value> {
@@ -63,7 +100,7 @@ fn changes(engine: Engine, page: &Value) -> Result<Value> {
     let mut rows = Vec::new();
     let mut remaining = 256 * 1024usize;
     let mut partial = false;
-    let mut push = |file: &Value, label: String| {
+    let mut push = |file: &Value, label: String, turn: Option<&str>| {
         let Some(path) = file["path"]
             .as_str()
             .filter(|s| !s.is_empty() && s.len() <= 4096)
@@ -86,7 +123,7 @@ fn changes(engine: Engine, page: &Value) -> Result<Value> {
         let dest = file["kind"]["move_path"]
             .as_str()
             .filter(|s| s.len() <= 4096);
-        rows.push(json!({"path":path,"label":label,"diff":diff,"destination":dest}));
+        rows.push(json!({"turn":turn,"path":path,"label":label,"diff":diff,"destination":dest}));
     };
     let data = page["data"].as_array().ok_or(INVALID)?;
     for row in data {
@@ -95,7 +132,7 @@ fn changes(engine: Engine, page: &Value) -> Result<Value> {
                 .as_str()
                 .filter(|v| v.len() < 512)
                 .unwrap_or("文件变更");
-            push(row, label.to_owned());
+            push(row, label.to_owned(), None);
             continue;
         }
         for item in row["items"].as_array().ok_or(INVALID)? {
@@ -121,6 +158,7 @@ fn changes(engine: Engine, page: &Value) -> Result<Value> {
                             .collect::<String>(),
                         kind
                     ),
+                    row["id"].as_str(),
                 );
             }
         }
@@ -142,6 +180,15 @@ impl Client {
             return Err(UNAVAILABLE);
         }
         let cap = match (&request, engine) {
+            (Query::Terminals, Engine::Agy) => return Err(UNAVAILABLE),
+            (Query::Terminals | Query::Runtime { .. } | Query::Agents, Engine::Codex) => {
+                "runtime.full"
+            }
+            (Query::Runtime { .. } | Query::Agents, Engine::Agy) => "desktop.inspect",
+            (Query::Slash { .. }, Engine::Agy) => "input.slashSkills",
+            (Query::Slash { .. }, _) => return Err(UNAVAILABLE),
+            (Query::File { .. }, Engine::Codex) => "activity.file",
+            (Query::File { .. }, Engine::Agy) => "desktop.files",
             (Query::Paths { .. }, Engine::Codex) => "input.files",
             (Query::Paths { .. }, Engine::Agy) => "input.paths",
             (Query::Changes { .. }, Engine::Codex) => "runtime.full",
@@ -162,6 +209,66 @@ impl Client {
             return Err(UNAVAILABLE);
         }
         match request {
+            Query::Runtime { cursor } => self.runtime(engine, &thread, cursor).await,
+            Query::Agents => self.agents(engine, &thread).await,
+            Query::Terminals => self.terminals(&thread).await,
+            Query::Slash { query } => {
+                if query.encode_utf16().count() > 128 || !clean(&query) || query.contains('/') {
+                    return Err(INVALID);
+                }
+                let page = self
+                    .call(
+                        AGY,
+                        "input/slashSkills",
+                        json!({"threadId":thread,"query":query}),
+                    )
+                    .await?;
+                Ok(Value::Array(
+                    page["data"]
+                        .as_array()
+                        .ok_or(INVALID)?
+                        .iter()
+                        .filter_map(|v| v["name"].as_str())
+                        .filter(|v| !v.is_empty() && v.len() <= 256 && clean(v) && !v.contains('/'))
+                        .take(24)
+                        .map(|v| json!(format!("/{v}")))
+                        .collect(),
+                ))
+            }
+            Query::File { path } => {
+                if path.is_empty()
+                    || path.len() > 4096
+                    || !clean(&path)
+                    || path.contains('\\')
+                    || path.split('/').any(|p| p == "..")
+                {
+                    return Err("文件路径无效");
+                }
+                let result = if engine == Engine::Codex {
+                    self.call(
+                        CODEX,
+                        "activity/file",
+                        json!({"threadId":thread,"path":path}),
+                    )
+                    .await?
+                } else {
+                    let target = if path.starts_with('/') {
+                        path.clone()
+                    } else {
+                        format!("/__agy_project__/{path}")
+                    };
+                    let params = json!({"threadId":thread,"path":target});
+                    let meta = self.call(AGY, "fs/getMetadata", params.clone()).await?;
+                    if meta["isFile"] != true
+                        || meta["isSymlink"] != false
+                        || meta["sizeBytes"].as_u64().is_none_or(|n| n > LIMIT)
+                    {
+                        return Err("文件不可预览或超过 8 MiB");
+                    }
+                    self.call(AGY, "fs/readFile", params).await?
+                };
+                file_result(&path, result)
+            }
             Query::Paths { query } => {
                 if query.trim().is_empty() || query.encode_utf16().count() > 128 || !clean(&query) {
                     return Err("请输入 1 到 128 个字符");
@@ -253,5 +360,24 @@ mod tests {
         assert_eq!(result["partial"], true);
         let old = changes(Engine::Agy, &json!({"data":[{"path":"a","title":"摘要"}]})).unwrap();
         assert!(old["rows"][0]["diff"].is_null());
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+    #[test]
+    fn preview_uses_content_and_never_trusts_the_file_extension() {
+        let data = json!({"dataBase64":"SGk="});
+        assert_eq!(
+            file_result("a/b.png", data.clone()).unwrap()["mime"],
+            "text/plain"
+        );
+        assert!(file_result("p/.hidden", data).is_err());
+        assert!(file_result("a", json!({"dataBase64":"!"})).is_err());
+        assert_eq!(
+            file_result("a.txt", json!({"dataBase64":"iVBORw0KGgo="})).unwrap()["mime"],
+            "image/png"
+        );
     }
 }

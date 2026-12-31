@@ -98,3 +98,44 @@ mod tests {
         assert_eq!(scan.add(first), Err(INVALID));
     }
 }
+
+// A notification is a navigation hint, not a source of authorization,
+// task state, or a reusable approval. Query the selected gateway again.
+#[tauri::command]
+pub(crate) async fn alert_thread(
+    state: tauri::State<'_, crate::Session>,
+    profile: String,
+    engine: Engine,
+    thread: String,
+) -> std::result::Result<Value, Value> {
+    let client = state.lock().await.client(&profile).map_err(read_failure)?;
+    if !client.saved
+        || client.device["role"] != "operator"
+        || thread.trim().is_empty()
+        || thread.len() > 128
+    {
+        return Err(read_failure(DENIED));
+    }
+    let route = match engine {
+        Engine::Codex => "/engines/codex",
+        Engine::Agy => "/engines/agy",
+    };
+    let result = client
+        .call(
+            route,
+            "thread/list",
+            json!({"archived":false,"includedThreadIds":[thread],"limit":1}),
+        )
+        .await
+        .map_err(read_failure)?;
+    let row = result["data"]
+        .as_array()
+        .and_then(|a| {
+            a.iter()
+                .find(|v| v["id"] == thread && v["archived"] != true)
+        })
+        .ok_or_else(|| read_failure("任务已归档或无法访问，请在会话列表核对"))?;
+    Ok(
+        json!({"id":thread,"name":row["name"],"preview":row["preview"],"cwd":row["cwd"],"status":row["status"],"canAcceptDirectInput":row["canAcceptDirectInput"]}),
+    )
+}

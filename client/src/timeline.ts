@@ -1,20 +1,28 @@
 // The wire order is newest first. Keep only displayable text in memory.
 type Snapshot = {
+  effectivePermission?: import("./permissions").Effective | null;
   desktopModel?: string | null;
   stoppedByHook?: boolean;
   inputRevision?: string | null;
   historyPartial?: boolean;
 };
 export type Page<T> = Snapshot & { data: T[]; nextCursor?: string | null };
-export type Msg = { key: string; user: boolean; text: string };
+export type Msg = { key: string; itemId?: string; user: boolean; text: string };
 type Item = {
+  id?: string;
   clientId?: string;
   type: string;
   text?: string;
-  content?: { text?: string }[];
+  content?: { type?: string; text?: string }[];
 };
 export type Turn = { status?: string; id: string; items?: Item[] };
-type Row = { status?: string; clientId?: string; id: string; messages: Msg[] };
+type Row = {
+  attachments?: number;
+  status?: string;
+  clientId?: string;
+  id: string;
+  messages: Msg[];
+};
 export type Timeline = Snapshot & { rows: Row[]; cursor?: string };
 
 export function distinct<T extends { id: string }>(rows: T[]): T[] {
@@ -32,6 +40,15 @@ export function decode(page: Page<Turn>): Timeline {
     .map(({ id, status, items }) => ({
       status,
       id,
+      attachments: items?.reduce(
+        (n, item) =>
+          item.type === "userMessage"
+            ? n +
+              (item.content?.filter((c) => c.type && c.type !== "text")
+                .length ?? 0)
+            : n,
+        0,
+      ),
       clientId: items?.find((i) => i.type === "userMessage")?.clientId,
       messages: (items ?? []).flatMap((item, index) => {
         const user = item.type === "userMessage";
@@ -43,8 +60,24 @@ export function decode(page: Page<Turn>): Timeline {
           : item.type === "agentMessage"
             ? item.text
             : undefined;
+        const media = user
+          ? item.content?.filter((c) =>
+              ["image", "localImage", "audio", "localAudio"].includes(
+                c.type ?? "",
+              ),
+            )
+          : [];
+        if (!text && media?.length)
+          return [
+            {
+              key: id + ":" + index,
+              itemId: item.id,
+              user,
+              text: "附件 · " + media.length + " 个",
+            },
+          ];
         return typeof text === "string" && text
-          ? [{ key: id + ":" + index, user, text }]
+          ? [{ key: id + ":" + index, itemId: item.id, user, text }]
           : [];
       }),
     }));
@@ -95,4 +128,26 @@ export async function catchUp(
     recent = prepend(recent, await read(recent.cursor));
   }
   return update(current, recent);
+}
+
+// Locate the exact public item, even when a task has several messages in one turn.
+// Never fall back to matching text or an unrelated conversation.
+export async function locateTurn(
+  page: Timeline,
+  turnId: string,
+  itemId: string | undefined,
+  older: (cursor: string) => Promise<Timeline>,
+) {
+  const seen = new Set<string>();
+  let row = page.rows.find((t) => t.id === turnId);
+  while (!row && page.cursor && !seen.has(page.cursor)) {
+    seen.add(page.cursor);
+    page = prepend(page, await older(page.cursor));
+    row = page.rows.find((t) => t.id === turnId);
+  }
+  const message = itemId
+    ? row?.messages.find((m) => m.itemId === itemId)
+    : row?.messages[0];
+  if (!message) throw Error("未能定位原消息，请重新搜索");
+  return { page, key: message.key };
 }

@@ -49,8 +49,8 @@ fn enabled(list: &Option<Vec<String>>, id: &str, default: bool) -> bool {
 fn codex_description(shared: &std::path::Path) -> Value {
     let availability = if codex::socket(shared).is_ok() {
         json!({"status":"online","capabilities":[
- "thread.list","thread.create","runtime.full","model.select","account.read",
- "input.files","input.apps","input.plugins","input.skills","thread.shell","thread.goal","thread.review","thread.compact"]})
+ "thread.list","thread.create","runtime.full","model.select","account.read","account.manage","account.credits","plugins.read","plugins.manage",
+ "activity.file","input.files","input.apps","input.plugins","input.skills","thread.shell","thread.goal","thread.review","thread.compact"]})
     } else {
         offline()
     };

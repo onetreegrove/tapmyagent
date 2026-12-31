@@ -6,6 +6,11 @@ export type Thread = {
   status?: { type: string; activeFlags?: string[] };
   updatedAt?: number;
   cwd?: string;
+  projectId?: string | null;
+  projectKey?: string;
+  projectName?: string;
+  archived?: boolean;
+  forkedFromId?: string | null;
 };
 export type Engine = {
   id: string;

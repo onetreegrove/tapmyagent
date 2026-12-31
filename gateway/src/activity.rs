@@ -547,6 +547,40 @@ impl Index {
         self.scan.as_mut().unwrap().batch(tx).await
     }
 }
+// Only registered for the operator-only Codex route. Resolve the root from
+// the engine for every read, never from an absolute path supplied by a client.
+async fn project_file(tx: &Tx, p: &V) -> Result<V> {
+    let thread = strval(&p["threadId"]);
+    let path = strval(&p["path"]);
+    ensure!(!thread.is_empty() && thread.len() <= 128 && !path.is_empty() && path.len() <= 4096);
+    let page = read(
+        tx,
+        "thread/list",
+        json!({"archived":false,"includedThreadIds":[thread],"limit":1}),
+    )
+    .await?;
+    let t = page["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == thread && r["archived"] != true)
+        .context("会话不可用")?;
+    let root = std::path::PathBuf::from(strval(&t["cwd"]));
+    let file = root.join(path);
+    tokio::task::spawn_blocking(move || {
+        let meta = crate::desktop::open_file(&root, &file, false)?;
+        ensure!(
+            meta["sizeBytes"]
+                .as_u64()
+                .is_some_and(|v| v <= 8 * 1024 * 1024)
+        );
+        let body = crate::desktop::open_file(&root, &file, true)?;
+        ensure!(strval(&body["dataBase64"]).len() <= 11_184_812);
+        Ok(body)
+    })
+    .await?
+}
+
 pub async fn serve(native: bool, codex: bool, mut inbox: mpsc::Receiver<V>, out: Tx) {
     let mut index = Index::default();
     while let Some(first) = inbox.recv().await {
@@ -564,14 +598,21 @@ pub async fn serve(native: bool, codex: bool, mut inbox: mpsc::Receiver<V>, out:
             if refresh && refreshed[slot] {
                 q["params"]["refresh"] = json!(false);
             }
-            let result = index.request(&out, native, &q).await;
+            let file = codex && q["method"] == "activity/file";
+            let result = if file {
+                project_file(&out, &q["params"]).await
+            } else {
+                index.request(&out, native, &q).await
+            };
             if refresh && result.is_ok() {
                 refreshed[slot] = true
             }
             let reply = match result {
                 Ok(result) => json!({"id":q["id"],"result":result}),
                 Err(e) => {
-                    let message = if codex {
+                    let message = if file {
+                        "文件不可读取，请检查项目范围、文件类型及大小".into()
+                    } else if codex {
                         "无法读取会话目录，请刷新重试".into()
                     } else {
                         e.to_string()
@@ -688,6 +729,50 @@ mod tests {
         assert!(index.request(&out, true, &more).await.is_err());
         drop(out);
         fixture.await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::*;
+    use std::{fs, os::unix::fs::symlink};
+    #[tokio::test]
+    async fn file_lookup_uses_the_actual_thread_and_rejects_links_and_parent_paths() -> Result<()> {
+        let tmp = std::env::temp_dir().canonicalize()?.join(fresh());
+        let root = tmp.join("project");
+        fs::create_dir_all(&root)?;
+        fs::write(root.join("ok.txt"), "ok")?;
+        fs::write(tmp.join("outside.txt"), "outside")?;
+        fs::write(root.join(".private"), "private")?;
+        symlink(tmp.join("outside.txt"), root.join("alias"))?;
+        fs::hard_link(tmp.join("outside.txt"), root.join("hard"))?;
+        let (tx, mut rx) = mpsc::channel(2);
+        let dir = root.clone();
+        let server = tokio::spawn(async move {
+            while let Some(Event::Read(req, sender)) = rx.recv().await {
+                assert_eq!(req["method"], "thread/list");
+                assert_eq!(req["params"]["archived"], false);
+                let _ = sender.send(json!({"data":[{"id":"real","cwd":dir}]}));
+            }
+        });
+        for (id, path, ok) in [
+            ("real", "ok.txt", true),
+            ("other", "ok.txt", false),
+            ("real", "../outside.txt", false),
+            ("real", "alias", false),
+            ("real", "hard", false),
+            ("real", ".private", false),
+        ] {
+            let v = project_file(&tx, &json!({"threadId":id,"path":path,"cwd":tmp})).await;
+            assert_eq!(v.is_ok(), ok);
+            if ok {
+                assert_eq!(v?["dataBase64"], "b2s=")
+            }
+        }
+        drop(tx);
+        server.await?;
+        fs::remove_dir_all(tmp)?;
         Ok(())
     }
 }

@@ -4,7 +4,7 @@ import { key, useTurn } from "./useTurn";
 // A single journaled sender, plus independent subscriptions for tasks
 // explicitly opened by the user. Never subscribe just to populate the list.
 export function useTracks(...args: Parameters<typeof useTurn>) {
-  const [target] = args;
+  const [target, nearEnd, scroll, finish, revoke] = args;
   const primary = useTurn(...args);
   type Track = typeof primary;
   const observers = shallowReactive(new Map<string, Track>());
@@ -15,7 +15,7 @@ export function useTracks(...args: Parameters<typeof useTurn>) {
   const tracking = computed(() =>
     all.value.flatMap((t) => {
       const op = t.operation.value;
-      return op
+      return op?.thread
         ? [{ op, running: t.running.value, prompts: t.prompts.value }]
         : [];
     }),
@@ -23,7 +23,14 @@ export function useTracks(...args: Parameters<typeof useTurn>) {
   async function observe(id: string) {
     const k = key(target());
     if (!id || primary.visible.value || observers.has(k)) return;
-    const track = useTurn(...args);
+    const track = useTurn(
+      target,
+      nearEnd,
+      scroll,
+      finish,
+      revoke,
+      primary.permissions,
+    );
     observers.set(k, track);
     last.value = undefined;
     try {
@@ -70,6 +77,9 @@ export function useTracks(...args: Parameters<typeof useTurn>) {
     activeTicket: computed(() => current.value.activeTicket.value),
     controlNote: computed(() => current.value.controlNote.value),
     answering: computed(() => current.value.answering.value),
+    activity: computed(() =>
+      current.value.visible.value ? current.value.activity.value : [],
+    ),
     replies: computed(() => current.value.replies.value),
     status: computed(() => current.value.status.value),
     feedback: computed(() => result.value.feedback.value),

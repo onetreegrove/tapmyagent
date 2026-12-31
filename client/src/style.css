@@ -141,6 +141,13 @@ textarea {
   padding: 8px 10px;
   color: #73847f;
 }
+.new-thread {
+  color: #155c51;
+  background: #e0efe9;
+  font-weight: 600;
+  min-height: 40px;
+  padding: 6px 10px;
+}
 nav,
 main {
   overflow: auto;
@@ -321,16 +328,28 @@ body {
 
 dialog {
   width: min(440px, 94vw);
-  max-height: calc(var(--screen, 100dvh) - 32px);
+  --sheet-top: max(16px, calc((var(--screen, 100dvh) - 560px) / 2));
+  max-height: calc(var(--screen, 100dvh) - var(--sheet-top) - 16px);
+  overflow: auto;
+  overscroll-behavior: contain;
   top: 0;
   bottom: auto;
-  margin: max(16px, calc((var(--screen, 100dvh) - 560px) / 2)) auto 0;
+  margin: var(--sheet-top) auto 0;
   color: inherit;
   border: 0;
   box-shadow: 0 15px 70px #0b352d30;
   border-radius: 18px;
   padding: 26px;
   overflow-wrap: anywhere;
+}
+dialog input:is([type="password"], [type="search"], :not([type])),
+dialog select {
+  display: block;
+  width: 100%;
+  margin: 6px 0 12px;
+  padding: 10px;
+  background: #f2f6f5;
+  border-radius: 8px;
 }
 dialog::backdrop,
 .shade {
@@ -721,4 +740,103 @@ dialog.diff-sheet {
 }
 .remove-current:hover {
   background: #f5dfdc;
+}
+
+.mine.branchable {
+  position: relative;
+  max-width: min(85%, calc(100% - 42px));
+}
+.branch-here {
+  position: absolute;
+  right: 100%;
+  top: 0;
+  width: 42px;
+  height: 42px;
+  justify-content: center;
+  color: #52776e;
+}
+.branch-origin {
+  justify-content: flex-start;
+}
+.branch-origin div {
+  min-width: 0;
+}
+.branch-origin span {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+}
+.permission-button {
+  color: #155c51;
+  font-size: 13px;
+  gap: 5px;
+  min-height: 42px;
+}
+footer .permission-button {
+  max-width: 36%;
+}
+.permission-button span {
+  margin: 0;
+  color: inherit;
+  font-size: 13px;
+}
+.permission-button.danger,
+.access-warning {
+  color: #a93624;
+  background: #fff0e9;
+}
+.access-warning {
+  padding: 6px 12px;
+  font-size: 13px;
+  text-align: center;
+}
+@container (max-width: 420px) {
+  footer:has(.permission-button) button {
+    min-width: 38px;
+    padding-inline: 4px;
+  }
+  footer:has(.permission-button) .model-button {
+    justify-content: center;
+  }
+  footer:has(.permission-button) .model-button.specified {
+    background: #dceee6;
+  }
+  footer .permission-button {
+    max-width: calc(100% - 210px);
+    font-size: 12px;
+  }
+  footer .permission-button span {
+    white-space: normal;
+    line-height: 1.25;
+    text-align: center;
+    text-wrap: balance;
+    font-size: 12px;
+  }
+  footer:has(.permission-button) .model-button span,
+  footer:has(.permission-button) .model-button svg:last-child {
+    display: none;
+  }
+}
+.queue-open {
+  align-self: center;
+  flex: none;
+  min-height: 42px;
+  color: #155c51;
+  font-size: 13px;
+}
+.resource-chips {
+  padding: 4px 14px;
+  flex: none;
+  max-height: 92px;
+  overflow: auto;
+}
+.resource-chips button {
+  color: #155c51;
+  background: #e7f4ee;
+  gap: 5px;
+}
+.resource-chips svg {
+  width: 14px;
 }

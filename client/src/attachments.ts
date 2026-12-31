@@ -1,0 +1,62 @@
+const MiB = 1024 * 1024;
+export type Attachment = { name: string; url: string; type: "image" | "audio" };
+const types = new Map([
+  ["image/png", "png"],
+  ["image/jpeg", "jpg"],
+  ["image/gif", "gif"],
+  ["image/webp", "webp"],
+  ["audio/mpeg", "mp3"],
+  ["audio/wav", "wav"],
+  ["audio/x-wav", "wav"],
+  ["audio/mp4", "m4a"],
+  ["audio/ogg", "ogg"],
+  ["audio/webm", "webm"],
+]);
+export const accept = [...types.keys()].join(",");
+export function checkFiles(existing: Attachment[], files: File[]) {
+  if (files.length + existing.length > 8) throw Error("一次最多选择 8 个附件");
+  let size = existing.reduce((n, a) => n + a.url.length, 0);
+  for (const f of files) {
+    if (!types.has(f.type))
+      throw Error(
+        "仅支持 PNG、JPEG、GIF、WebP 和 MP3、WAV、M4A、OGG、WebM 音频",
+      );
+    if (!f.size || f.size > 16 * MiB)
+      throw Error("附件不能为空，单个最大 16 MiB");
+    size += 4 * Math.ceil(f.size / 3) + 64;
+    if (size > 40 * MiB)
+      throw Error("编码后附件合计不能超过 40 MiB，请减少附件");
+  }
+}
+export async function prepare(existing: Attachment[], files: File[]) {
+  checkFiles(existing, files);
+  const next = existing.slice();
+  for (const file of files) {
+    const url = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = reader.onabort = () =>
+        reject(Error("无法读取附件，请重新选择"));
+      reader.readAsDataURL(file);
+    });
+    if (!url.startsWith("data:" + file.type + ";base64,"))
+      throw Error("文件类型与所选内容不符");
+    if (file.type.startsWith("image/")) {
+      const preview = new Image();
+      preview.src = url;
+      try {
+        await preview.decode();
+      } catch {
+        throw Error("无法解码图片，请检查格式或重新选择");
+      }
+      if (!preview.naturalHeight || !preview.naturalWidth)
+        throw Error("无效图片");
+    }
+    next.push({
+      name: file.name,
+      type: file.type.startsWith("image/") ? "image" : "audio",
+      url,
+    });
+  }
+  return next;
+}

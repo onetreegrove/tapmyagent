@@ -1,5 +1,6 @@
 //! Read only the public fields of the verified Antigravity desktop layout.
 mod details;
+pub(crate) use details::open_file;
 mod input;
 mod quota;
 mod wire;

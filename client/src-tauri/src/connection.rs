@@ -58,12 +58,17 @@ pub(super) fn read_failure(message: &str) -> Value {
 }
 
 use serde::{Deserialize, Serialize};
+pub(crate) mod account;
 pub(crate) mod agy;
 pub(crate) mod codex;
+pub(crate) mod directory;
 pub(crate) mod models;
+pub(crate) mod plugins;
 pub(crate) mod profiles;
 pub(crate) mod project;
-mod tasks;
+mod runtime;
+pub(crate) mod search;
+pub(crate) mod tasks;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -83,18 +88,32 @@ pub(crate) struct Operation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<models::Selection>,
     pub thread: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub attachment_count: usize,
     pub text: String,
     pub client_id: String,
     pub turn_id: Option<String>,
 }
 
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
 impl Operation {
+    pub(crate) fn valid_text(text: &str) -> bool {
+        !text.trim().is_empty() && text.len() <= 64 * 1024
+    }
     pub fn new(engine: Engine, thread: String, text: String) -> Result<Self> {
-        if text.trim().is_empty()
-            || text.len() > 64 * 1024
-            || thread.is_empty()
-            || thread.len() > 128
-        {
+        Self::compose(engine, thread, text, 0)
+    }
+    pub fn compose(
+        engine: Engine,
+        thread: String,
+        text: String,
+        attachment_count: usize,
+    ) -> Result<Self> {
+        let media_only = attachment_count > 0 && engine == Engine::Codex && text.is_empty();
+        if (!media_only && !Self::valid_text(&text)) || thread.is_empty() || thread.len() > 128 {
             return Err("请填写有效的会话和文本，最多 64 KiB");
         }
         if engine == Engine::Agy
@@ -104,6 +123,7 @@ impl Operation {
         }
         Ok(Self {
             engine,
+            attachment_count,
             revision: None,
             selection: None,
             thread,
@@ -588,6 +608,41 @@ mod tests {
             .unwrap()
             .iter()
             .any(|t| t["id"] == "one"));
+        // Exercise the real gateway's snapshot and public message search
+        // with a read-only AGY device. No Codex route or account is needed.
+        for archived in [false, true] {
+            let directory = c
+                .directory(directory::Directory {
+                    engine: Engine::Agy,
+                    archived,
+                    zone_id: "UTC".into(),
+                    day_starts: [400, 300, 200, 100],
+                })
+                .await
+                .unwrap();
+            let rows = directory["data"].as_array().unwrap();
+            if archived {
+                assert!(rows.is_empty());
+            } else {
+                assert_eq!(rows[0]["id"], "one");
+                assert!(rows[0]["projectKey"].is_string());
+                assert!(rows[0].get("turns").is_none());
+            }
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let events = tauri::ipc::Channel::new(move |body| {
+            tx.send(body.deserialize::<Value>().unwrap()).unwrap();
+            Ok(())
+        });
+        let query=serde_json::from_value(json!({"key":"read","engines":["agy"],"query":"answer","text":true,"running":false,"archived":false})).unwrap();
+        c.search_engine(Engine::Agy, &query, &events).await.unwrap();
+        let batch = rx.try_recv().unwrap();
+        assert_eq!(batch["hits"][0]["id"], "one");
+        assert!(batch["hits"][0]["turnId"].is_string());
+        assert!(batch["hits"][0]["snippet"]
+            .as_str()
+            .unwrap()
+            .contains("answer"));
         // Same thread ID, different certificates, roles and histories.
         let other = format!("wss://127.0.0.1:{}", var("TEST_OTHER_PORT"));
         let code = var("TEST_OTHER_PAIR");

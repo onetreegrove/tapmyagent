@@ -2,6 +2,7 @@
 import { ref, onMounted, computed } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { X, RefreshCw } from "lucide-vue-next";
+import { groups } from "./runtime";
 import DiffBlock from "./DiffBlock.vue";
 import { literal, type Change, type ChangePage } from "./project";
 const props = defineProps<{
@@ -95,21 +96,28 @@ onMounted(() => load());
     v-model="query"
   />
   <p v-if="partial">部分变更超出显示上限，请在 Mac 核对。</p>
-  <details
-    v-for="row in filtered"
-    :key="rows.indexOf(row)"
-    @toggle="toggle(row, $event)"
-  >
-    <summary>
-      {{ literal(row.path)
-      }}<template v-if="row.destination">
-        → {{ literal(row.destination) }}</template
-      >
-      <div>{{ literal(row.label) }}{{ row.diff ? "" : " · 仅摘要" }}</div>
-    </summary>
-    <DiffBlock v-if="row.diff && expanded.has(row)" :text="row.diff" />
-    <p v-if="!row.diff">没有可展示的差异正文，请在 Mac 核对。</p>
-  </details>
+  <section v-for="group in groups(filtered)" :key="group.turn">
+    <p class="totals">
+      {{ group.turn ? "轮次 " + group.turn : "最近文件" }} ·
+      {{ group.files.size }} 个文件 · +{{ group.plus }} −{{ group.minus
+      }}{{ group.missing ? " · " + group.missing + " 条仅摘要" : "" }}
+    </p>
+    <details
+      v-for="row in group.rows"
+      :key="rows.indexOf(row)"
+      @toggle="toggle(row, $event)"
+    >
+      <summary>
+        {{ literal(row.path)
+        }}<template v-if="row.destination">
+          → {{ literal(row.destination) }}</template
+        >
+        <div>{{ literal(row.label) }}{{ row.diff ? "" : " · 仅摘要" }}</div>
+      </summary>
+      <DiffBlock v-if="row.diff && expanded.has(row)" :text="row.diff" />
+      <p v-if="!row.diff">没有可展示的差异正文，请在 Mac 核对。</p>
+    </details>
+  </section>
   <p v-if="!busy && !error && !filtered.length">
     {{ rows.length ? "没有匹配文件" : "已查询范围内没有可展示的变更" }}
   </p>
@@ -120,6 +128,12 @@ onMounted(() => load());
   </button>
 </template>
 <style scoped>
+.totals {
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  color: #155c51;
+  font-weight: 600;
+}
 .heading {
   position: sticky;
   top: -1px;

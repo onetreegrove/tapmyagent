@@ -1,5 +1,9 @@
+import { appendActivity, type Activity } from "./runtime";
+import type { Resource } from "./project";
+import type { Attachment } from "./attachments";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { computed, nextTick, reactive, ref, shallowRef } from "vue";
+import { usePermissions, type Permission, type Effective } from "./permissions";
 import type { Page, Turn } from "./timeline";
 
 type Target = {
@@ -13,12 +17,19 @@ export const key = (t: Pick<Target, "engine" | "thread">) =>
 const scopedKey = (t: Target) => t.profile + ":" + key(t);
 export type ModelSelection = { model: string; effort?: string };
 export type Pending = Target & {
+  attachmentCount?: number;
   selection?: ModelSelection;
   text: string;
   clientId: string;
   turnId?: string;
   observing?: boolean;
 };
+export type NewProject = {
+  cwd: string;
+  projectId?: string;
+  permission?: Permission;
+};
+type Creation = { project: NewProject; opened: (id: string) => void };
 type Part = { id: string; text: string; user?: boolean; turn?: string };
 export type Prompt = {
   key: string;
@@ -50,12 +61,20 @@ export type Prompt = {
   };
 };
 type Event =
+  | { type: "activity"; row: Activity }
+  | { type: "permission"; effective: Effective | null }
+  | { type: "created"; thread: string }
   | { type: "steer"; key: string; turn: string; problem?: string }
   | ({ type: "prompt" } & Prompt)
   | { type: "resolved"; keys: string[] }
-  | { type: "accepted"; turn: string }
+  | { type: "accepted"; turn: string; effective?: Effective | null }
   | { type: "record"; clientId: string }
-  | { type: "snapshot"; turn: string; items: Part[] }
+  | {
+      type: "snapshot";
+      turn: string;
+      items: Part[];
+      effective?: Effective | null;
+    }
   | { type: "delta" | "replace"; id: string; text: string }
   | { type: "reconnecting"; delay: number }
   | {
@@ -75,8 +94,26 @@ export function useTurn(
   scroll: () => void,
   finish: (page: Page<Turn>) => Promise<void>,
   revoke: (message: string) => void,
+  permissions = usePermissions(target),
 ) {
   const drafts = reactive(new Map<string, string>());
+  const media = reactive(new Map<string, Attachment[]>());
+  const resources = reactive(new Map<string, Resource[]>());
+  const refs = computed({
+    get: () => resources.get(scopedKey(target())) ?? [],
+    set: (list: Resource[]) => {
+      const k = scopedKey(target());
+      if (list.length) resources.set(k, list);
+      else resources.delete(k);
+    },
+  });
+  const files = computed({
+    get: () => media.get(scopedKey(target())) ?? [],
+    set: (list: Attachment[]) => {
+      if (list.length) media.set(scopedKey(target()), list);
+      else media.delete(scopedKey(target()));
+    },
+  });
   const draft = computed({
     get: () => drafts.get(scopedKey(target())) ?? "",
     set: (s: string) => drafts.set(scopedKey(target()), s),
@@ -99,6 +136,7 @@ export function useTurn(
     () =>
       !!operation.value && scopedKey(operation.value) === scopedKey(target()),
   );
+  const activity = shallowRef<Activity[]>([]);
   const replies = shallowRef<Part[]>([]);
   const prompts = shallowRef<Prompt[]>([]);
   const supplement = shallowRef<Prompt>();
@@ -224,6 +262,8 @@ export function useTurn(
   }
   function clearTurn(keepDrafts = false) {
     epoch++;
+    activity.value = [];
+    permissions.clear(!keepDrafts);
     controlling.value = false;
     controlNote.value = "";
     controlFeedback.value = false;
@@ -235,13 +275,14 @@ export function useTurn(
     notice.value = "";
     if (!keepDrafts) {
       const prefix = target().profile + ":";
-      for (const map of [drafts, selections])
+      for (const map of [drafts, selections, media, resources])
         for (const id of map.keys()) if (id.startsWith(prefix)) map.delete(id);
     }
   }
-  async function track(op: Pending, write: boolean) {
+  async function track(op: Pending, write: boolean, creation?: Creation) {
     if (running.value) return;
     const run = ++epoch;
+    activity.value = [];
     controlling.value = false;
     controlNote.value = "";
     controlFeedback.value = false;
@@ -249,7 +290,12 @@ export function useTurn(
     notice.value = "";
     running.value = true;
     status.value = write ? "正在提交…" : "正在核对原会话…";
-    if (write) {
+    const mentions =
+      write && !creation ? resources.get(scopedKey(op)) : undefined;
+    const uploads = write && !creation ? media.get(scopedKey(op)) : undefined;
+    const choice = write && !creation ? permissions.take(op) : undefined;
+    permissions.report(op);
+    if (write && !creation) {
       drafts.delete(scopedKey(op));
       selections.delete(scopedKey(op));
       replies.value = [];
@@ -269,9 +315,29 @@ export function useTurn(
           if (run === epoch && visible.value) scroll();
         });
     }
+    // Bind the new id before processing any first-turn event. The IPC result
+    // also carries it in case the channel callback arrives after the response.
+    function created(id?: string) {
+      if (!creation || !id || op.thread || !operation.value) return;
+      operation.value.thread = id;
+      creation.opened(id);
+    }
     const events = new Channel<Event>();
     events.onmessage = (e) => {
       if (run !== epoch || !running.value || !operation.value) return;
+      if (e.type === "activity") {
+        if (operation.value.turnId === e.row.turn)
+          activity.value = appendActivity(activity.value, e.row);
+        return;
+      }
+      if (e.type === "permission") {
+        permissions.report(op, e.effective);
+        return;
+      }
+      if (e.type === "created") {
+        created(e.thread);
+        return;
+      }
       if (e.type === "steer") {
         if (op.engine === "codex" && operation.value.turnId === e.turn) {
           controlNote.value = "";
@@ -344,6 +410,7 @@ export function useTurn(
           for (const item of e.items) parts.set(item.id, item);
         }
       } else if (e.type === "accepted" || e.type === "snapshot") {
+        if ("effective" in e) permissions.report(op, e.effective);
         operation.value.turnId = e.turn;
         status.value = "已受理，等待回复…";
         if (e.type === "snapshot") {
@@ -361,22 +428,36 @@ export function useTurn(
       if (!frame) frame = requestAnimationFrame(render);
     };
     try {
-      const result = await invoke<{ page: Page<Turn>; turn: string }>(
-        "send_turn",
-        {
-          request: {
-            profile: op.profile,
-            engine: op.engine,
-            thread: op.thread,
-            revision: write ? op.revision : null,
-            text: write ? op.text : null,
-            ...(write && op.selection ? { selection: op.selection } : {}),
-            observe: op.observing ? op.turnId : null,
-          },
-          events,
+      const result = await invoke<{
+        page: Page<Turn>;
+        turn: string;
+        created?: string;
+      }>("send_turn", {
+        request: {
+          profile: op.profile,
+          engine: op.engine,
+          thread: op.thread,
+          ...(creation ? { create: creation.project } : {}),
+          ...(choice ? { permission: choice } : {}),
+          revision: write ? op.revision : null,
+          text: write ? op.text : null,
+          ...(mentions?.length ? { refs: mentions } : {}),
+          ...(uploads?.length
+            ? { files: uploads.map(({ type, url }) => ({ type, url })) }
+            : {}),
+          ...(write && op.selection ? { selection: op.selection } : {}),
+          observe: op.observing ? op.turnId : null,
         },
-      );
+        events,
+      });
       if (run !== epoch) return;
+      if (op.attachmentCount) {
+        media.delete(scopedKey(op));
+        resources.delete(scopedKey(op));
+      }
+      created(result.created);
+      if ("effectivePermission" in result.page)
+        permissions.report(op, result.page.effectivePermission);
       const final = result.page.data.find((t) => t.id === result.turn);
       noticeTarget.value = scopedKey(op);
       controlFeedback.value =
@@ -403,10 +484,20 @@ export function useTurn(
       }
     } catch (e) {
       if (run !== epoch) return;
-      const failure = e as { kind?: string; message?: string };
+      const failure = e as {
+        kind?: string;
+        message?: string;
+        created?: string;
+      };
       if (failure?.kind === "revoked") {
         revoke(failure.message ?? "设备授权已失效，请在管理中断开并重新配对");
         return;
+      }
+      created(failure?.created);
+      if (creation && !op.thread) {
+        // Creation was never confirmed. Keep the form, never replay thread/start.
+        operation.value = undefined;
+        throw e;
       }
       if (op.observing) {
         operation.value = undefined;
@@ -427,12 +518,16 @@ export function useTurn(
       }
       if (run !== epoch) return;
       if (record) {
+        media.delete(scopedKey(op));
+        resources.delete(scopedKey(op));
         operation.value = { ...record, profile: op.profile };
         status.value =
           (failure?.message ?? "连接中断") + "。结果待核对，不会自动重发。";
       } else {
         operation.value = undefined;
         drafts.set(scopedKey(op), op.text);
+        const requested = choice ?? creation?.project.permission;
+        if (requested) permissions.restore(op, requested);
         if (op.selection) selections.set(scopedKey(op), op.selection);
         noticeTarget.value = scopedKey(op);
         notice.value = failure?.message ?? String(e);
@@ -445,11 +540,45 @@ export function useTurn(
       }
     }
   }
+  async function createThread(
+    project: NewProject,
+    message: string,
+    opened: Creation["opened"],
+  ) {
+    const { profile, engine } = target();
+    const text = message.trim();
+    if (
+      !profile ||
+      engine !== "codex" ||
+      !text ||
+      running.value ||
+      operation.value
+    )
+      throw Error("当前无法新建，请先核对正在发送的消息");
+    await track({ profile, engine, thread: "", text, clientId: "" }, true, {
+      project,
+      opened,
+    });
+  }
   function send() {
     const text = draft.value.trim();
-    if (!text || running.value || operation.value || !target().thread) return;
+    const count = files.value.length + refs.value.length;
+    if (
+      (!text && !count) ||
+      (count && target().engine !== "codex") ||
+      running.value ||
+      operation.value ||
+      !target().thread
+    )
+      return;
     return track(
-      { ...target(), text, selection: selection.value, clientId: "" },
+      {
+        ...target(),
+        text,
+        ...(count ? { attachmentCount: count } : {}),
+        selection: selection.value,
+        clientId: "",
+      },
       true,
     );
   }
@@ -486,6 +615,11 @@ export function useTurn(
     }
   }
   return {
+    permissions,
+    drafts,
+    files,
+    refs,
+    selections,
     operation,
     prompts,
     prioritize,
@@ -499,10 +633,12 @@ export function useTurn(
     running,
     visible,
     replies,
+    activity,
     status,
     draft,
     selection,
     send,
+    createThread,
     recover,
     dismiss,
     clearTurn,

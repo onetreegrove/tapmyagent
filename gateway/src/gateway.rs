@@ -508,7 +508,8 @@ async fn run(mut ws: Client, mut s: Session, state: &State, id: u64) -> Result<O
                 let request_id = &q["id"];
                 if engine.is_some()
                     && init
-                    && matches!(method, "activity/list" | "activity/search")
+                    && (matches!(method, "activity/list" | "activity/search")
+                        || (is_codex && method == "activity/file"))
                     && !request_id.is_null()
                 {
                     ensure!(!is_codex || ready);

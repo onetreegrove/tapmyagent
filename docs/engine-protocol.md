@@ -77,6 +77,30 @@
 - 手动开合按本地网关、引擎、视图和稳定分组标识保存，优先于自动定位。时间组初始展开，项目初始展开当前会话所在组，搜索时临时展开命中组。退出搜索恢复原选择。
 - 归属优先使用原生 ID，缺少 ID 时按唯一精确匹配的根目录归入原生项目。没有唯一匹配时按完整 `cwd` 分组。项目名只用于展示。客户端把 `key` 当作不透明标识，原生项目新建任务时向 `thread/start` 传递 `projectId` 和工作目录。
 
+### Tauri 目录与定位
+
+最近列表用 `thread/list` 每页读取 50 条。项目分组、归档和侧栏搜索按需使用 [目录读取器](../client/src-tauri/src/connection/directory.rs)，在同一连接上以每页 100 条读取 `activity/list`，仅保留摘要和项目字段。收到 `reset` 时丢弃本轮数据和游标，从第一页重读一次。快照混用或游标重复会中止读取。界面在本地按组分批展示，切换视图或修改搜索词会重置展开记录，清空搜索后定位当前会话。
+
+### Codex 会话管理
+
+[会话操作](../client/src-tauri/src/connection/codex/manage.rs)要求操作配对、在线 Codex 和 `runtime.full`。客户端通过 `thread/list` 的 `includedThreadIds` 和 `archived` 核对原会话，只允许 `idle` 或 `notLoaded`。重命名前还会核对原名称。归档会话在客户端只读，允许恢复。
+
+重命名、归档和恢复分别调用 `thread/name/set`、`thread/archive` 和 `thread/unarchive`。同一会话的操作与发送互斥。回执不明确时仅按原 ID 查询目标列表，重命名还需匹配新名称。核对失败会提示手动刷新，不重放写请求。
+
+### Codex 会话分支
+
+[分支操作](../client/src-tauri/src/connection/codex/fork.rs)要求操作配对、在线 Codex、`thread.create` 和 `runtime.full`。先核对非归档来源，再用 `thread/turns/list` 的 `notLoaded` 视图按 ID 确认目标轮次已结束。完整分支还要求来源空闲、没有待核对发送且最新轮次与界面一致。
+
+`thread/fork` 使用 `threadId`、`excludeTurns: true` 和 `deferGoalContinuation: true`。仅历史分支传入 `lastTurnId`，范围包含该轮。客户端不提交路径、权限覆盖或首条消息。收到回执后核对新 ID、`forkedFromId` 和工作目录，读取新分支最新一页，检查末轮 ID 与状态。回执丢失或无法核对范围时留在原会话，不自动重试。
+
+部分版本的 `thread/list` 省略来源。打开会话时可用 `thread/read` 和 `includeTurns: false` 补查当前会话的 `forkedFromId`。创建时选择的位置只在内存保留，无法从来源 ID 推断具体轮次。
+
+### 新建 Codex 会话
+
+[客户端实现](../client/src-tauri/src/connection/codex/create.rs)要求操作配对、在线 Codex、`thread.create` 和 `runtime.full`。有 `project.list` 时可分页读取项目根目录。选中项目时传入 `projectId`，手填路径时省略。
+
+先用 `fs/getMetadata` 确认工作目录，再以 `historyMode: paginated` 调用一次 `thread/start`。返回的会话必须有有效 ID、对应的工作目录和项目归属、分页历史以及空闲可输入状态。确认后在同一连接上执行首条 `turn/start`，先记入现有发送记录。创建请求无可重放的回执，结果不明时不重建、不发送。首条发送的恢复只使用已确认的会话 ID 和原始消息标识。
+
 ## 会话检索
 
 `activity/search` 首次请求传入 `query`，可选 `archived`、`project`（项目分组 key）、`running`、`ids`（只传草稿关联会话 ID）和 `text`。查询最长 256 个 UTF-16 代码单元。默认匹配标题、摘要、项目名和目录，空查询可用于筛选。正文模式要求非空关键词，按最新回合优先检索 `thread/turns/list` 的 `summary` 视图，仅匹配用户文本和公开回复。
@@ -98,6 +122,14 @@
 - Codex 按需调用 `thread/turns/list`，使用 `itemsView: full`，按时间倒序每页 5 轮。Rust 只向变更面板返回 `status: completed` 的 `fileChange` 文件路径、类型、移动目标和差异。普通聊天仍用摘要。
 - AGY 调用 `desktop/inspect`，传 `section: changes` 和 `includeEdits: true`。默认查询仍只返回摘要。在最近 500 条工具或错误记录内，按路径保留最近的成功写入。仅对通过项目文件访问检查的 `edit_file` 记录，按 `Target` 和 `Replacement` 生成可选 `diff`。每文件最多 64 KiB，总计最多 256 KiB，不返回工具参数原文。旧版缺少该字段时仍可读摘要。
 - 变更面板每页最多接收 100 项，每项差异至多 96 KiB，每页差异合计至多 256 KiB。超限时省略正文或后续条目并提示。单次浏览最多 200 项或 20 页。审批仍使用原请求的完整差异和一次性标识。
+
+## Codex 权限模式
+
+[Rust 权限处理](../client/src-tauri/src/connection/codex/permissions.rs)仅允许操作配对和在线的 `agent-v1` Codex，要求 `runtime.full`，新建另需 `thread.create`。打开选择器时，已有会话先核对原 ID 和空闲状态，再用不带覆盖参数的 `thread/resume` 取得当前配置。客户端通过 `configRequirements/read` 取沙箱、审批策略及审批人允许列表的交集。未配置要求时可选全部预设。无法确认限制或仅允许指定权限配置时，只开放沿用现有设置。
+
+写入前在目标连接上重新检查限制。前端只传预设枚举和完全放行确认标记。沿用现有设置时不传权限字段。新会话在 `thread/start` 传 `sandbox`，同时核对实际权限再发首条消息。续聊在 `turn/start` 传 `sandboxPolicy`，受限预设不附加联网或额外可写目录。两者均传 `approvalPolicy` 和 `approvalsReviewer`。无权限覆盖时保留原有协议，待核对发送记录格式不变。
+
+生效值取自 `thread/start`、`thread/resume` 的 `sandbox` 或同一会话 `thread/settings/updated` 的 `threadSettings.sandboxPolicy`，合并审批策略和审批人识别预设。上报的额外可写目录仅传数量。权限更新可能早于发送回执，因此先按会话 ID 缓冲。切换模式后若未收到新设置，客户端不会以请求值代替生效值。恢复和观察不重放权限覆盖。
 
 ## 模型选择
 
@@ -142,3 +174,30 @@
 ### AGY 实时历史降级
 
 AGY 的 `thread/resume` 响应可在顶层返回 `historyPartial: true`。这表示活动会话的实时步骤补读失败，已发布的索引历史仍可用。客户端提示最新消息可能不完整，后续成功同步后清除提示。无此字段时按原有协议处理。该字段不代表投递失败，不能据此重发。
+
+## Codex 消息队列与 Android 提醒
+
+队列使用独立的 Codex 连接，仅允许在线的操作配对和声明了 `runtime.full` 的引擎。客户端先分页读取 `thread/queue/list` 和最近 20 条 `thread/turns/list`，查询失败时禁用编辑。每次写入前重新确认会话未归档。入队前核对运行轮次，用新的 `clientUserMessageId` 和纯文本 input 调用 `thread/queue/add`。撤回时按队列 ID、客户端 ID 和显示文本核对目标，再将 `queuedSubmissionId` 传给 `thread/queue/delete`。前置检查和写入不具备原子性。回执未知时只读对账，无法匹配时保留人工核对提示。AGY 的 `desktopQueue` 不代表支持上述接口。
+
+Android 在用户明确跟踪的连接上接收请求和轮次终态。提醒点击不会复用通知时的审批数据。重新读取指定配对和引擎的 `thread/list` 与会话历史，并在最近记录中核对轮次。离线副本不提供写操作。没有独立推送服务器。
+
+### 文件、媒体与输入工具
+
+操作设备可在 Codex 声明 `activity.file` 时请求 `activity/file`，参数为 `threadId` 和 `path`。网关从当前会话查工作目录，只读取项目内有限大小的普通文件。AGY 沿用 `desktop.files`。分享需再次读取并比对内容。新消息按模型 inputModalities 校验附件，发送前按当前会话重查引用目录。资源和媒体内容不进入本地发送回执。
+
+Codex 的 `thread.goal`、`thread.review`、`thread.compact` 和 `thread.shell` 分别控制目标、审查、压缩和命令入口。写入前重新核对授权、目录、空闲状态与最新轮次。Shell 使用 thread/shellCommand，在 Mac 上绕过会话沙箱，需单独确认，回执只表示受理。连接中断不重放。AGY 的 `input.slashSkills` 只提供插入候选，提交仍走原有桌面流程。
+
+### 账号和扩展
+
+仅操作设备具备访问 Codex 路由的权限。客户端对每次操作重新核对配对和能力。旧网关只有 `account.read` 时仅提供读取。下列能力表示网关开放对应请求，最终可用性还取决于 Mac 引擎版本、登录状态和工作区策略。
+
+| 能力 | 接口与限制 |
+| --- | --- |
+| `account.read` | 读取账号时传 refreshToken=false。ChatGPT 账号可读取 account/rateLimits/read 和 account/usage/read，按实际窗口分钟数展示。 |
+| `account.manage` | account/login/start、account/login/cancel、account/logout。确认前展示目标 Mac，操作后重新读取。 |
+| `account.credits` | 确认后对 Codex 使用 account/rateLimitResetCredit/consume 或 account/sendAddCreditsNudgeEmail，单次重置携带独立幂等标识。 |
+| `plugins.read` | 插件市场、已安装项、插件详情、远程技能正文和已登录的共享目录。 |
+| `plugins.manage` | 安装、卸载、检出、发布、更新共享目标和删除。写入前重新读取账号与条目，校验操作范围。 |
+| `desktop.quota` | AGY 使用 desktop/quota，history 为 Mac 上最近 30 天的本地估算，partial 表示数据不完整。 |
+
+账号和共享操作不进入会话发送队列，失败时不会自动重放。关闭面板即丢弃当前视图和输入凭据，不能据此推断 Mac 已终止登录请求。

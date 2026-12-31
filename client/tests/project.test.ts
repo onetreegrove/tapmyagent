@@ -21,3 +21,12 @@ test("paths preserve text on both sides, quote spaces and return the caret", () 
 test("direction overrides are visible in file changes", () => {
   expect(literal("+a\u202eb\n-c")).toBe("+a\\u202eb\n-c");
 });
+
+import { inputToken } from "../src/project";
+test("references only query explicit triggers, desktop slash commands start at column zero", () => {
+  expect(inputToken("用$test", 6)?.trigger).toBe("$");
+  expect(inputToken("@plugin", 7)?.query).toBe("plugin");
+  expect(inputToken("/run-", 5)?.trigger).toBe("/");
+  for (const s of ["a/b", "x$token", " /run", "/run/", "user@example.org"])
+    expect(inputToken(s, s.length)).toBeUndefined();
+});

@@ -714,3 +714,250 @@ test("lost interrupt response never replays or mislabels a completed turn", asyn
   expect(invoke.mock.calls).toHaveLength(2);
   expect(w.feedback.value).not.toContain("已中断");
 });
+
+test("creating binds the first turn once, without consuming the previous draft", async () => {
+  const w = setup();
+  w.draft.value = "prior draft";
+  const opened = mock((id: string) => {
+    w.target.value = id;
+  });
+  const project = { cwd: "/work app", projectId: "p" };
+  let resolve!: (v: unknown) => void;
+  invoke.mockImplementationOnce(async (_, args) => {
+    const { events } = args as { events: { onmessage: (v: unknown) => void } };
+    events.onmessage({ type: "created", thread: "new" });
+    events.onmessage({ type: "record", clientId: "once" });
+    const frame = globalThis.requestAnimationFrame;
+    globalThis.requestAnimationFrame = () => 1;
+    try {
+      events.onmessage({ type: "accepted", turn: "turn" });
+    } finally {
+      globalThis.requestAnimationFrame = frame;
+    }
+    return new Promise((done) => {
+      resolve = done;
+    });
+  });
+  const sent = w.createThread(project, " first ", opened);
+  expect(w.visible.value).toBe(true);
+  expect(w.operation.value).toMatchObject({
+    thread: "new",
+    clientId: "once",
+    turnId: "turn",
+    text: "first",
+  });
+  await expect(w.createThread(project, "first", opened)).rejects.toThrow();
+  expect(invoke.mock.calls).toHaveLength(1);
+  expect(invoke.mock.calls[0][1]).toMatchObject({
+    request: {
+      profile: "first",
+      engine: "codex",
+      create: project,
+      thread: "",
+      text: "first",
+    },
+  });
+  resolve({
+    created: "new",
+    turn: "turn",
+    page: { data: [{ id: "turn", status: "completed" }] },
+  });
+  await sent;
+  expect(opened).toHaveBeenCalledTimes(1);
+  expect(w.finish).toHaveBeenCalledTimes(1);
+  expect(w.draft.value).toBe("");
+  w.target.value = "a";
+  expect(w.draft.value).toBe("prior draft");
+});
+
+test("ambiguous creation never retries or turns into a message for the old thread", async () => {
+  const w = setup();
+  const opened = mock(() => {});
+  const error = { kind: "creationUnknown", message: "check first" };
+  invoke.mockRejectedValueOnce(error);
+  await expect(
+    w.createThread({ cwd: "/work" }, "hello", opened),
+  ).rejects.toEqual(error);
+  await w.recover();
+  expect(opened).not.toHaveBeenCalled();
+  expect(w.operation.value).toBeUndefined();
+  expect(w.running.value).toBe(false);
+  expect(invoke.mock.calls).toHaveLength(1);
+});
+
+test("a lost first-turn acknowledgement only reconciles the new thread", async () => {
+  const w = setup();
+  const opened = mock((id: string) => {
+    w.target.value = id;
+  });
+  invoke
+    .mockRejectedValueOnce({ created: "new", kind: "transient" })
+    .mockResolvedValueOnce({
+      pending: {
+        engine: "codex",
+        thread: "new",
+        clientId: "id",
+        text: "first",
+      },
+    })
+    .mockResolvedValueOnce({
+      turn: "t",
+      page: { data: [{ id: "t", status: "completed" }] },
+    });
+  await w.createThread({ cwd: "/work" }, "first", opened);
+  expect(w.operation.value?.thread).toBe("new");
+  await w.recover();
+  expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual([
+    "send_turn",
+    "session_info",
+    "send_turn",
+  ]);
+  const retry = invoke.mock.calls[2][1] as { request: unknown };
+  expect(retry.request).toMatchObject({ thread: "new", text: null });
+  expect(retry.request).not.toHaveProperty("create");
+  expect(opened).toHaveBeenCalledTimes(1);
+});
+
+test("a rejected first message stays as a draft in the newly created thread", async () => {
+  const w = setup();
+  invoke
+    .mockRejectedValueOnce({ created: "new", message: "rejected" })
+    .mockResolvedValueOnce({});
+  await w.createThread({ cwd: "/work" }, "first", (id) => {
+    w.target.value = id;
+  });
+  expect(w.operation.value).toBeUndefined();
+  expect(w.feedback.value).toBe("rejected");
+  expect(w.draft.value).toBe("first");
+  expect(invoke.mock.calls).toHaveLength(2);
+});
+
+test("permission intent is scoped to a pairing, thread and fresh submission", async () => {
+  const w = setup();
+  const manual = { mode: "manual" as const };
+  w.permissions.apply(
+    { permission: manual, remember: false, changeDefault: true },
+    false,
+  );
+  w.draft.value = "hello";
+  invoke
+    .mockRejectedValueOnce({ message: "offline" })
+    .mockResolvedValueOnce({});
+  await w.send();
+  expect(w.permissions.selected.value?.value).toEqual(manual);
+  expect(w.permissions.initial.value).toEqual(manual);
+  const current = { mode: "readOnly", sandbox: "readOnly" };
+  invoke.mockResolvedValueOnce({
+    turn: "t",
+    page: {
+      data: [{ id: "t", status: "completed" }],
+      effectivePermission: current,
+    },
+  });
+  await w.send();
+  expect(invoke.mock.calls[2][1]).toMatchObject({
+    request: { permission: manual },
+  });
+  expect(w.permissions.selected.value).toBeUndefined();
+  expect(w.permissions.current.value).toEqual(current);
+  w.target.value = "other";
+  expect(w.permissions.current.value).toBeUndefined();
+  w.permissions.apply(
+    { permission: manual, remember: true, changeDefault: false },
+    false,
+  );
+  w.draft.value = "next";
+  invoke
+    .mockRejectedValueOnce({ message: "lost" })
+    .mockResolvedValueOnce({
+      pending: {
+        engine: "codex",
+        thread: "other",
+        clientId: "once",
+        text: "next",
+      },
+    })
+    .mockResolvedValueOnce({
+      turn: "t",
+      page: { data: [{ id: "t", status: "completed" }] },
+    });
+  await w.send();
+  await w.recover();
+  expect(invoke.mock.calls.at(-1)?.[1]).not.toHaveProperty(
+    "request.permission",
+  );
+  expect(w.permissions.selected.value?.remember).toBe(true);
+  w.clearTurn();
+  expect(w.permissions.initial.value).toBeUndefined();
+  expect(w.permissions.selected.value).toBeUndefined();
+});
+
+test("a new thread with an unconfirmed permission keeps the message and preset for explicit review", async () => {
+  const w = setup();
+  const permission = { mode: "readOnly" as const };
+  invoke
+    .mockRejectedValueOnce({
+      kind: "other",
+      created: "new",
+      message: "实际权限与选择不符",
+    })
+    .mockResolvedValueOnce({});
+  await w.createThread({ cwd: "/work", permission }, "hello", (id) => {
+    w.target.value = id;
+  });
+  expect(w.target.value).toBe("new");
+  expect(w.draft.value).toBe("hello");
+  expect(w.permissions.selected.value?.value).toEqual(permission);
+  expect(w.permissions.current.value).toBeUndefined();
+  expect(w.feedback.value).toContain("实际权限");
+  expect(invoke.mock.calls.map(([name]) => name)).toEqual([
+    "send_turn",
+    "session_info",
+  ]);
+  expect(invoke.mock.calls[0][1]).toMatchObject({
+    request: { create: { permission } },
+  });
+  expect(invoke.mock.calls[0][1]).not.toHaveProperty("request.permission");
+  w.target.value = "a";
+  expect(w.permissions.selected.value).toBeUndefined();
+});
+
+test("Codex media is scoped, editable after rejection and never repeated on recovery", async () => {
+  const w = setup();
+  const file = {
+    type: "image" as const,
+    name: "ok.png",
+    url: "data:image/png;base64,iVBORw0KGgo=",
+  };
+  w.files.value = [file];
+  w.target.value = "b";
+  expect(w.files.value).toEqual([]);
+  w.target.value = "a";
+  invoke
+    .mockRejectedValueOnce({ kind: "other", message: "rejected" })
+    .mockResolvedValueOnce({});
+  await w.send();
+  expect(w.files.value).toEqual([file]);
+  expect(invoke.mock.calls[0][1]).toMatchObject({
+    request: { text: "", files: [{ type: "image", url: file.url }] },
+  });
+  invoke
+    .mockRejectedValueOnce({ kind: "transient" })
+    .mockResolvedValueOnce({
+      pending: {
+        engine: "codex",
+        thread: "a",
+        text: "",
+        clientId: "id",
+        attachmentCount: 1,
+      },
+    })
+    .mockResolvedValueOnce({
+      turn: "t",
+      page: { data: [{ id: "t", status: "completed" }] },
+    });
+  await w.send();
+  await w.recover();
+  expect(w.files.value).toEqual([]);
+  expect((invoke.mock.calls.at(-1)?.[1] as any).request.files).toBeUndefined();
+});

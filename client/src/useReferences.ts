@@ -1,21 +1,30 @@
 import { computed, nextTick, ref, watch, type Ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import { referenceAt, insertPath } from "./project";
+import { inputToken, insertPath, type Resource } from "./project";
 
 export function useReferences(
-  target: () => { profile: string; engine: string; thread: string } | undefined,
+  target: () =>
+    | {
+        profile: string;
+        engine: string;
+        thread: string;
+        capabilities: string[];
+      }
+    | undefined,
   draft: Ref<string>,
+  refs: Ref<Resource[]>,
   revoke: (message: string) => void,
 ) {
   const editor = ref<HTMLTextAreaElement>();
   const caret = ref<number>();
+  const resources = ref<Resource[]>([]);
   const paths = ref<string[]>([]);
   const hint = ref("");
   const context = computed(target);
   watch(context, () => close());
   const token = computed(() =>
     context.value && caret.value !== undefined
-      ? referenceAt(draft.value, caret.value)
+      ? inputToken(draft.value, caret.value)
       : undefined,
   );
   function close() {
@@ -49,6 +58,21 @@ export function useReferences(
     const prefix = left + (/\S$/.test(left) ? " @" : "@");
     void replace(prefix + draft.value.slice(el.selectionEnd), prefix.length);
   }
+  function select(item: Resource) {
+    const t = token.value;
+    if (!t || !resources.value.includes(item)) return;
+    if (refs.value.length >= 16) {
+      hint.value = "最多引用 16 项";
+      return;
+    }
+    if (!refs.value.some((r) => r.path === item.path))
+      refs.value = [...refs.value, item];
+    close();
+    void replace(
+      draft.value.slice(0, t.start) + draft.value.slice(t.end),
+      t.start,
+    );
+  }
   function choose(name: string) {
     const t = token.value;
     if (!t || !paths.value.includes(name)) return;
@@ -60,30 +84,73 @@ export function useReferences(
     token,
     (t, _, cleanup) => {
       paths.value = [];
+      resources.value = [];
       hint.value = "";
       const scope = context.value;
       if (!t || !scope) return;
-      if (!t.query) {
+      const { capabilities, ...identity } = scope;
+      const codex = scope.engine === "codex";
+      const has = (cap: string) => capabilities.includes(cap);
+      const sources: Resource["source"][] = [];
+      if (t.trigger === "@" && codex) {
+        if (has("input.apps")) sources.push("app");
+        if (has("input.plugins")) sources.push("plugin");
+      }
+      if (t.trigger === "$" && codex && has("input.skills"))
+        sources.push("skill");
+      const slash = t.trigger === "/" && !codex && has("input.slashSkills");
+      const files =
+        t.trigger === "@" && has(codex ? "input.files" : "input.paths");
+      if (!sources.length && !slash && !files) return;
+      if (!t.query && files && !sources.length) {
         hint.value = "输入项目文件名或目录名";
         return;
       }
-      hint.value = "正在搜索项目…";
+      hint.value = "正在搜索…";
       let active = true;
       const timer = window.setTimeout(async () => {
-        try {
-          const result = await invoke<string[]>("project_read", {
-            ...scope,
-            request: { kind: "paths", query: t.query },
-          });
-          if (!active) return;
-          paths.value = result;
-          hint.value = result.length ? "" : "没有匹配路径";
-        } catch (e) {
-          if (!active) return;
-          const reason = e as { kind?: string; message?: string };
-          if (reason.kind === "revoked") revoke(reason.message ?? "授权已失效");
-          else hint.value = reason.message ?? "搜索失败，请重新输入";
+        const jobs: Promise<void>[] = [];
+        if (slash || (files && t.query))
+          jobs.push(
+            invoke<string[]>("project_read", {
+              ...identity,
+              request: { kind: slash ? "slash" : "paths", query: t.query },
+            }).then((rows) => {
+              if (active) paths.value = rows;
+            }),
+          );
+        for (const source of sources) {
+          jobs.push(
+            invoke<Resource[]>("input_resources", {
+              profile: identity.profile,
+              thread: identity.thread,
+              source,
+              query: t.query,
+            }).then((rows) => {
+              if (active) resources.value.push(...rows);
+            }),
+          );
         }
+        const results = await Promise.allSettled(jobs);
+        if (!active) return;
+        let failed = false;
+        for (const result of results)
+          if (result.status === "rejected") {
+            if (result.reason?.kind === "revoked") {
+              revoke(result.reason.message ?? "授权已失效");
+              return;
+            }
+            failed = true;
+          }
+        hint.value = failed
+          ? "部分来源不可用，请重试"
+          : resources.value.length || paths.value.length
+            ? slash
+              ? "AGY 命令"
+              : t.trigger === "$"
+                ? "引用技能"
+                : "引用项目资源"
+            : "没有匹配项";
       }, 280);
       cleanup(() => {
         active = false;
@@ -92,5 +159,16 @@ export function useReferences(
     },
     { flush: "sync" },
   );
-  return { editor, context, paths, hint, locate, start, choose, close };
+  return {
+    editor,
+    context,
+    paths,
+    resources,
+    select,
+    hint,
+    locate,
+    start,
+    choose,
+    close,
+  };
 }

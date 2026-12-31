@@ -19,6 +19,7 @@ pub(crate) struct Model {
     name: String,
     is_default: bool,
     efforts: Vec<String>,
+    input_modalities: Vec<String>,
 }
 
 fn agy_id(s: &str) -> bool {
@@ -68,7 +69,44 @@ fn parse(engine: Engine, row: &Value) -> Option<Model> {
             .to_owned(),
         is_default: row["isDefault"] == true,
         efforts,
+        input_modalities: row["inputModalities"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|s| matches!(*s, "image" | "audio" | "text"))
+            .map(str::to_owned)
+            .collect(),
     })
+}
+
+pub(super) fn validate_media(
+    models: &[Model],
+    selection: Option<&Selection>,
+    current: &Value,
+    files: &[codex::media::Media],
+) -> Result<()> {
+    let id = selection
+        .map(|s| s.model.as_str())
+        .or_else(|| current.as_str());
+    let model = models
+        .iter()
+        .find(|m| Some(m.model.as_str()) == id)
+        .ok_or("无法确认会话模型，请先选择支持附件的模型")?;
+    for file in files {
+        let (kind, reason) = match file {
+            codex::media::Media::Image { .. } => {
+                ("image", "模型未声明支持图片，请换模型或移除图片")
+            }
+            codex::media::Media::Audio { .. } => {
+                ("audio", "模型未声明支持音频，请换模型或移除音频")
+            }
+        };
+        if !model.input_modalities.iter().any(|m| m == kind) {
+            return Err(reason);
+        }
+    }
+    Ok(())
 }
 
 impl Selection {
@@ -179,6 +217,29 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn media_needs_explicit_support_on_the_selected_model() {
+        let models = [
+            parse(
+                Engine::Codex,
+                &json!({"model":"pictures","inputModalities":["text","image"]}),
+            )
+            .unwrap(),
+            parse(
+                Engine::Codex,
+                &json!({"model":"sound","inputModalities":["audio"]}),
+            )
+            .unwrap(),
+        ];
+        let sel = Selection {
+            model: "sound".into(),
+            effort: None,
+        };
+        let audio = [codex::media::Media::Audio { url: String::new() }];
+        assert!(validate_media(&models, None, &json!("pictures"), &audio).is_err());
+        assert!(validate_media(&models, None, &Value::Null, &audio).is_err());
+        assert!(validate_media(&models, Some(&sel), &json!("pictures"), &audio).is_ok());
+    }
     #[test]
     fn select_wire_slug_and_only_its_advertised_efforts() {
         let row = json!({"id":"entry","model":"slug","displayName":"Nice","supportedReasoningEfforts":[{"reasoningEffort":"max"}]});

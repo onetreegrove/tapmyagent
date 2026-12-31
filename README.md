@@ -2,12 +2,20 @@
 
 在手机或另一台电脑上查看 Mac 上的 Codex 与 Antigravity（AGY）会话，向原会话发送文字并查看流式回复。连接中断后，客户端会回到原会话核对结果。无法确认时会提示你处理，不会自动重发。
 
-当前为 Tauri 预览版，已在 Android 模拟器上验证真实会话。支持搜索已加载的会话、翻阅历史和复制代码。AGY 续聊需要 Mac 上的桌面扩展，仅支持普通项目的顶层会话。
+当前为 Tauri 预览版，已在 Android 模拟器上验证真实会话。支持按项目浏览、跨引擎搜索公开对话、翻阅历史和复制代码。AGY 续聊需要 Mac 上的桌面扩展，仅支持普通项目的顶层会话。
 
 可以[配对多台 Mac](client/README.md#切换网关)，一次使用一台。Android 可按网关选择是否加密保存。使用操作码配对后，可以在手机上完成以下操作。
 
+- 在 Codex 会话列表中[新建会话](client/README.md#新建-codex-会话)，选择 Mac 端项目目录并发送首条消息。
+- 在侧栏[管理 Codex 会话](client/README.md#会话管理与项目分组)，可重命名、归档或恢复。
+- 从完整会话或指定轮次[创建 Codex 会话分支](client/README.md#创建-codex-会话分支)，在新会话里继续尝试其他方案。
+- 新建或续聊时[选择 Codex 权限模式](client/README.md#codex-权限模式)，核对服务器当前生效的沙箱和审批设置。
 - 发送前用 `@` [引用项目路径](client/README.md#文件引用与会话变更)，为 Codex 或 AGY [选择模型](client/README.md#模型选择)。
+- 使用[输入工具和执行详情](client/README.md#输入工具和执行详情)管理短语、选择技能、查看计划和后台命令。
+- 在「管理」查看[账号、额度与扩展](client/README.md#账号额度与扩展)，可用操作取决于网关能力和 Mac 登录状态。
 - 在[跨会话任务列表](client/README.md#跨会话任务列表)跟踪多个任务，处理 [Codex 审批与补充输入](client/README.md#codex-审批与补充输入)，或向[运行中的 AGY 追加指令或请求停止](client/README.md#agy-本轮控制)。
+- 在[消息队列](client/README.md#codex-消息队列)里追加下一条 Codex 消息、撤回或移回输入框。
+- 在 Android 的[管理网关](client/README.md#本机数据和后台提醒)里按配对开启加密草稿、离线阅读和任务提醒。
 - 打开[会话变更](client/README.md#文件引用与会话变更)，按文件路径查看已完成的编辑。AGY 可显示的详情取决于网关版本与桌面记录。
 
 [实施路线图](docs/roadmap.md) · [架构决策](docs/cross-platform.md) · [网关协议](docs/engine-protocol.md)

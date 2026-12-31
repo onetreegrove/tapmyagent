@@ -125,7 +125,40 @@ async function smoke({ file, port, cli }: Gateway, other: Gateway) {
   let opens = 0,
     claims = 0;
   // Exercise the live Codex socket without connecting to a desktop engine.
-  let interrupts = 0;
+  let interrupts = 0,
+    created = 0,
+    lost = 0,
+    firstTurns = 0;
+  let permissionTurns = 0,
+    permissionCreates = 0;
+  const readonlySettings = {
+    sandbox: { type: "readOnly", networkAccess: false },
+    approvalPolicy: "never",
+    approvalsReviewer: "user",
+  };
+  const edits: string[] = [];
+  const forks: string[] = [];
+  const queueWrites: string[] = [];
+  const waiting = [
+    {
+      id: "first",
+      clientUserMessageId: "desktop",
+      input: [{ type: "text", text: "first" }],
+    },
+  ];
+  const parent = { id: "source", cwd: "/work", status: { type: "idle" } };
+  const round = (id: string, status = "completed") => ({
+    id,
+    status,
+    items: [],
+  });
+  const managed = {
+    id: "manage",
+    name: "old",
+    archived: false,
+    status: { type: "idle" },
+  };
+  let freshSocket: unknown;
   const control = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -157,12 +190,252 @@ async function smoke({ file, port, cli }: Gateway, other: Gateway) {
                   id: "codex",
                   status: "online",
                   protocol: "agent-v1",
-                  capabilities: ["runtime.full"],
+                  capabilities: [
+                    "runtime.full",
+                    "thread.create",
+                    "project.list",
+                  ],
                 },
               ],
             });
             return;
+          case "thread/queue/list":
+            reply(
+              params.cursor === "next"
+                ? { data: waiting.slice(1) }
+                : {
+                    data: waiting.slice(0, 1),
+                    nextCursor: waiting.length > 1 ? "next" : null,
+                  },
+            );
+            return;
+          case "thread/queue/add": {
+            const { clientUserMessageId, input } = params;
+            queueWrites.push(input[0].text);
+            const queuedSubmission = {
+              id: "row-" + waiting.length,
+              clientUserMessageId,
+              input,
+            };
+            waiting.push(queuedSubmission);
+            if (input[0].text === "lost") return socket.terminate();
+            reply({ queuedSubmission });
+            return;
+          }
+          case "thread/queue/delete": {
+            const ix = waiting.findIndex(
+              (row) => row.id === params.queuedSubmissionId,
+            );
+            queueWrites.push("delete-" + ix);
+            if (ix >= 0) waiting.splice(ix, 1);
+            reply({ deleted: ix >= 0 });
+            return;
+          }
+          case "thread/list":
+            if (
+              params.includedThreadIds?.[0] === "queue-source" &&
+              params.archived === false
+            ) {
+              reply({
+                data: [{ id: "queue-source", status: { type: "active" } }],
+              });
+              return;
+            }
+            if (
+              params.includedThreadIds?.[0] === parent.id &&
+              params.archived === false
+            ) {
+              reply({ data: [parent] });
+              return;
+            }
+            reply({
+              data: params.archived === managed.archived ? [managed] : [],
+            });
+            return;
+          case "thread/name/set":
+          case "thread/archive":
+          case "thread/unarchive":
+            edits.push(method);
+            if (params.threadId !== managed.id) return socket.terminate();
+            if (method === "thread/name/set") {
+              if (params.name !== "unknown") managed.name = params.name;
+              return socket.terminate();
+            }
+            managed.archived = method === "thread/archive";
+            if (managed.archived) return socket.terminate();
+            reply({ thread: managed });
+            return;
+          case "project/list":
+            reply(
+              params.cursor === "more"
+                ? {
+                    data: [
+                      { id: "p", name: "Work", roots: [{ path: "/work" }] },
+                    ],
+                  }
+                : {
+                    data: [{ id: "other", roots: [{ path: "/other" }] }],
+                    nextCursor: "more",
+                  },
+            );
+            return;
+          case "fs/getMetadata":
+            reply({ isDirectory: params.path !== "/missing" });
+            return;
+          case "thread/read":
+            if (
+              params.includeTurns !== false ||
+              params.threadId !== "branch-early"
+            )
+              return socket.terminate();
+            reply({ thread: { id: params.threadId, forkedFromId: "source" } });
+            return;
+          case "thread/fork": {
+            const point = params.lastTurnId ?? "all";
+            forks.push(point);
+            if (
+              params.threadId !== parent.id ||
+              !params.excludeTurns ||
+              !params.deferGoalContinuation ||
+              point === "lost"
+            )
+              return socket.terminate();
+            reply({
+              thread: {
+                ...parent,
+                id: "branch-" + point,
+                forkedFromId: parent.id,
+              },
+            });
+            return;
+          }
+          case "configRequirements/read":
+            reply({
+              requirements: {
+                allowedSandboxModes: ["read-only", "workspace-write"],
+                allowedApprovalsReviewers: ["user"],
+              },
+            });
+            return;
+          case "thread/start":
+            if (params.cwd === "/permission") {
+              if (
+                ++permissionCreates !== 1 ||
+                params.sandbox !== "read-only" ||
+                params.sandboxPolicy ||
+                params.approvalPolicy !== "never" ||
+                params.approvalsReviewer !== "user"
+              )
+                return socket.terminate();
+              reply({
+                ...readonlySettings,
+                thread: {
+                  ...parent,
+                  id: "permission-new",
+                  cwd: "/permission",
+                  canAcceptDirectInput: true,
+                  historyMode: "paginated",
+                },
+              });
+              return;
+            }
+            if (params.cwd === "/lost") {
+              lost++;
+              return socket.terminate();
+            }
+            if (
+              ++created !== 1 ||
+              params.cwd !== "/work" ||
+              params.projectId !== "p" ||
+              params.historyMode !== "paginated"
+            )
+              return socket.terminate();
+            freshSocket = socket;
+            reply({
+              thread: {
+                id: "new",
+                cwd: "/work",
+                projectId: "p",
+                historyMode: "paginated",
+                canAcceptDirectInput: true,
+                status: { type: "idle" },
+              },
+            });
+            return;
+          case "turn/start": {
+            if (params.threadId === parent.id) {
+              if (
+                ++permissionTurns !== 1 ||
+                params.sandbox ||
+                params.sandboxPolicy?.type !== "readOnly" ||
+                params.sandboxPolicy.networkAccess !== false ||
+                params.approvalPolicy !== "never" ||
+                params.approvalsReviewer !== "user"
+              )
+                return socket.terminate();
+              const update = (threadId: string, kind: string) =>
+                socket.send(
+                  JSON.stringify({
+                    method: "thread/settings/updated",
+                    params: {
+                      threadId,
+                      threadSettings: {
+                        approvalPolicy: "never",
+                        approvalsReviewer: "user",
+                        sandboxPolicy: { type: kind, networkAccess: false },
+                      },
+                    },
+                  }),
+                );
+              update(parent.id, "readOnly");
+              update("other", "dangerFullAccess");
+              reply({ turn: round("permission-turn") });
+              socket.send(
+                JSON.stringify({
+                  method: "turn/completed",
+                  params: {
+                    threadId: parent.id,
+                    turn: round("permission-turn"),
+                  },
+                }),
+              );
+              return;
+            }
+            if (
+              ++firstTurns !== 1 ||
+              socket !== freshSocket ||
+              params.threadId !== "new" ||
+              !params.clientUserMessageId ||
+              params.input[0].text !== "first"
+            )
+              return socket.terminate();
+            reply({ turn: { id: "first-turn" } });
+            socket.send(
+              JSON.stringify({
+                method: "turn/completed",
+                params: { threadId: "new", turn: { id: "first-turn" } },
+              }),
+            );
+            return;
+          }
           case "thread/resume":
+            if (params.threadId === parent.id) {
+              if (params.sandbox || params.permissions || params.approvalPolicy)
+                return socket.terminate();
+              reply({
+                thread: { ...parent, canAcceptDirectInput: true },
+                sandbox: {
+                  type: "workspaceWrite",
+                  writableRoots: [],
+                  networkAccess: false,
+                  excludeTmpdirEnvVar: false,
+                  excludeSlashTmp: false,
+                },
+                approvalPolicy: "on-request",
+                approvalsReviewer: "user",
+              });
+              return;
+            }
             reply({
               thread: { id: "a" },
               initialTurnsPage: { data: [{ ...turn, status: "inProgress" }] },
@@ -184,6 +457,49 @@ async function smoke({ file, port, cli }: Gateway, other: Gateway) {
             );
             return;
           case "thread/turns/list":
+            if (params.threadId === "queue-source") {
+              reply({ data: [round("live", "inProgress")] });
+              return;
+            }
+            if (
+              params.threadId === parent.id &&
+              params.itemsView === "notLoaded"
+            ) {
+              reply(
+                params.cursor === "more-turns"
+                  ? {
+                      data: [round("early"), round("bad-range"), round("lost")],
+                    }
+                  : {
+                      data: [round("last"), round("busy", "inProgress")],
+                      nextCursor: "more-turns",
+                    },
+              );
+              return;
+            }
+            if (params.threadId === parent.id) {
+              reply({ data: [round("permission-turn")] });
+              return;
+            }
+            if (params.threadId.startsWith("branch-")) {
+              reply({
+                data:
+                  params.threadId === "branch-early"
+                    ? [round("early")]
+                    : [round("last"), round("early")],
+              });
+              return;
+            }
+            if (
+              params.threadId === "new" &&
+              socket === freshSocket &&
+              firstTurns === 1
+            ) {
+              reply({
+                data: [{ id: "first-turn", status: "completed", items: [] }],
+              });
+              return;
+            }
             if (!interrupts) return socket.terminate();
             reply({ data: [turn] });
             return;
@@ -251,6 +567,19 @@ async function smoke({ file, port, cli }: Gateway, other: Gateway) {
       },
     );
     if (await test.exited) throw Error("配对与读取测试失败");
+    if (created !== 1 || lost !== 1 || firstTurns !== 1)
+      throw Error("Codex 创建或首条发送次数异常");
+    if (
+      edits.join(",") !==
+      "thread/name/set,thread/name/set,thread/archive,thread/unarchive"
+    )
+      throw Error("会话管理写入次数异常");
+    if (queueWrites.join(",") !== "second,delete-1,lost")
+      throw Error("队列写入次数或顺序异常");
+    if (forks.join(",") !== "all,early,bad-range,lost")
+      throw Error("分支范围或创建次数异常");
+    if (permissionTurns !== 1 || permissionCreates !== 1)
+      throw Error("权限预设发送次数异常");
     if (interrupts !== 1) throw Error("Codex 中断次数异常");
     if (opens !== 2 || claims !== 1) throw Error("配对重试次数异常");
   } finally {
