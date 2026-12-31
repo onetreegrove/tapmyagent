@@ -95,6 +95,7 @@ const validInstruction = computed(() => {
     new TextEncoder().encode(value).length <= 8192
   );
 });
+const interruptDialog = ref<HTMLDialogElement>();
 const promptDialog = ref<HTMLDialogElement>();
 const dismissDialog = ref<HTMLDialogElement>();
 function revoke(message?: string) {
@@ -183,6 +184,7 @@ useMobile(
     modal,
     dismissDialog,
     promptDialog,
+    interruptDialog,
     agyDialog,
     taskDialog,
     modelDialog,
@@ -254,7 +256,10 @@ const prompt = computed(() =>
 );
 watch(
   () => prompt.value?.key,
-  () => promptDialog.value?.close(),
+  () => {
+    promptDialog.value?.close();
+    interruptDialog.value?.close();
+  },
   { flush: "sync" },
 );
 async function showRequest(promptKey: string) {
@@ -887,7 +892,7 @@ onMounted(() =>
       </main>
       <div
         class="turn-status"
-        :class="{ controllable: activeTicket }"
+        :class="{ controllable: activeTicket || prompt?.card.kind === 'steer' }"
         v-if="operation"
         role="status"
       >
@@ -920,6 +925,7 @@ onMounted(() =>
         <button
           :class="prompt.card.kind === 'steer' ? 'steer' : 'primary review'"
           v-if="prompt"
+          :disabled="answering"
           @click="promptDialog?.showModal()"
         >
           {{
@@ -929,6 +935,14 @@ onMounted(() =>
                 ? "填写答案"
                 : "查看审批"
           }}{{ prompts.length > 1 ? " (" + prompts.length + ")" : "" }}
+        </button>
+        <button
+          v-if="prompt?.card.kind === 'steer'"
+          class="stop"
+          :disabled="answering"
+          @click="interruptDialog?.showModal()"
+        >
+          中断本轮
         </button>
         <button v-if="!visible" @click="showTasks">查看任务</button>
         <button v-else-if="running" @click="pause">暂停跟踪</button>
@@ -1149,6 +1163,27 @@ onMounted(() =>
         :answer="answer"
         @close="promptDialog?.close()"
       />
+    </dialog>
+    <dialog ref="interruptDialog" aria-labelledby="interruptTitle">
+      <template v-if="prompt?.card.kind === 'steer' && selected">
+        <div id="interruptTitle" class="heading">中断 Codex 本轮？</div>
+        <p>{{ title(selected) }}</p>
+        <p>这会请求 Mac 停止当前轮次。已经执行的命令和文件修改不会撤销。</p>
+        <div class="choices">
+          <button @click="interruptDialog?.close()">取消</button>
+          <button
+            class="primary"
+            data-choice="stop"
+            :disabled="answering"
+            @click="
+              interruptDialog?.close();
+              answer(prompt, 'interrupt', []);
+            "
+          >
+            确认中断
+          </button>
+        </div>
+      </template>
     </dialog>
     <dialog ref="agyDialog" aria-labelledby="agyTitle">
       <template v-if="activeTicket && selected">

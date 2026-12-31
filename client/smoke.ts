@@ -124,6 +124,75 @@ async function smoke({ file, port, cli }: Gateway, other: Gateway) {
   // is ambiguous, so the client must stop after exactly one device/pair.
   let opens = 0,
     claims = 0;
+  // Exercise the live Codex socket without connecting to a desktop engine.
+  let interrupts = 0;
+  const control = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    tls: { key: Bun.file(file("tls.key")), cert: Bun.file(file("tls.pem")) },
+    fetch(req, server) {
+      if (server.upgrade(req, { data: new URL(req.url).pathname })) return;
+      return new Response(null, { status: 400 });
+    },
+    websocket: {
+      message(socket, raw) {
+        const { method, id, params } = JSON.parse(String(raw));
+        const reply = (result: unknown) =>
+          socket.send(JSON.stringify({ id, result }));
+        const turn = { id: "t", status: "interrupted", items: [] };
+        switch (method) {
+          case "initialized":
+            return;
+          case "initialize":
+            reply(
+              socket.data === "/gateway"
+                ? { protocol: "gateway-v1", channel: "gateway" }
+                : { protocol: "agent-v1", engineId: "codex" },
+            );
+            return;
+          case "engines/list":
+            reply({
+              engines: [
+                {
+                  id: "codex",
+                  status: "online",
+                  protocol: "agent-v1",
+                  capabilities: ["runtime.full"],
+                },
+              ],
+            });
+            return;
+          case "thread/resume":
+            reply({
+              thread: { id: "a" },
+              initialTurnsPage: { data: [{ ...turn, status: "inProgress" }] },
+            });
+            return;
+          case "turn/interrupt":
+            if (
+              params.threadId !== "a" ||
+              params.turnId !== "t" ||
+              ++interrupts !== 1
+            )
+              return socket.terminate();
+            reply({});
+            socket.send(
+              JSON.stringify({
+                method: "turn/completed",
+                params: { threadId: "a", turn },
+              }),
+            );
+            return;
+          case "thread/turns/list":
+            if (!interrupts) return socket.terminate();
+            reply({ data: [turn] });
+            return;
+          default:
+            socket.terminate();
+        }
+      },
+    },
+  });
   const faulty = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -171,6 +240,7 @@ async function smoke({ file, port, cli }: Gateway, other: Gateway) {
         env: {
           ...process.env,
           TEST_PORT: port,
+          TEST_CONTROL_PORT: String(control.port),
           TEST_FAULT_PORT: String(faulty.port),
           TEST_PEM: file("tls.pem"),
           TEST_PAIR: cli("pair", "--read-only"),
@@ -181,8 +251,10 @@ async function smoke({ file, port, cli }: Gateway, other: Gateway) {
       },
     );
     if (await test.exited) throw Error("配对与读取测试失败");
+    if (interrupts !== 1) throw Error("Codex 中断次数异常");
     if (opens !== 2 || claims !== 1) throw Error("配对重试次数异常");
   } finally {
+    control.stop(true);
     faulty.stop(true);
   }
 }

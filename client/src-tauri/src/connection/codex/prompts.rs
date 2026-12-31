@@ -195,18 +195,34 @@ impl Request {
     }
 }
 
+struct Control {
+    id: String,
+    interrupt: bool,
+    deadline: tokio::time::Instant,
+    done: oneshot::Sender<Result<()>>,
+}
+
 #[derive(Default)]
 pub(super) struct Prompts {
     pending: HashMap<String, Request>,
     seen: HashSet<Value>,
     changes: HashMap<String, Value>,
-    steer_key: Option<String>,
-    steering: Option<(String, oneshot::Sender<Result<()>>)>,
+    control_key: Option<String>,
+    control: Option<Control>,
 }
 impl Prompts {
     pub(super) fn offer_steer(&mut self, op: &Operation) -> Value {
-        self.steer_key = Some(uuid::Uuid::new_v4().to_string());
-        json!({"type":"steer","turn":op.turn_id,"key":self.steer_key})
+        self.control_key = Some(uuid::Uuid::new_v4().to_string());
+        json!({"type":"steer","turn":op.turn_id,"key":self.control_key})
+    }
+
+    // A busy stream can keep resetting the socket idle timer even if the
+    // server lost the control response. Reattach read-only on expiry.
+    pub(super) async fn control_timeout(&self) {
+        match &self.control {
+            Some(control) => tokio::time::sleep_until(control.deadline).await,
+            None => std::future::pending().await,
+        }
     }
 
     pub(super) fn waiting(&self) -> bool {
@@ -214,11 +230,28 @@ impl Prompts {
     }
 
     pub(super) fn observe(&mut self, op: &Operation, msg: &Value) -> Option<Value> {
-        if let Some((id, _)) = &self.steering {
-            if msg.get("method").is_none() && msg["id"] == *id {
-                let (_, done) = self.steering.take()?;
+        if let Some(control) = &self.control {
+            if msg.get("method").is_none() && msg["id"] == control.id {
+                let Control {
+                    interrupt, done, ..
+                } = self.control.take()?;
                 let result = if !msg["error"].is_null() {
-                    Err("Codex 拒绝补充，请核对当前轮次")
+                    Err(if interrupt {
+                        "Codex 拒绝中断，请核对当前轮次"
+                    } else {
+                        "Codex 拒绝补充，请核对当前轮次"
+                    })
+                } else if interrupt {
+                    // An interrupt acknowledgement does not prove that the turn
+                    // stopped. Only turn/completed and a final snapshot do.
+                    if msg["result"].is_object()
+                        && (msg["result"].get("turnId").is_none()
+                            || msg["result"]["turnId"] == op.turn_id.as_deref()?)
+                    {
+                        let _ = done.send(Ok(()));
+                        return None;
+                    }
+                    Err(UNCONFIRMED)
                 } else if msg["result"]["turnId"] == op.turn_id.as_deref()? {
                     Ok(())
                 } else {
@@ -305,9 +338,18 @@ impl Prompts {
         if op.thread != answer.thread || op.turn_id.as_ref() != Some(&answer.turn) {
             return Err(STALE);
         }
-        if answer.decision == "steer" {
-            if self.waiting() || self.steer_key.as_ref() != Some(&answer.key) {
+        if matches!(answer.decision.as_str(), "steer" | "interrupt") {
+            if self.waiting() || self.control_key.as_ref() != Some(&answer.key) {
                 return Err(STALE);
+            }
+            if answer.decision == "interrupt" {
+                if !answer.answers.is_empty() {
+                    return Err(INVALID);
+                }
+                self.control_key = None;
+                return Ok(json!({"id":answer.key,"method":"turn/interrupt","params":{
+                    "threadId":op.thread,"turnId":op.turn_id
+                }}));
             }
             let [text] = answer.answers.as_slice() else {
                 return Err(INVALID);
@@ -315,7 +357,7 @@ impl Prompts {
             if text.trim().is_empty() || text.len() > 8192 || text.contains('\0') {
                 return Err(INVALID);
             }
-            self.steer_key = None;
+            self.control_key = None;
             return Ok(json!({"id":answer.key,"method":"turn/steer","params":{
                 "threadId":op.thread,"expectedTurnId":op.turn_id,"clientUserMessageId":answer.key,
                 "input":[{"type":"text","text":text}]
@@ -354,9 +396,14 @@ impl Prompts {
             let _ = done.send(Err(UNCONFIRMED));
             return Err(INTERRUPTED);
         }
-        if answer.decision == "steer" {
+        if matches!(answer.decision.as_str(), "steer" | "interrupt") {
             // Keep reading events while waiting for the matching RPC result.
-            self.steering = Some((answer.key, done));
+            self.control = Some(Control {
+                id: answer.key,
+                deadline: tokio::time::Instant::now() + DEADLINE,
+                interrupt: answer.decision == "interrupt",
+                done,
+            });
         } else {
             let _ = done.send(Ok(()));
         }
@@ -490,6 +537,105 @@ mod tests {
             p.take(&op, &answer(&event, "accept")).unwrap()["result"],
             json!({"permissions":{"network":{"enabled":true}},"scope":"turn"})
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "run via bun smoke.ts"]
+    async fn isolated_gateway_interrupt() {
+        let port = std::env::var("TEST_CONTROL_PORT").unwrap();
+        let pem = std::fs::read_to_string(std::env::var("TEST_PEM").unwrap()).unwrap();
+        let client = Client::restore(json!({
+            "address":format!("wss://127.0.0.1:{port}/"),"pem":pem,
+            "device":{"id":"b".repeat(16),"role":"operator"},"token":"a".repeat(64)
+        }))
+        .unwrap();
+        let mut op = operation();
+        let mut link = client.attach(&op, false).await.unwrap();
+        let inbox = Inbox::default();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let channel = Channel::new(move |body| {
+            tx.send(body.deserialize::<Value>().unwrap()).unwrap();
+            Ok(())
+        });
+        let stop = async {
+            let mut offer = rx.recv().await.unwrap();
+            assert_eq!(offer["type"], "snapshot");
+            offer = rx.recv().await.unwrap();
+            assert_eq!(offer["type"], "steer");
+            let (done, ack) = oneshot::channel();
+            inbox
+                .0
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .try_send(Reply {
+                    answer: answer(&offer, "interrupt"),
+                    done,
+                })
+                .unwrap();
+            ack.await.unwrap().unwrap();
+        };
+        let follow = link.follow(&mut op, &channel, true, &inbox);
+        let (page, ()) = timeout(Duration::from_secs(5), async { tokio::join!(follow, stop) })
+            .await
+            .unwrap();
+        assert_eq!(page.unwrap()["data"][0]["status"], "interrupted");
+    }
+
+    #[test]
+    fn interrupt_is_single_use_and_bound_to_the_running_turn() {
+        let mut p = Prompts::default();
+        let op = operation();
+        let mut stop = answer(&p.offer_steer(&op), "interrupt");
+        stop.turn = "old".into();
+        assert!(p.take(&op, &stop).is_err());
+        stop.turn = "t".into();
+        stop.answers.push("unexpected".into());
+        assert!(p.take(&op, &stop).is_err());
+        stop.answers.clear();
+        let prompt = p.observe(&op, &request(COMMAND)).unwrap();
+        assert!(p.take(&op, &stop).is_err());
+        p.take(&op, &answer(&prompt, "cancel")).unwrap();
+        assert_eq!(
+            p.take(&op, &stop).unwrap(),
+            json!({
+                "id":stop.key,"method":"turn/interrupt","params":{"threadId":"a","turnId":"t"}
+            })
+        );
+        assert!(p.take(&op, &stop).is_err());
+        assert!(Prompts::default().take(&op, &stop).is_err());
+    }
+
+    #[test]
+    fn interrupt_ack_is_not_completion_and_rejection_renews_control() {
+        for (reply, accepted) in [
+            (json!({"id":"s","result":{}}), true),
+            (json!({"id":"s","error":{"code":-1}}), false),
+            (json!({"id":"s","result":{"turnId":"old"}}), false),
+        ] {
+            let mut p = Prompts::default();
+            let op = operation();
+            let (done, mut result) = oneshot::channel();
+            p.control = Some(Control {
+                id: "s".into(),
+                interrupt: true,
+                deadline: tokio::time::Instant::now() + DEADLINE,
+                done,
+            });
+            assert!(p.observe(&op, &json!({"id":"other","result":{}})).is_none());
+            assert!(result.try_recv().is_err());
+            let event = p.observe(&op, &reply);
+            assert_eq!(result.try_recv().unwrap().is_ok(), accepted);
+            if accepted {
+                assert!(event.is_none());
+                assert!(p.control_key.is_none());
+            } else {
+                let event = event.unwrap();
+                assert!(event["problem"].is_string());
+                assert_ne!(event["key"], "s");
+            }
+        }
     }
 
     #[test]

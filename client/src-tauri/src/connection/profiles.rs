@@ -124,6 +124,56 @@ mod tests {
     fn entry(name: &str) -> Value {
         json!({"address":format!("wss://{name}"),"device":{"id":"b".repeat(16),"role":"operator"},"token":"a".repeat(64),"pem":""})
     }
+
+    // Pin the decrypted 1000–1002 format independently of the current serializer.
+    fn saved_v2() -> Value {
+        json!({"version":2,"gateways":[
+            {"profile":"00000000-0000-4000-8000-000000000001","address":"wss://first/",
+             "device":{"id":"b".repeat(16),"role":"operator"},"token":"a".repeat(64),"pem":"",
+             "pending":{"thread":"same","engine":"codex","text":"same message",
+                        "clientId":"00000000-0000-4000-8000-000000000003","turnId":null,
+                        "selection":{"model":"example","effort":"high"}}},
+            {"profile":"00000000-0000-4000-8000-000000000002","address":"wss://second/",
+             "device":{"id":"b".repeat(16),"role":"operator"},"token":"c".repeat(64),"pem":"",
+             "pending":{"thread":"same","engine":"agy","text":"same message","revision":"rev",
+                        "clientId":"00000000-0000-4000-8000-000000000004","turnId":"ack"}}
+        ]})
+    }
+
+    #[test]
+    fn v2_preserves_both_journals_across_selection_and_restart() {
+        let data = saved_v2();
+        let mut profiles = Profiles::restore(data.clone()).unwrap();
+        assert_eq!(profiles.record(), data);
+        let rows = &data["gateways"];
+        profiles
+            .activate(rows[1]["profile"].as_str().unwrap())
+            .unwrap();
+        let mut restored = Profiles::restore(profiles.record()).unwrap();
+        assert_eq!(restored.info().unwrap()["pending"], rows[1]["pending"]);
+        restored.current_mut().unwrap().pending = None;
+        restored
+            .activate(rows[0]["profile"].as_str().unwrap())
+            .unwrap();
+        let saved = restored.record();
+        assert_eq!(saved["gateways"][0], rows[0]);
+        assert!(saved["gateways"][1]["pending"].is_null());
+        assert_eq!(saved["gateways"][1]["token"], rows[1]["token"]);
+    }
+
+    #[test]
+    fn unsupported_format_or_broken_second_journal_rejects_the_whole_record() {
+        for version in [json!(3), json!("2"), Value::Null] {
+            let mut data = saved_v2();
+            data["version"] = version;
+            assert!(Profiles::restore(data).is_err());
+        }
+        for (key, invalid) in [("engine", json!("future")), ("clientId", Value::Null)] {
+            let mut data = saved_v2();
+            data["gateways"][1]["pending"][key] = invalid;
+            assert!(Profiles::restore(data).is_err());
+        }
+    }
     #[test]
     fn migrate_switch_and_remove_without_crossing_credentials_or_pending() {
         let mut profiles = Profiles::restore(entry("first")).unwrap();

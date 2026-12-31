@@ -174,6 +174,11 @@ export function useTurn(
     )
       return;
     const run = epoch;
+    const interrupt = decision === "interrupt";
+    if (interrupt) {
+      if (prompt.card.kind !== "steer" || answers.length) return;
+      controlNote.value = "正在请求中断 Codex 本轮…";
+    }
     answering.value = true;
     try {
       await invoke("answer_codex", {
@@ -186,6 +191,17 @@ export function useTurn(
           answers,
         },
       });
+      if (interrupt) {
+        if (
+          run === epoch &&
+          running.value &&
+          supplement.value?.key === prompt.key
+        ) {
+          supplement.value = undefined;
+          controlNote.value = "中断请求已受理，等待 Codex 确认结果…";
+        }
+        return;
+      }
       if (run === epoch && decision === "steer") {
         status.value = "已补充到本轮";
         return;
@@ -194,6 +210,14 @@ export function useTurn(
         return;
       prompts.value = prompts.value.filter((p) => p.key !== prompt.key);
       status.value = "答复已发出，等待 Codex 更新…";
+    } catch (e) {
+      if (!interrupt) throw e;
+      if (
+        run === epoch &&
+        running.value &&
+        supplement.value?.key === prompt.key
+      )
+        controlNote.value = String(e);
     } finally {
       if (run === epoch) answering.value = false;
     }
@@ -250,6 +274,7 @@ export function useTurn(
       if (run !== epoch || !running.value || !operation.value) return;
       if (e.type === "steer") {
         if (op.engine === "codex" && operation.value.turnId === e.turn) {
+          controlNote.value = "";
           if (e.problem) status.value = e.problem;
           supplement.value = {
             key: e.key,
@@ -290,6 +315,7 @@ export function useTurn(
       }
       if (e.type === "reconnecting") {
         clearPrompts();
+        if (op.engine === "codex") controlNote.value = "";
         status.value = "连接中断，" + e.delay + " 秒后核对";
         return;
       }
@@ -359,7 +385,9 @@ export function useTurn(
       notice.value = result.page.stoppedByHook
         ? "AGY 本轮已停止"
         : final?.status === "completed"
-          ? controlNote.value
+          ? op.engine === "codex" && controlNote.value
+            ? "本轮已完成，未确认中断"
+            : controlNote.value
           : final?.status === "interrupted"
             ? "本轮已中断"
             : "本轮失败，请在 Mac 上检查";

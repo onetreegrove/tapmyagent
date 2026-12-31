@@ -632,3 +632,85 @@ test("late replies and notices are scoped to their original pairing", async () =
   profile.value = "A";
   expect(w.feedback.value).toBe("本轮已中断");
 });
+
+test("Codex interrupt is single-use, scoped, and awaits the terminal snapshot", async () => {
+  const w = setup();
+  let resolve!: (v: unknown) => void;
+  let dispatch!: (v: unknown) => void;
+  invoke.mockImplementationOnce(async (_, args) => {
+    dispatch = (args as { events: { onmessage: (v: unknown) => void } }).events
+      .onmessage;
+    return new Promise((done) => {
+      resolve = done;
+    });
+  });
+  const follow = w.observe("turn");
+  dispatch({ type: "steer", key: "old", turn: "turn" });
+  const old = w.supplement.value!;
+  dispatch({ type: "reconnecting", delay: 1 });
+  dispatch({ type: "steer", key: "current", turn: "turn" });
+  const current = w.supplement.value!;
+  await w.answer(old, "interrupt", []);
+  w.target.value = "b";
+  await w.answer(current, "interrupt", []);
+  w.target.value = "a";
+  expect(invoke.mock.calls).toHaveLength(1);
+  invoke.mockResolvedValueOnce(undefined);
+  await Promise.all([
+    w.answer(current, "interrupt", []),
+    w.answer(current, "interrupt", []),
+  ]);
+  expect(invoke.mock.calls[1]).toEqual([
+    "answer_codex",
+    {
+      profile: "first",
+      answer: {
+        thread: "a",
+        turn: "turn",
+        key: "current",
+        decision: "interrupt",
+        answers: [],
+      },
+    },
+  ]);
+  expect(w.running.value).toBe(true);
+  expect(w.controlNote.value).toContain("等待 Codex");
+  expect(w.supplement.value).toBeUndefined();
+  await w.answer(current, "interrupt", []);
+  expect(invoke.mock.calls).toHaveLength(2);
+  resolve({
+    turn: "turn",
+    page: { data: [{ id: "turn", status: "interrupted" }] },
+  });
+  await follow;
+  expect(w.feedback.value).toBe("本轮已中断");
+});
+
+test("lost interrupt response never replays or mislabels a completed turn", async () => {
+  const w = setup();
+  let resolve!: (v: unknown) => void;
+  let dispatch!: (v: unknown) => void;
+  invoke.mockImplementationOnce(async (_, args) => {
+    dispatch = (args as { events: { onmessage: (v: unknown) => void } }).events
+      .onmessage;
+    return new Promise((done) => {
+      resolve = done;
+    });
+  });
+  const follow = w.observe("turn");
+  dispatch({ type: "steer", key: "lost", turn: "turn" });
+  const old = w.supplement.value!;
+  invoke.mockRejectedValueOnce("结果待核对");
+  await w.answer(old, "interrupt", []);
+  expect(w.controlNote.value).toContain("待核对");
+  dispatch({ type: "reconnecting", delay: 1 });
+  dispatch({ type: "steer", key: "new", turn: "turn" });
+  await w.answer(old, "interrupt", []);
+  resolve({
+    turn: "turn",
+    page: { data: [{ id: "turn", status: "completed" }] },
+  });
+  await follow;
+  expect(invoke.mock.calls).toHaveLength(2);
+  expect(w.feedback.value).not.toContain("已中断");
+});

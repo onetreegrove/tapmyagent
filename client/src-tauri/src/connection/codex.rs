@@ -240,6 +240,7 @@ impl Link {
                 tokio::select! {
                     biased;
                     _=&mut idle=>return Err(TIMEOUT),
+                    _=prompts.control_timeout()=>return Err(TIMEOUT),
                     _=ping.tick()=>{
                         timeout(Duration::from_secs(5),self.ws.send(Message::Ping(vec![]))).await.map_err(|_|TIMEOUT)?.map_err(|_|INTERRUPTED)?;
                         continue;
