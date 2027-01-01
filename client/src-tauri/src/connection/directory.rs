@@ -91,10 +91,13 @@ impl Client {
             let mut snapshot = Snapshot::default();
             let base = json!({"archived":request.archived,"limit":100,
                 "zoneId":request.zone_id,"dayStarts":request.day_starts});
+            // A persistent peer retains its directory between calls. Request a
+            // fresh snapshot on page one only, then pin its id for pagination.
             let mut params = base.clone();
+            params["refresh"] = json!(true);
             let mut restarted = false;
-            for seq in 2.. {
-                let page = rpc(&mut ws, seq, "activity/list", params.clone()).await?;
+            loop {
+                let page = ws.request("activity/list", params.clone()).await?;
                 if page["reset"] == true && !restarted {
                     restarted = true;
                     snapshot = Snapshot::default();
@@ -104,10 +107,10 @@ impl Client {
                 let Some(next) = snapshot.append(page, request.archived)? else {
                     return Ok(json!({"data":snapshot.rows,"projects":snapshot.projects}));
                 };
+                params["refresh"] = json!(false);
                 params["cursor"] = json!(next);
                 params["snapshotId"] = json!(snapshot.id);
             }
-            Err(INVALID)
         };
         let result = timeout(Duration::from_secs(45), read)
             .await

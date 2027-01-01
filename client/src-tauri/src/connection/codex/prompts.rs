@@ -390,11 +390,7 @@ impl Prompts {
             }
         };
         let sent = matches!(
-            timeout(
-                Duration::from_secs(5),
-                ws.send(Message::Text(response.to_string()))
-            )
-            .await,
+            timeout(Duration::from_secs(5), ws.respond(response)).await,
             Ok(Ok(()))
         );
         if !sent {

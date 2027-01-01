@@ -111,8 +111,8 @@ impl Client {
         timeout(DEADLINE, async {
             let mut ws = self.open(ROUTE).await?;
             let mut all = vec![];
-            for id in 2..18 {
-                let page = rpc(&mut ws, id, method, args.clone()).await?;
+            for _ in 0..16 {
+                let page = ws.request(method, args.clone()).await?;
                 all.extend(entries(source, &page, cwd)?);
                 if page["nextCursor"].is_null() {
                     return Ok(all);

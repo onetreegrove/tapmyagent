@@ -43,7 +43,6 @@ fn page(mut snapshot: Value, thread: &str) -> Result<Value> {
 
 pub(crate) struct Link {
     ws: Socket,
-    seq: u32,
     controls: bool,
 }
 
@@ -91,11 +90,7 @@ impl Client {
         let ws = timeout(DEADLINE, self.open(ROUTE))
             .await
             .map_err(|_| TIMEOUT)??;
-        Ok(Link {
-            ws,
-            seq: 1,
-            controls,
-        })
+        Ok(Link { ws, controls })
     }
 
     pub(crate) async fn agy_prepare(
@@ -254,8 +249,7 @@ fn update(snapshot: Value, op: &Operation, confirmed: bool, offered: &[String]) 
 
 impl Link {
     async fn call(&mut self, method: &str, body: Value) -> Result<Value> {
-        self.seq += 1;
-        timeout(DEADLINE, rpc(&mut self.ws, self.seq, method, body))
+        timeout(DEADLINE, self.ws.request(method, body))
             .await
             .map_err(|_| TIMEOUT)?
     }
@@ -287,7 +281,7 @@ impl Link {
     async fn changed(&mut self, thread: &str, wait: u64) -> Result<()> {
         let listen = async {
             loop {
-                let v = next_json(&mut self.ws).await?;
+                let v = self.ws.recv().await?;
                 if v["method"] == "thread/changed" && v["params"]["threadId"] == thread {
                     return Ok(());
                 }

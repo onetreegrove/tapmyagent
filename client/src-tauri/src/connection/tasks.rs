@@ -60,8 +60,8 @@ impl Client {
             let mut ws = self.open(route).await?;
             let mut scan = Scan::default();
             let mut params = json!({"limit":100,"archived":false});
-            for index in 0..MAX_PAGES {
-                let page = rpc(&mut ws, index + 2, "thread/list", params.clone()).await?;
+            for _ in 0..MAX_PAGES {
+                let page = ws.request("thread/list", params.clone()).await?;
                 let Some(cursor) = scan.add(page)? else {
                     return Ok(json!({"data":scan.active,"partial":false}));
                 };

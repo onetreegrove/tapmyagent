@@ -184,8 +184,8 @@ impl Client {
             }
             let mut rows = Vec::<Model>::new();
             let mut cursors = std::collections::HashSet::new();
-            for id in 2..12 {
-                let page = rpc(&mut ws, id, "model/list", args.clone()).await?;
+            for _ in 0..10 {
+                let page = ws.request("model/list", args.clone()).await?;
                 for row in page["data"]
                     .as_array()
                     .filter(|a| a.len() <= 100)

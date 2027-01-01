@@ -71,7 +71,7 @@ impl Client {
         &self,
         req: &Request,
         out: &mut (impl Write + Send),
-        progress: impl Fn(u64, u64),
+        mut progress: impl FnMut(u64, u64),
     ) -> Result<u64> {
         project::file_name(&req.path)?;
         let (route, method, cap, path) = match req.engine {
@@ -112,16 +112,14 @@ impl Client {
             out.write_all(&bytes).map_err(|_| STORAGE)?;
             return Ok(bytes.len() as u64);
         }
-        let mut ws = self.open(route).await?;
         let mut state = Transfer::default();
-        let mut id = 2;
         loop {
             let params = json!({"threadId":req.thread,"path":path,"download":{
                 "offset":state.offset,"revision":state.version.as_ref().map(|(_,r)|r)
             }});
-            let v = timeout(Duration::from_secs(20), rpc(&mut ws, id, method, params))
+            let v = self
+                .browse_rpc(route, method, params)
                 .await
-                .map_err(|_| TIMEOUT)?
                 .map_err(|err| {
                     if err == REJECTED {
                         "无法下载，请检查项目范围、文件是否变化及大小是否超过 32 MiB"
@@ -141,7 +139,6 @@ impl Client {
                 }
                 return Ok(size);
             }
-            id += 1;
         }
     }
 }
@@ -279,5 +276,83 @@ mod tests {
             c.download(&req, &mut Vec::new(), |_, _| {}).await,
             Err(INVALID)
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "run via bun smoke.ts"]
+    async fn isolated_gateway_multiplex() {
+        let port = std::env::var("TEST_CONTROL_PORT").unwrap();
+        let pem = std::fs::read_to_string(std::env::var("TEST_PEM").unwrap()).unwrap();
+        let client = Client::restore(json!({
+            "address":format!("wss://127.0.0.1:{port}/"),"pem":pem,
+            "device":{"id":"d".repeat(16),"role":"operator"},"token":"b".repeat(64)
+        }))
+        .unwrap();
+        let other = client.clone();
+        let route = "/engines/codex";
+        let subscribe = |c: Client, thread: &'static str| async move {
+            let mut s = c.open(route).await.unwrap();
+            let reply = s
+                .request("thread/resume", json!({"threadId":thread}))
+                .await
+                .unwrap();
+            assert_eq!(reply["thread"]["id"], thread);
+            let event = s.recv().await.unwrap();
+            assert_eq!(event["params"]["threadId"], thread);
+            assert_eq!(event["method"], "item/commandExecution/requestApproval");
+            s
+        };
+        let (mut a, b) = timeout(Duration::from_secs(4), async {
+            tokio::join!(
+                subscribe(client.clone(), "mux-a"),
+                subscribe(other.clone(), "mux-b")
+            )
+        })
+        .await
+        .unwrap();
+        drop(b);
+        client.probe();
+        // A Pong (and no event from B) must reach the surviving subscription.
+        assert_eq!(
+            timeout(Duration::from_secs(2), a.recv()).await.unwrap(),
+            Ok(Value::Null)
+        );
+        let history = |thread| other.call(route, "thread/turns/list", json!({"threadId":thread}));
+        assert!(timeout(Duration::from_millis(30), history("mux-late"))
+            .await
+            .is_err());
+        tokio::time::sleep(Duration::from_millis(120)).await;
+
+        let mut expected = vec![123; CHUNK as usize];
+        expected.extend_from_slice(&[0, 255]);
+        let req = Request {
+            profile: "test".into(),
+            engine: Engine::Codex,
+            thread: "mux-file".into(),
+            path: "file.bin".into(),
+            digest: Some(project::file_digest(&expected)),
+            #[cfg(target_os = "android")]
+            choose: false,
+        };
+        let mut out = vec![];
+        let mut progress = vec![];
+        let (size, chat) = timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                client.download(&req, &mut out, |offset, _| progress.push(offset)),
+                history("mux-chat")
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(chat.unwrap()["data"][0], "chat");
+        assert_eq!(size, Ok(CHUNK + 2));
+        assert_eq!(out, expected);
+        assert_eq!(progress, [CHUNK, CHUNK + 2]);
+        // The old tracker is pinned to the failed peer. Only the lost read
+        // moved to its replacement. A revocation must prevent further reads.
+        assert_eq!(a.recv().await, Err(INTERRUPTED));
+        assert_eq!(history("mux-revoke").await, Err(REVOKED));
+        assert!(matches!(client.open(route).await, Err(REVOKED)));
+        assert!(matches!(client.open("/gateway").await, Err(REVOKED)));
     }
 }

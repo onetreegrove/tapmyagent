@@ -326,8 +326,7 @@ function show(next: Timeline, mode: Parameters<typeof display>[1]) {
 }
 function wakeTracking() {
   if (document.hidden || !live.value || revoked.value) return;
-  if (anyRunning.value)
-    void invoke("wake_tracks", { profile: profile.value }).catch(() => {});
+  void invoke("wake_tracks", { profile: profile.value }).catch(() => {});
   if (!busy.value) void primary.resumeInterrupted();
 }
 function visibilityChanged() {

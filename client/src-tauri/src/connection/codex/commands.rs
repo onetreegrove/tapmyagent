@@ -126,27 +126,17 @@ impl Client {
         }
         let mut ws=timeout(DEADLINE,async {
             let mut ws=self.open(ROUTE).await?;
-            let r=rpc(&mut ws,2,"thread/resume",json!({"threadId":id,"excludeTurns":true,"initialTurnsPage":{"limit":1,"sortDirection":"desc","itemsView":"summary"}})).await?;
+            let r=ws.request("thread/resume",json!({"threadId":id,"excludeTurns":true,"initialTurnsPage":{"limit":1,"sortDirection":"desc","itemsView":"summary"}})).await?;
             req.check(id,&r)?;
             if let Command::Set{previous,..}|Command::Clear{previous}=&req.action {
-                let current=rpc(&mut ws,3,"thread/goal/get",json!({"threadId":id})).await?;
+                let current=ws.request("thread/goal/get",json!({"threadId":id})).await?;
                 if goal(id,&current)?!=*previous{return Err("目标已变化，请重新打开核对");}
             }
             Ok(ws)
         }).await.map_err(|_|TIMEOUT)??;
         // An RPC acknowledgement does not imply command completion. Only show
         // output for a user shell item observed on this thread after submission.
-        let mut events = std::collections::VecDeque::new();
-        let reply = match timeout(
-            DEADLINE,
-            rpc_with_events(&mut ws, 4, method, args, |event| {
-                if events.len() < 32 {
-                    events.push_back(event);
-                }
-            }),
-        )
-        .await
-        {
+        let reply = match timeout(DEADLINE, ws.request(method, args)).await {
             Ok(Ok(v)) if v.is_object() => v,
             Ok(Err(REVOKED)) => return Err(REVOKED),
             Ok(Err(REJECTED)) => return Err("Codex 拒绝了请求，请检查会话状态和权限"),
@@ -166,10 +156,7 @@ impl Client {
             Command::Shell { command, .. } => {
                 let result = timeout(Duration::from_secs(5), async {
                     loop {
-                        let event = match events.pop_front() {
-                            Some(v) => v,
-                            None => next_json(&mut ws).await?,
-                        };
+                        let event = ws.recv().await?;
                         if let Some(out) = shell_output(&event, id, &req.cwd, &command) {
                             return Ok::<_, &str>(out);
                         }

@@ -159,6 +159,11 @@ async function smoke({ file, port, cli }: Gateway, other: Gateway) {
     status: { type: "idle" },
   };
   let freshSocket: unknown;
+  const resumed: Array<() => void> = [];
+  const muxPeers = new Set<unknown>();
+  const offsets: number[] = [];
+  const concurrent: Array<() => void> = [];
+  const unsubscribed: string[] = [];
   const control = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -173,8 +178,57 @@ async function smoke({ file, port, cli }: Gateway, other: Gateway) {
         const reply = (result: unknown) =>
           socket.send(JSON.stringify({ id, result }));
         const turn = { id: "t", status: "interrupted", items: [] };
+        const thread = params?.threadId;
+        if (thread?.startsWith("mux-")) {
+          if (method === "thread/unsubscribe") {
+            unsubscribed.push(thread);
+            reply({});
+            return;
+          }
+          if (method === "thread/resume") {
+            muxPeers.add(socket);
+            // A server request with a colliding id comes before the RPC result.
+            socket.send(JSON.stringify({
+              id, method: "item/commandExecution/requestApproval", params: { threadId: thread },
+            }));
+            resumed.push(() => reply({ thread: { id: thread } }));
+            if (resumed.length === 2) resumed.reverse().forEach(send => send());
+            return;
+          }
+          if (thread === "mux-revoke") return socket.close(4001, "revoked");
+          if (thread === "mux-late") {
+            setTimeout(() => reply({ stale: true }), 100);
+            return;
+          }
+          if (thread === "mux-chat") {
+            muxPeers.add(socket);
+            concurrent.push(() => reply({ data: ["chat"] }));
+            if (concurrent.length === 2) concurrent.forEach(send => send());
+            return;
+          }
+          if (thread === "mux-file") {
+            const {offset, revision} = params.download;
+            const chunk = 1024 * 1024;
+            offsets.push(offset);
+            const send = () => reply({
+              offset, revision: "a".repeat(64), sizeBytes: chunk + 2,
+              dataBase64: (offset ? Buffer.from([0, 255]) : Buffer.alloc(chunk, 123)).toString("base64"),
+            });
+            if (!offset) {
+              muxPeers.add(socket);
+              concurrent.push(send);
+              if (concurrent.length === 2) concurrent.forEach(send => send());
+            } else if (offsets.length === 2) {
+              socket.terminate();
+            } else if (revision === "a".repeat(64)) send();
+            return;
+          }
+        }
         switch (method) {
           case "initialized":
+            return;
+          case "thread/unsubscribe":
+            reply({ status: "unsubscribed" });
             return;
           case "initialize":
             reply(
@@ -595,6 +649,9 @@ async function smoke({ file, port, cli }: Gateway, other: Gateway) {
       },
     );
     if (await test.exited) throw Error("配对与读取测试失败");
+    if (muxPeers.size !== 1 || offsets.join(",") !== "0,1048576,1048576")
+      throw Error("聊天与分块下载未共用连接，或断线后错误重放了分块");
+    if (!unsubscribed.includes("mux-b")) throw Error("会话订阅未释放");
     if (created !== 1 || lost !== 1 || firstTurns !== 1)
       throw Error("Codex 创建或首条发送次数异常");
     if (

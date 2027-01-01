@@ -41,9 +41,12 @@ impl Client {
                 .map_err(|_| HANDSHAKE_TIMEOUT)??;
             return Ok(json!({"ms":start.elapsed().as_millis()}));
         }
-        let result = self
-            .call("/gateway", "engines/list", json!({"diagnostics":true}))
-            .await?;
+        let result = timeout(Duration::from_secs(20), async {
+            let mut ws = self.dial("/gateway", false).await?;
+            wire_rpc(&mut ws, 2, "engines/list", json!({"diagnostics":true})).await
+        })
+        .await
+        .unwrap_or(Err(TIMEOUT))?;
         let engines: Vec<_> = result["engines"]
             .as_array()
             .ok_or("网关协议不匹配")?

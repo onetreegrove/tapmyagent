@@ -39,12 +39,12 @@ impl Fork {
         Ok(params)
     }
 
-    async fn check_turn(&self, ws: &mut Socket, source: &str) -> Result<u32> {
+    async fn check_turn(&self, ws: &mut Socket, source: &str) -> Result<()> {
         let mut params = json!({"threadId":source,"sortDirection":"desc","itemsView":"notLoaded",
             "limit":if self.latest {1} else {100}});
         let mut seen = HashSet::new();
-        for seq in 2.. {
-            let page = rpc(ws, seq, "thread/turns/list", params.clone()).await?;
+        loop {
+            let page = ws.request("thread/turns/list", params.clone()).await?;
             let rows = page["data"].as_array().ok_or(STALE)?;
             let target = if self.latest {
                 rows.first()
@@ -53,7 +53,7 @@ impl Fork {
             };
             if let Some(turn) = target {
                 return (turn["id"] == self.through && terminal(turn))
-                    .then_some(seq + 1)
+                    .then_some(())
                     .ok_or(STALE);
             }
             let cursor = page["nextCursor"]
@@ -65,7 +65,6 @@ impl Fork {
             }
             params["cursor"] = json!(cursor);
         }
-        Err(STALE)
     }
 }
 
@@ -110,17 +109,17 @@ impl Client {
         {
             return Err("请先等待当前轮次结束并核对发送结果，或选择已结束的历史轮次");
         }
-        let (mut ws, seq) = timeout(DEADLINE, async {
-            let mut ws = self.open_with_capabilities(ROUTE, true).await?;
-            let seq = request.check_turn(&mut ws, source).await?;
-            Result::Ok((ws, seq))
+        let mut ws = timeout(DEADLINE, async {
+            let mut ws = self.open(ROUTE).await?;
+            request.check_turn(&mut ws, source).await?;
+            Result::Ok(ws)
         })
         .await
         .map_err(|_| TIMEOUT)??;
 
         // Never retry thread/fork. An unacknowledged call may have created
         // a persistent thread. Do not guess its identity from a title.
-        let reply = match timeout(DEADLINE, rpc(&mut ws, seq, "thread/fork", params)).await {
+        let reply = match timeout(DEADLINE, ws.request("thread/fork", params)).await {
             Ok(Ok(value)) => value,
             Ok(Err(REJECTED)) => return Err("Codex 拒绝创建分支，请刷新并检查所选轮次"),
             _ => return Err(FORK_UNKNOWN),
@@ -138,9 +137,7 @@ impl Client {
         }
         let page = timeout(
             DEADLINE,
-            rpc(
-                &mut ws,
-                seq + 1,
+            ws.request(
                 "thread/turns/list",
                 json!({"threadId":id,"sortDirection":"desc","itemsView":"summary","limit":20}),
             ),

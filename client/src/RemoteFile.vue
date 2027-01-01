@@ -50,7 +50,7 @@ async function download(choose = false) {
   if (downloading.value || sharing.value) return;
   downloading.value = true;
   downloadError.value = "";
-  message.value = "正在连接网关…";
+  message.value = "正在准备下载…";
   const progress = new Channel<{ ready?: boolean; received: number; total: number }>();
   progress.onmessage = ({ ready, received, total }) => {
     if (!active || !downloading.value) return;

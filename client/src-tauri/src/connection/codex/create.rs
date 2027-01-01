@@ -95,8 +95,8 @@ impl Client {
             let mut params = json!({"limit":100,"sortKey":"recencyAt","sortDirection":"desc"});
             let mut seen = HashSet::new();
             let mut result = Vec::new();
-            for id in 2..34 {
-                let page = rpc(&mut ws, id, "project/list", params.clone()).await?;
+            for _ in 0..32 {
+                let page = ws.request("project/list", params.clone()).await?;
                 roots(&page, &mut result)?;
                 if page["nextCursor"].is_null() {
                     return Ok(result);
@@ -128,8 +128,9 @@ impl Client {
             return Err(UNAVAILABLE);
         }
         let mut ws = timeout(DEADLINE, async {
-            let mut ws = self.open_with_capabilities(ROUTE, true).await?;
-            let meta = rpc(&mut ws, 5, "fs/getMetadata", json!({"path":request.cwd}))
+            let mut ws = self.open(ROUTE).await?;
+            let meta = ws
+                .request("fs/getMetadata", json!({"path":request.cwd}))
                 .await
                 .map_err(|e| if e == REJECTED { INVALID_DIRECTORY } else { e })?;
             if meta["isDirectory"] != true {
@@ -143,7 +144,7 @@ impl Client {
         .await
         .map_err(|_| TIMEOUT)??;
         // From here on, transport failures cannot be retried as reads.
-        let reply = match timeout(DEADLINE, rpc(&mut ws, 2, "thread/start", params)).await {
+        let reply = match timeout(DEADLINE, ws.request("thread/start", params)).await {
             Ok(Ok(value)) => value,
             Ok(Err(REVOKED)) => return Err(REVOKED),
             Ok(Err(REJECTED)) => return Err("Codex 拒绝创建，请检查工作目录和项目权限"),
@@ -159,7 +160,6 @@ impl Client {
                 permission: None,
                 effective: permissions::effective(&reply),
                 page: Value::Null,
-                early: Default::default(),
             },
         ))
     }

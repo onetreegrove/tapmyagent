@@ -33,6 +33,9 @@ impl Profiles {
         Ok(())
     }
     pub fn add(&mut self, client: Client) {
+        if let Some(old) = self.current_mut() {
+            old.pool = Arc::default();
+        }
         self.0.insert(0, (Uuid::new_v4().to_string(), client));
     }
     pub fn activate(&mut self, profile: &str) -> Result<()> {
@@ -41,7 +44,10 @@ impl Profiles {
             .iter()
             .position(|(id, _)| id == profile)
             .ok_or("没有此配对")?;
-        self.0[..=index].rotate_right(1);
+        if index != 0 {
+            self.0[0].1.pool = Arc::default();
+            self.0[..=index].rotate_right(1);
+        }
         Ok(())
     }
     pub fn remove_current(&mut self) {

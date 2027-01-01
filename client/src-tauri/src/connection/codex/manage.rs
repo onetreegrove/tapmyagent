@@ -87,7 +87,7 @@ impl Client {
         let mut ws = timeout(DEADLINE, self.open(ROUTE))
             .await
             .map_err(|_| TIMEOUT)??;
-        match timeout(DEADLINE, rpc(&mut ws, 2, method, params)).await {
+        match timeout(DEADLINE, ws.request(method, params)).await {
             Ok(Ok(reply))
                 if reply.is_object() && (!change.archived() || reply["thread"]["id"] == thread) =>
             {

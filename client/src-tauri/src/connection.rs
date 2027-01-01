@@ -72,7 +72,9 @@ pub(crate) mod profiles;
 pub(crate) mod project;
 pub(crate) mod proxy;
 mod reads;
+mod transport;
 pub(crate) use reads::timeline_page;
+use transport::Socket;
 mod runtime;
 pub(crate) mod search;
 pub(crate) mod tasks;
@@ -141,14 +143,14 @@ impl Operation {
     }
 }
 
-type Socket = tokio_tungstenite::WebSocketStream<tokio_rustls::client::TlsStream<proxy::Stream>>;
+type Wire = tokio_tungstenite::WebSocketStream<tokio_rustls::client::TlsStream<proxy::Stream>>;
 
 #[derive(Clone)]
 pub(super) struct Client {
     pub(crate) pending: Option<Operation>,
     #[cfg(any(target_os = "android", test))]
     pub(crate) pem: String,
-    reads: Arc<reads::Reads>,
+    pool: Arc<transport::Pool>,
     base: Url,
     token: String,
     tls: Arc<ClientConfig>,
@@ -212,7 +214,7 @@ impl Client {
             token,
             device,
             tls,
-            reads: Arc::default(),
+            pool: Arc::default(),
             proxy: None,
             saved: false,
         })
@@ -224,13 +226,7 @@ impl Client {
             .map_err(|_| TIMEOUT)?
     }
     async fn request(&self, route: &str, method: &str, params: Value) -> Result<Value> {
-        let mut ws = self.open(route).await?;
-        let result = rpc(&mut ws, 2, method, params).await;
-        let _ = ws.close(None).await;
-        result
-    }
-    async fn open(&self, route: &str) -> Result<Socket> {
-        self.open_with_capabilities(route, false).await
+        self.open(route).await?.request(method, params).await
     }
     async fn secure(&self, url: &Url) -> Result<tokio_rustls::client::TlsStream<proxy::Stream>> {
         let host = url
@@ -265,7 +261,7 @@ impl Client {
                 _ => TLS_INVALID,
             })
     }
-    async fn open_with_capabilities(&self, route: &str, interactive: bool) -> Result<Socket> {
+    async fn dial(&self, route: &str, interactive: bool) -> Result<Wire> {
         let mut url = self.base.clone();
         url.set_path(route);
         let tls = self.secure(&url).await?;
@@ -294,7 +290,7 @@ impl Client {
         if interactive {
             capabilities["requiredHumanApproval"] = json!(true)
         }
-        let info = rpc(
+        let info = wire_rpc(
             &mut ws,
             1,
             "initialize",
@@ -326,7 +322,7 @@ impl Client {
     }
 }
 
-async fn next_json(ws: &mut Socket) -> Result<Value> {
+async fn next_wire(ws: &mut Wire) -> Result<Value> {
     loop {
         match ws.next().await {
             Some(Ok(Message::Text(raw))) => {
@@ -343,30 +339,25 @@ async fn next_json(ws: &mut Socket) -> Result<Value> {
 }
 
 pub(crate) const REJECTED: &str = "请求被拒绝，请检查引擎状态和权限";
-async fn rpc(ws: &mut Socket, id: u32, method: &str, params: Value) -> Result<Value> {
-    rpc_with_events(ws, id, method, params, |_| {}).await
+fn decode_reply(reply: &mut Value) -> Result<Value> {
+    if !reply["error"].is_null() {
+        return Err(REJECTED);
+    }
+    reply.get_mut("result").map(Value::take).ok_or("响应无效")
 }
-async fn rpc_with_events(
-    ws: &mut Socket,
-    id: u32,
-    method: &str,
-    params: Value,
-    mut notify: impl FnMut(Value),
-) -> Result<Value> {
+
+// Initialization, pairing and explicit diagnostics run before or outside the pool.
+async fn wire_rpc(ws: &mut Wire, id: u32, method: &str, params: Value) -> Result<Value> {
     ws.send(Message::Text(
         json!({"id":id,"method":method,"params":params}).to_string(),
     ))
     .await
     .map_err(|_| INTERRUPTED)?;
     loop {
-        let mut reply = next_json(ws).await?;
+        let mut reply = next_wire(ws).await?;
         if reply["id"] == id && reply.get("method").is_none() {
-            if !reply["error"].is_null() {
-                return Err(REJECTED);
-            }
-            return reply.get_mut("result").map(Value::take).ok_or("响应无效");
+            return decode_reply(&mut reply);
         }
-        notify(reply);
     }
 }
 
@@ -424,7 +415,7 @@ impl Client {
         const DELAYS: [u64; 2] = [1, 3];
         let mut delays = DELAYS.into_iter().enumerate();
         let mut ws = loop {
-            let result = timeout(Duration::from_secs(20), client.open("/pair"))
+            let result = timeout(Duration::from_secs(20), client.dial("/pair", false))
                 .await
                 .unwrap_or(Err(HANDSHAKE_TIMEOUT));
             match result {
@@ -447,7 +438,7 @@ impl Client {
         progress("正在确认配对…".into());
         let device = timeout(
             Duration::from_secs(20),
-            rpc(&mut ws, 2, "device/pair", json!({})),
+            wire_rpc(&mut ws, 2, "device/pair", json!({})),
         )
         .await
         .map_err(|_| CLAIM_UNKNOWN)?
@@ -610,7 +601,7 @@ mod tests {
             let _ = tokio::io::copy_bidirectional(&mut inbound, &mut upstream).await;
         });
         let preflight = Client::new(&slow, code.clone(), &pem).unwrap();
-        let mut ws = timeout(Duration::from_secs(15), preflight.open("/pair"))
+        let mut ws = timeout(Duration::from_secs(15), preflight.dial("/pair", false))
             .await
             .unwrap()
             .unwrap();
@@ -647,12 +638,12 @@ mod tests {
             .any(|t| t["id"] == "one"));
         let history = || c.browse(Some("agy".into()), Some("one".into()));
         let route = "/engines/agy";
-        assert_eq!(c.reads.next_id(route), 3);
+        assert_eq!(c.pool.next_id(route), 3);
         let first = history().await.unwrap();
-        assert_eq!(c.reads.next_id(route), 4);
-        c.reads.disconnect(route).await;
+        assert_eq!(c.pool.next_id(route), 4);
+        c.pool.disconnect(route).await;
         assert_eq!(history().await.unwrap(), first);
-        assert_eq!(c.reads.next_id(route), 3);
+        assert_eq!(c.pool.next_id(route), 3);
         // Exercise the real gateway's snapshot and public message search
         // with a read-only AGY device. No Codex route or account is needed.
         for archived in [false, true] {

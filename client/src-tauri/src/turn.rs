@@ -84,7 +84,12 @@ async fn journal(
 // Wake only live subscriptions on this pairing. Do not create a new
 // subscription for a task that the user paused.
 #[tauri::command]
-pub(crate) fn wake_tracks(writer: tauri::State<'_, Writer>, profile: String) {
+pub(crate) async fn wake_tracks(
+    state: tauri::State<'_, Session>,
+    writer: tauri::State<'_, Writer>,
+    profile: String,
+) -> Result<()> {
+    state.lock().await.client(&profile)?.probe();
     for track in writer
         .tracks
         .lock()
@@ -96,6 +101,7 @@ pub(crate) fn wake_tracks(writer: tauri::State<'_, Writer>, profile: String) {
             track.codex.wake.notify_waiters();
         }
     }
+    Ok(())
 }
 
 #[tauri::command]

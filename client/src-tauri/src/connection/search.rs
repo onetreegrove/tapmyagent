@@ -32,20 +32,22 @@ impl Client {
             Engine::Codex => return Err(DENIED),
             Engine::Agy => "/engines/agy",
         };
-        let socket = timeout(Duration::from_secs(20), self.open(route))
+        // The gateway keeps just one scan cursor per peer, and serializes
+        // scan batches with file reads. Isolate it for the life of this search.
+        let socket = timeout(Duration::from_secs(20), self.dial(route, false))
             .await
             .map_err(|_| TIMEOUT)?;
         if matches!(socket, Err(DENIED)) {
             self.call("/gateway", "engines/list", json!({})).await?;
         }
-        let mut ws = socket?;
+        let mut ws = Socket::isolated(socket?);
         let mut params =
             json!({"query":q.query.trim(),"text":q.text,"archived":q.archived,"running":q.running});
         let mut seen = std::collections::HashSet::new();
-        for seq in 2.. {
+        loop {
             let page = timeout(
                 Duration::from_secs(50),
-                rpc(&mut ws, seq, "activity/search", params),
+                ws.request("activity/search", params),
             )
             .await
             .map_err(|_| TIMEOUT)??;
@@ -72,7 +74,6 @@ impl Client {
             }
             params = json!({"cursor":cursor});
         }
-        Err(INVALID)
     }
 }
 

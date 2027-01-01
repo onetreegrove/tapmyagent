@@ -53,7 +53,6 @@ pub(crate) struct Link {
     permission: Option<permissions::Mode>,
     effective: Value,
     page: Value,
-    early: std::collections::VecDeque<Value>,
 }
 
 fn ready(thread: &Value) -> bool {
@@ -103,19 +102,16 @@ impl Client {
             }
         }
         timeout(DEADLINE, async {
-            let mut ws = self.open_with_capabilities(ROUTE, true).await?;
-            let mut early = Default::default();
-            let mut result = rpc_with_events(
-                &mut ws,
-                2,
-                "thread/resume",
-                json!({
-                    "threadId":op.thread,"excludeTurns":true,
-                    "initialTurnsPage":{"limit":20,"sortDirection":"desc","itemsView":"summary"}
-                }),
-                |msg| buffer(&mut early, op, msg),
-            )
-            .await?;
+            let mut ws = self.open(ROUTE).await?;
+            let mut result = ws
+                .request(
+                    "thread/resume",
+                    json!({
+                        "threadId":op.thread,"excludeTurns":true,
+                        "initialTurnsPage":{"limit":20,"sortDirection":"desc","itemsView":"summary"}
+                    }),
+                )
+                .await?;
             let thread = &result["thread"];
             if thread["id"] != op.thread {
                 return Err("恢复的会话与发送目标不符");
@@ -133,7 +129,6 @@ impl Client {
                 permission: None,
                 effective: permissions::effective(&result),
                 page: result["initialTurnsPage"].take(),
-                early,
             })
         })
         .await
@@ -172,31 +167,6 @@ fn event(op: &Operation, msg: &Value) -> Option<Value> {
     }
 }
 
-// A server request, its matching patch or its resolution can precede
-// the acknowledgement for turn/start or thread/resume.
-fn buffer(queue: &mut std::collections::VecDeque<Value>, op: &Operation, msg: Value) {
-    if msg["params"]["threadId"] != op.thread || queue.len() >= 128 {
-        return;
-    }
-    if !msg["id"].is_null()
-        || matches!(
-            msg["method"].as_str(),
-            Some(
-                "thread/settings/updated"
-                    | "serverRequest/resolved"
-                    | "turn/plan/updated"
-                    | "item/commandExecution/terminalInteraction"
-                    | "item/started"
-                    | "item/agentMessage/delta"
-                    | "item/completed"
-                    | "turn/completed"
-            )
-        )
-    {
-        queue.push_back(msg)
-    }
-}
-
 impl Link {
     pub async fn start(&mut self, op: &mut Operation) -> Result<()> {
         let mut input = Vec::new();
@@ -217,14 +187,9 @@ impl Link {
                 self.effective = Value::Null;
             }
         }
-        let ack = timeout(
-            DEADLINE,
-            rpc_with_events(&mut self.ws, 3, "turn/start", params, |msg| {
-                buffer(&mut self.early, op, msg)
-            }),
-        )
-        .await
-        .map_err(|_| TIMEOUT)??;
+        let ack = timeout(DEADLINE, self.ws.request("turn/start", params))
+            .await
+            .map_err(|_| TIMEOUT)??;
         op.turn_id = Some(
             ack["turn"]["id"]
                 .as_str()
@@ -237,9 +202,7 @@ impl Link {
     async fn snapshot(&mut self, op: &Operation) -> Result<Value> {
         timeout(
             DEADLINE,
-            rpc(
-                &mut self.ws,
-                4,
+            self.ws.request(
                 "thread/turns/list",
                 json!({
                     "threadId":op.thread,"limit":20,"sortDirection":"desc","itemsView":"summary"
@@ -283,45 +246,20 @@ impl Link {
         let _ = channel.send(prompts.offer_steer(op));
         // Periodically reattach if the peer went silent, including a lost
         // completion event. Never assume that a closed socket ends a turn.
-        let mut ping = tokio::time::interval_at(
-            tokio::time::Instant::now() + Duration::from_secs(25),
-            Duration::from_secs(25),
-        );
         let idle = tokio::time::sleep(Duration::from_secs(60));
         tokio::pin!(idle);
-        let mut probing = false;
-        let probe = tokio::time::sleep(Duration::ZERO);
-        tokio::pin!(probe);
         loop {
-            let msg = if let Some(msg) = self.early.pop_front() {
-                msg
-            } else {
-                tokio::select! {
-                    biased;
-                    _=&mut idle=>return Err(TIMEOUT),
-                    _=prompts.control_timeout()=>return Err(TIMEOUT),
-                    _=&mut probe, if probing => return Err(TIMEOUT),
-                    _=inbox.wake.notified(), if !probing => {
-                        // Check for a half-open mobile socket without disrupting
-                        // pending approvals on a healthy connection.
-                        probing = true;
-                        probe.as_mut().reset(tokio::time::Instant::now()+Duration::from_secs(6));
-                        ping.reset_immediately();
-                        continue;
-                    }
-                    _=ping.tick()=>{
-                        timeout(Duration::from_secs(5),self.ws.send(Message::Ping(vec![]))).await.map_err(|_|TIMEOUT)?.map_err(|_|INTERRUPTED)?;
-                        continue;
-                    }
-                    msg=next_json(&mut self.ws)=>msg?,
-                    Some(reply)=replies.recv()=>{
-                        prompts.respond(&mut self.ws,op,reply).await?;
-                        idle.as_mut().reset(tokio::time::Instant::now()+Duration::from_secs(60));
-                        continue;
-                    }
+            let msg = tokio::select! {
+                biased;
+                _ = &mut idle => return Err(TIMEOUT),
+                _ = prompts.control_timeout() => return Err(TIMEOUT),
+                msg = self.ws.recv() => msg?,
+                Some(reply) = replies.recv() => {
+                    prompts.respond(&mut self.ws, op, reply).await?;
+                    idle.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(60));
+                    continue;
                 }
             };
-            probing = false;
             if msg["method"] == "thread/settings/updated" && msg["params"]["threadId"] == op.thread
             {
                 self.effective = permissions::effective(&msg["params"]["threadSettings"]);

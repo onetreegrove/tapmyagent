@@ -88,7 +88,8 @@ fn allowed(reply: &Value) -> Result<Vec<Mode>> {
 }
 
 async fn requirements(ws: &mut Socket) -> Result<Vec<Mode>> {
-    let reply = rpc(ws, 8, "configRequirements/read", json!({}))
+    let reply = ws
+        .request("configRequirements/read", json!({}))
         .await
         .map_err(|_| UNAVAILABLE)?;
     allowed(&reply)
@@ -156,15 +157,11 @@ impl Client {
             }
         }
         timeout(DEADLINE, async {
-            let mut ws = self.open_with_capabilities(ROUTE, true).await?;
+            let mut ws = self.open(ROUTE).await?;
             let current = if let Some(id) = thread {
-                let reply = rpc(
-                    &mut ws,
-                    2,
-                    "thread/resume",
-                    json!({"threadId":id,"excludeTurns":true}),
-                )
-                .await?;
+                let reply = ws
+                    .request("thread/resume", json!({"threadId":id,"excludeTurns":true}))
+                    .await?;
                 if reply["thread"]["id"] != id || !ready(&reply["thread"]) {
                     return Err("当前会话不可输入，请刷新后重试");
                 }

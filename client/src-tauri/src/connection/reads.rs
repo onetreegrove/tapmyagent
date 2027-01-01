@@ -1,55 +1,9 @@
-// Only allowlisted read RPCs may use these sockets. Subscriptions, diagnostics, pairing
-// and writes always use their own connections, even when the route matches.
 use super::*;
-use std::{collections::HashMap, sync::Mutex};
-use tokio::time::Instant;
-
-const IDLE: Duration = Duration::from_secs(30);
-struct Idle {
-    socket: Socket,
-    next: u32,
-    since: Instant,
-}
-
-#[derive(Default)]
-pub(super) struct Reads(Mutex<HashMap<&'static str, Idle>>);
-
-impl Reads {
-    fn take(&self, route: &str) -> Option<Idle> {
-        self.0
-            .lock()
-            .unwrap()
-            .remove(route)
-            .filter(|s| s.since.elapsed() < IDLE)
-    }
-
-    fn park(self: &Arc<Self>, route: &'static str, socket: Socket, next: u32) {
-        let since = Instant::now();
-        self.0.lock().unwrap().insert(
-            route,
-            Idle {
-                socket,
-                next,
-                since,
-            },
-        );
-        let pool = Arc::downgrade(self);
-        tokio::spawn(async move {
-            tokio::time::sleep_until(since + IDLE).await;
-            if let Some(pool) = pool.upgrade() {
-                let mut slots = pool.0.lock().unwrap();
-                if slots.get(route).is_some_and(|s| s.since == since) {
-                    slots.remove(route);
-                }
-            }
-        });
-    }
-}
 
 impl Client {
     pub(super) fn set_proxy(&mut self, proxy: Option<Arc<proxy::Proxy>>) {
         self.proxy = proxy;
-        self.reads = Arc::default();
+        self.pool = Arc::default();
     }
 
     pub(super) async fn browse_rpc(
@@ -58,51 +12,34 @@ impl Client {
         method: &str,
         params: Value,
     ) -> Result<Value> {
-        let route = match (route, method) {
-            ("/gateway", "engines/list") => "/gateway",
-            (
-                "/engines/codex",
-                "thread/list" | "thread/turns/list" | "fuzzyFileSearch" | "fs/readDirectory",
-            ) => "/engines/codex",
-            ("/engines/agy", "thread/list" | "thread/turns/list" | "input/paths") => "/engines/agy",
-            _ => return self.call(route, method, params).await,
-        };
+        // Only repeat a stateless read on a lost peer. Never replay a write,
+        // a connection-bound cursor or a rejected request.
+        if !matches!(
+            (route, method),
+            ("/gateway", "engines/list")
+                | (
+                    "/engines/codex",
+                    "thread/list"
+                        | "thread/turns/list"
+                        | "fuzzyFileSearch"
+                        | "fs/readDirectory"
+                        | "activity/file"
+                )
+                | (
+                    "/engines/agy",
+                    "thread/list" | "thread/turns/list" | "input/paths" | "fs/readFile"
+                )
+        ) {
+            return self.call(route, method, params).await;
+        }
         timeout(Duration::from_secs(20), async {
-            // Never queue an interactive read behind another in-flight request.
-            if let Some(mut idle) = self.reads.take(route) {
-                let request = rpc(&mut idle.socket, idle.next, method, params.clone());
-                // A Wi-Fi/mobile handoff can silently black-hole the old TCP
-                // stream. Only safe reads get one fresh, authenticated attempt.
-                match timeout(Duration::from_secs(5), request).await {
-                    Ok(Err(INTERRUPTED)) | Err(_) => (),
-                    Ok(Err(e)) => return Err(e),
-                    Ok(Ok(value)) => {
-                        if let Some(next) = idle.next.checked_add(1) {
-                            self.reads.park(route, idle.socket, next);
-                        }
-                        return Ok(value);
-                    }
-                }
+            match self.request(route, method, params.clone()).await {
+                Err(INTERRUPTED) => self.request(route, method, params).await,
+                result => result,
             }
-            let mut socket = self.open(route).await?;
-            let value = rpc(&mut socket, 2, method, params).await?;
-            self.reads.park(route, socket, 3);
-            Ok(value)
         })
         .await
         .map_err(|_| TIMEOUT)?
-    }
-}
-
-#[cfg(test)]
-impl Reads {
-    pub(super) fn next_id(&self, route: &str) -> u32 {
-        self.0.lock().unwrap()[route].next
-    }
-    pub(super) async fn disconnect(self: &Arc<Self>, route: &'static str) {
-        let mut slot = self.take(route).unwrap();
-        slot.socket.close(None).await.unwrap();
-        self.park(route, slot.socket, slot.next);
     }
 }
 

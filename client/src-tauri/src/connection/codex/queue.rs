@@ -58,14 +58,13 @@ fn entry(row: &Value) -> Result<Value> {
     Ok(json!({"id":id,"clientId":client,"text":text}))
 }
 
-async fn list(ws: &mut Socket, thread: &str, seq: &mut u32) -> Result<Vec<Value>> {
+async fn list(ws: &mut Socket, thread: &str) -> Result<Vec<Value>> {
     let mut params = json!({"threadId":thread,"limit":100});
     let mut entries = Vec::new();
     let mut ids = HashSet::new();
     let mut cursors = HashSet::new();
     loop {
-        *seq += 1;
-        let page = rpc(ws, *seq, "thread/queue/list", params.clone()).await?;
+        let page = ws.request("thread/queue/list", params.clone()).await?;
         for row in page["data"].as_array().ok_or(INVALID)? {
             let e = entry(row)?;
             if !ids.insert(e["id"].as_str().unwrap().to_owned()) {
@@ -111,22 +110,20 @@ impl Client {
         if !matches!(action, QueueAction::Sync { .. }) {
             self.lookup_thread(thread, false).await?;
         }
-        let (mut ws, entries, seq, history) = timeout(DEADLINE, async {
+        let (mut ws, entries, history) = timeout(DEADLINE, async {
             let mut ws = self.open(ROUTE).await?;
-            let mut seq = 1;
-            let entries = list(&mut ws, thread, &mut seq).await?;
-            let history = rpc(
-                &mut ws,
-                seq + 1,
-                "thread/turns/list",
-                json!({
+            let entries = list(&mut ws, thread).await?;
+            let history = ws
+                .request(
+                    "thread/turns/list",
+                    json!({
                 "threadId":thread,"limit":20,"sortDirection":"desc","itemsView":"summary"}),
-            )
-            .await?;
+                )
+                .await?;
             if !history["data"].is_array() {
                 return Err(INVALID);
             }
-            Ok((ws, entries, seq + 2, history))
+            Ok((ws, entries, history))
         })
         .await
         .map_err(|_| TIMEOUT)??;
@@ -175,7 +172,7 @@ impl Client {
                 )
             }
         };
-        let reply = match timeout(DEADLINE, rpc(&mut ws, seq, method, params)).await {
+        let reply = match timeout(DEADLINE, ws.request(method, params)).await {
             Ok(Ok(v)) => v,
             Ok(Err(REJECTED)) => return Err("Codex 拒绝队列操作，请同步后检查"),
             Ok(Err(REVOKED)) => return Err(REVOKED),

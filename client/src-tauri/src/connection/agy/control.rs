@@ -141,10 +141,9 @@ impl Slot {
         };
         let instruction = body["text"].as_str().map(str::to_owned);
         // The gateway waits up to 45 s for a compatible invocation boundary.
-        link.seq += 1;
         let result = timeout(
             Duration::from_secs(50),
-            rpc(&mut link.ws, link.seq, "desktop/control", body),
+            link.ws.request("desktop/control", body),
         )
         .await
         .map_err(|_| TIMEOUT)?;
