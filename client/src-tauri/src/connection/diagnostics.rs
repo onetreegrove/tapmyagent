@@ -99,7 +99,7 @@ pub(crate) async fn diagnose_gateway(
             } => {
                 let mut c = Client::with_credential(&address, String::new(), &pem, Value::Null)
                     .map_err(cause)?;
-                c.proxy = session.resolve_proxy(proxy.as_deref()).map_err(cause)?;
+                c.set_proxy(session.resolve_proxy(proxy.as_deref()).map_err(cause)?);
                 (c, true)
             }
         }

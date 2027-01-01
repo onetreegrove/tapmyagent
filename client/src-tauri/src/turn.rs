@@ -81,6 +81,23 @@ async fn journal(
     Ok(())
 }
 
+// Wake only live subscriptions on this pairing. Do not create a new
+// subscription for a task that the user paused.
+#[tauri::command]
+pub(crate) fn wake_tracks(writer: tauri::State<'_, Writer>, profile: String) {
+    for track in writer
+        .tracks
+        .lock()
+        .unwrap()
+        .values()
+        .filter_map(Weak::upgrade)
+    {
+        if track.profile == profile {
+            track.codex.wake.notify_waiters();
+        }
+    }
+}
+
 #[tauri::command]
 pub(crate) fn pause_turn(
     writer: tauri::State<'_, Writer>,
@@ -317,6 +334,20 @@ pub(crate) async fn send_turn(
         .await
         .client(&profile)
         .map_err(connection::read_failure)?;
+    // Android only allows starting the opt-in foreground service while
+    // visible. Protect preparation too, including the first thread creation.
+    #[cfg(target_os = "android")]
+    let alerts = if client.saved {
+        let alerts = crate::alerts::Alerts {
+            app: app.clone(),
+            profile: profile.clone(),
+            token: uuid::Uuid::new_v4().to_string(),
+        };
+        alerts.start().await;
+        Some(alerts)
+    } else {
+        None
+    };
     let (thread, fresh) = if let Some(new) = &create {
         if engine != Engine::Codex
             || !thread.is_empty()
@@ -359,6 +390,10 @@ pub(crate) async fn send_turn(
     let (track, mut stop) = writer
         .register(&profile, engine, &thread)
         .map_err(failure)?;
+    #[cfg(target_os = "android")]
+    if let Some(alerts) = alerts {
+        let _ = track.codex.alerts.set(alerts);
+    }
     // Explicitly follow an existing desktop turn. Never journal this as a
     // submitted message or enter the turn/start path.
     if let Some(turn) = observe {
@@ -386,7 +421,7 @@ pub(crate) async fn send_turn(
             r=drive(&app,&state,&client,&track,&mut op,None,&events)=>r.map_err(connection::read_failure)?,
             _=stop.changed()=>return Err(connection::read_failure("已暂停跟踪，桌面任务仍可能继续")),
         };
-        return Ok(json!({"page":page,"turn":op.turn_id}));
+        return Ok(json!({"page":connection::timeline_page(page),"turn":op.turn_id}));
     }
     let mut op = match (text, client.pending.clone()) {
         (Some(text), None) => if files.is_empty() && refs.is_empty() {
@@ -431,7 +466,7 @@ pub(crate) async fn send_turn(
     match result {
         Ok(page) => {
             journal(&app, &state, None).await.map_err(failure)?;
-            Ok(json!({"page":page,"turn":op.turn_id,"created":created}))
+            Ok(json!({"page":connection::timeline_page(page),"turn":op.turn_id,"created":created}))
         }
         Err(message) => Err(failure(message)),
     }
@@ -448,17 +483,6 @@ async fn drive(
 ) -> Result<Value> {
     // Only a freshly prepared link can submit. Every retry below is read-only.
     let inbox = &track.codex;
-    #[cfg(target_os = "android")]
-    if client.saved {
-        let _ = inbox.alerts.set(crate::alerts::Alerts {
-            app: app.clone(),
-            profile: track.profile.clone(),
-            token: uuid::Uuid::new_v4().to_string(),
-        });
-        if let Some(alerts) = inbox.alerts.get() {
-            alerts.start().await;
-        }
-    }
     let mut run = track.agy.run();
     let first = match link {
         Some(Link::Agy(mut link)) => link.submit(op, events, &mut run).await,
@@ -476,13 +500,16 @@ async fn drive(
         None => recover(client, op, events, inbox, &mut run).await,
     };
     let mut result = first;
-    for seconds in [1, 3, 8] {
+    for (attempt, seconds) in [1, 3, 8, 15, 30, 30, 30].into_iter().enumerate() {
         let Err(e) = result else { break };
-        if connection::read_failure(e)["kind"] != "transient" && e != connection::codex::UNKNOWN {
+        if !retry_tracking(e, attempt) {
             break;
         }
         let _ = events.send(json!({"type":"reconnecting","delay":seconds}));
-        sleep(Duration::from_secs(seconds)).await;
+        tokio::select! {
+            _ = sleep(Duration::from_secs(seconds)) => (),
+            _ = inbox.wake.notified() => (),
+        }
         result = recover(client, op, events, inbox, &mut run).await;
     }
     if !op.client_id.is_empty()
@@ -500,6 +527,11 @@ async fn drive(
         }
     }
     result
+}
+
+fn retry_tracking(error: &str, attempt: usize) -> bool {
+    connection::read_failure(error)["kind"] == "transient"
+        || (error == codex::UNKNOWN && attempt < 3)
 }
 
 async fn recover(
@@ -522,6 +554,14 @@ async fn recover(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_transport_errors_get_extended_tracking_retries() {
+        assert!(retry_tracking(codex::UNKNOWN, 2));
+        assert!(!retry_tracking(codex::UNKNOWN, 3));
+        assert!(retry_tracking("连接中断", 6));
+        assert!(!retry_tracking(connection::REJECTED, 0));
+        assert!(!retry_tracking(agy::CONFLICT, 0));
+    }
     #[test]
     fn routes_and_pause_are_scoped_to_pairing_engine_and_thread() {
         let writer = Writer::default();

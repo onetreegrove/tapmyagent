@@ -69,6 +69,8 @@ pub(crate) mod plugins;
 pub(crate) mod profiles;
 pub(crate) mod project;
 pub(crate) mod proxy;
+mod reads;
+pub(crate) use reads::timeline_page;
 mod runtime;
 pub(crate) mod search;
 pub(crate) mod tasks;
@@ -144,6 +146,7 @@ pub(super) struct Client {
     pub(crate) pending: Option<Operation>,
     #[cfg(any(target_os = "android", test))]
     pub(crate) pem: String,
+    reads: Arc<reads::Reads>,
     base: Url,
     token: String,
     tls: Arc<ClientConfig>,
@@ -207,6 +210,7 @@ impl Client {
             token,
             device,
             tls,
+            reads: Arc::default(),
             proxy: None,
             saved: false,
         })
@@ -412,7 +416,7 @@ impl Client {
         progress: impl Fn(String),
     ) -> Result<Self> {
         let mut client = Client::new(address, code, pem)?;
-        client.proxy = proxy;
+        client.set_proxy(proxy);
         // The gateway checks authorization at upgrade, but only device/pair
         // consumes the code. Never retry that RPC, even on a lost response.
         const DELAYS: [u64; 2] = [1, 3];
@@ -471,7 +475,7 @@ impl Client {
         cursor: Option<String>,
     ) -> Result<Value> {
         let Some(id) = engine else {
-            return self.call("/gateway", "engines/list", json!({})).await;
+            return self.browse_rpc("/gateway", "engines/list", json!({})).await;
         };
         if id.is_empty()
             || id.len() > 64
@@ -497,7 +501,7 @@ impl Client {
         if let Some(cursor) = cursor {
             params["cursor"] = Value::String(cursor);
         }
-        let page = self.call(&route, method, params).await;
+        let page = self.browse_rpc(&route, method, params).await;
         // An engine 401 can mean a missing engine or a revoked device.
         if matches!(page, Err(DENIED)) {
             self.call("/gateway", "engines/list", json!({})).await?;
@@ -639,6 +643,14 @@ mod tests {
             .unwrap()
             .iter()
             .any(|t| t["id"] == "one"));
+        let history = || c.browse(Some("agy".into()), Some("one".into()));
+        let route = "/engines/agy";
+        assert_eq!(c.reads.next_id(route), 3);
+        let first = history().await.unwrap();
+        assert_eq!(c.reads.next_id(route), 4);
+        c.reads.disconnect(route).await;
+        assert_eq!(history().await.unwrap(), first);
+        assert_eq!(c.reads.next_id(route), 3);
         // Exercise the real gateway's snapshot and public message search
         // with a read-only AGY device. No Codex route or account is needed.
         for archived in [false, true] {

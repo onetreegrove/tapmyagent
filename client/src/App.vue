@@ -45,6 +45,7 @@ import {
   update,
   type Page,
   type Turn,
+  ChatPreviews,
   type Timeline,
 } from "./timeline";
 import SearchThreads from "./SearchThreads.vue";
@@ -284,6 +285,13 @@ const {
   revoke,
 );
 const local = useLocal(primary, queues);
+const previews = new ChatPreviews();
+const opening = shallowRef<Thread>();
+const preview = computed(() =>
+  opening.value
+    ? previews.get(key({ engine: engine.value, thread: opening.value.id }))
+    : [],
+);
 const localWarning = computed(
   () => local.problems.value.drafts || local.problems.value.reading,
 );
@@ -294,6 +302,7 @@ function show(next: Timeline, mode: Parameters<typeof display>[1]) {
     !revoked.value &&
     (mode === "first" || mode === "refresh")
   ) {
+    previews.remember(key({ engine: engine.value, thread: selected.value.id }), next);
     local.remember(
       engine.value,
       selected.value.id,
@@ -303,12 +312,23 @@ function show(next: Timeline, mode: Parameters<typeof display>[1]) {
   }
   return display(next, mode);
 }
-function saveOnHide() {
-  if (document.hidden) void local.flush();
+function wakeTracking() {
+  if (document.hidden || !live.value || revoked.value) return;
+  if (anyRunning.value)
+    void invoke("wake_tracks", { profile: profile.value }).catch(() => {});
+  if (!busy.value) void primary.resumeInterrupted();
 }
-onMounted(() => document.addEventListener("visibilitychange", saveOnHide));
+function visibilityChanged() {
+  if (document.hidden) void local.flush();
+  else wakeTracking();
+}
+onMounted(() => {
+  document.addEventListener("visibilitychange", visibilityChanged);
+  window.addEventListener("online", wakeTracking);
+});
 onBeforeUnmount(() => {
-  document.removeEventListener("visibilitychange", saveOnHide);
+  document.removeEventListener("visibilitychange", visibilityChanged);
+  window.removeEventListener("online", wakeTracking);
   void local.flush();
 });
 const toolsOpen = ref(false);
@@ -661,6 +681,7 @@ const { tasks, opened, loading, issues, refreshTasks, known } = useTasks(
   list,
   tracking,
   revoke,
+  () => busy.value,
 );
 const taskError = ref("");
 const needsAction = computed(() => tasks.value.filter(attention).length);
@@ -1121,6 +1142,8 @@ async function openHit(hit: Hit) {
   });
 }
 function clear() {
+  opening.value = undefined;
+  previews.clear();
   origins.clear();
   archived.value = false;
   more.value = undefined;
@@ -1202,7 +1225,7 @@ function navigateAgent(t: Thread) {
       await read(t);
   });
 }
-async function read(t: Thread) {
+async function read(t: Thread, fromList = false) {
   if (
     t.id === selected.value?.id &&
     !!t.archived === !!selected.value.archived
@@ -1210,8 +1233,22 @@ async function read(t: Thread) {
     drawer.value = false;
     return;
   }
-  const next = await history(engine.value, t);
-  if (revoked.value) return;
+  const owner = profile.value, id = engine.value;
+  const wasOpen = drawer.value;
+  if (fromList && live.value) {
+    opening.value = t;
+    drawer.value = false;
+  }
+  let next: Timeline;
+  try {
+    next = await history(id, t);
+  } catch (error) {
+    if (opening.value && wasOpen) drawer.value = true;
+    throw error;
+  } finally {
+    opening.value = undefined;
+  }
+  if (revoked.value || profile.value !== owner || engine.value !== id) return;
   reset();
   if (!t.archived) rows.value = withFocus(rows.value, t);
   selected.value = t;
@@ -1220,6 +1257,15 @@ async function read(t: Thread) {
 }
 async function load(id: string, keep = false, catalog = list.value) {
   const same = keep && id === engine.value;
+  // Overlap the selected chat and its summary list. Never publish a stale
+  // result if the thread disappeared or the directory chose another one.
+  const current = live.value && same ? selected.value : undefined;
+  const reading = current
+    ? history(id, current).then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error }),
+      )
+    : undefined;
   const result: Page<Thread> = live.value
     ? await page(id)
     : {
@@ -1270,7 +1316,14 @@ async function load(id: string, keep = false, catalog = list.value) {
     rows.value = combined;
     more.value = cursor;
   }
-  let fresh: Timeline = first ? await history(id, first) : { rows: [] };
+  let fresh: Timeline = { rows: [] };
+  if (first && reading && first.id === current?.id) {
+    const result = await reading;
+    if ("error" in result) throw result.error;
+    fresh = result.value;
+  } else if (first) {
+    fresh = await history(id, first);
+  }
   if (retained && live.value) {
     fresh = await catchUp(timeline.value, fresh, (cursor) =>
       history(id, retained, cursor),
@@ -1648,7 +1701,7 @@ onMounted(() =>
         :can-archive="canArchive"
         :can-search="searchable.some((e) => e.id === engine)"
         @advanced="openSearch"
-        @open="(t) => run(() => read(t))"
+        @open="(t) => run(() => read(t, true))"
         @more="run(threads)"
         @create="openNew"
         @manage="manageThread"
@@ -1671,7 +1724,23 @@ onMounted(() =>
         <ChevronRight />
       </button>
     </aside>
-    <section>
+    <section v-if="opening" aria-busy="true">
+      <header>
+        <button class="mobile" aria-label="会话列表" @click="drawer = true">
+          <Menu />
+        </button>
+        <div>
+          <strong>{{ title(opening) }}</strong>
+          <span role="status">{{ preview.length ? "最近阅读 · 正在同步…" : "正在读取会话…" }}</span>
+        </div>
+      </header>
+      <main>
+        <div class="paper">
+          <article v-for="(m, index) in preview" :key="index" :class="{ mine: m.user }">{{ m.text }}</article>
+        </div>
+      </main>
+    </section>
+    <section v-show="!opening">
       <header>
         <button class="mobile" aria-label="会话列表" @click="drawer = true">
           <Menu />

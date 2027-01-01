@@ -180,7 +180,7 @@ pub(in crate::connection) async fn exercise(c: &Client, port: u16) {
         &format!("http://{}", listener.local_addr().unwrap()),
         "bearer",
     );
-    routed.proxy = Some(Arc::new(prepare(d, None).unwrap()));
+    routed.set_proxy(Some(Arc::new(prepare(d, None).unwrap())));
     let relay = tokio::spawn(async move {
         for _ in 0..2 {
             let (mut incoming, _) = listener.accept().await.unwrap();
@@ -210,6 +210,6 @@ pub(in crate::connection) async fn exercise(c: &Client, port: u16) {
     // The real gateway still works, but losing the proxy must stop traffic.
     assert_eq!(routed.diagnose(false).await.unwrap_err(), UNAVAILABLE);
     let invalid_tls = draft(&format!("https://127.0.0.1:{port}"), "bearer");
-    routed.proxy = Some(Arc::new(prepare(invalid_tls, None).unwrap()));
+    routed.set_proxy(Some(Arc::new(prepare(invalid_tls, None).unwrap())));
     assert_eq!(routed.diagnose(true).await.unwrap_err(), PROXY_CERT);
 }

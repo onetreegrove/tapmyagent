@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { decode, prepend, catchUp, type Timeline } from "../src/timeline";
+import { ChatPreviews, decode, prepend, catchUp, type Timeline } from "../src/timeline";
 
 function page(ids: number[], nextCursor?: string): Timeline {
   return decode({
@@ -85,4 +85,22 @@ test("older pages cannot overwrite the displayed AGY input revision", async () =
   const synced = await catchUp(updated, partial, async () => page([]));
   expect(synced.inputRevision).toBeUndefined();
   expect(synced.historyPartial).toBe(true);
+});
+
+test("chat previews are bounded, display only, and cleared on pairing change", () => {
+  const previews = new ChatPreviews();
+  for (let i = 0; i < 6; i++)
+    previews.remember("codex:" + i, page([3, 2, 1]));
+  expect(previews.get("codex:0")).toEqual([]);
+  expect(previews.get("agy:5")).toEqual([]);
+  expect(previews.get("codex:5")).toEqual([
+    { user: true, text: "问题 2" },
+    { user: false, text: "答复 2" },
+    { user: true, text: "问题 3" },
+    { user: false, text: "答复 3" },
+  ]);
+  previews.remember("codex:5", { ...page([4]), historyPartial: true });
+  expect(previews.get("codex:5")).toEqual([]);
+  previews.clear();
+  expect(previews.get("codex:4")).toEqual([]);
 });

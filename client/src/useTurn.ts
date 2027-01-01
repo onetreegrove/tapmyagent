@@ -260,7 +260,9 @@ export function useTurn(
       if (run === epoch) answering.value = false;
     }
   }
+  let interrupted = false;
   function clearTurn(keepDrafts = false) {
+    interrupted = false;
     epoch++;
     activity.value = [];
     permissions.clear(!keepDrafts);
@@ -281,6 +283,7 @@ export function useTurn(
   }
   async function track(op: Pending, write: boolean, creation?: Creation) {
     if (running.value) return;
+    interrupted = false;
     const run = ++epoch;
     activity.value = [];
     controlling.value = false;
@@ -513,6 +516,8 @@ export function useTurn(
             profile: op.profile,
           })
         )?.pending;
+        if (run === epoch)
+          interrupted = !!record && failure?.kind === "transient";
       } catch {
         record = op;
       }
@@ -601,6 +606,7 @@ export function useTurn(
   }
   async function dismiss() {
     if (!operation.value || running.value) return;
+    interrupted = false;
     const run = epoch;
     try {
       await invoke("dismiss_turn", {
@@ -640,6 +646,10 @@ export function useTurn(
     send,
     createThread,
     recover,
+    resumeInterrupted() {
+      if (interrupted && operation.value?.profile === target().profile)
+        return recover();
+    },
     dismiss,
     clearTurn,
     controlFeedback,

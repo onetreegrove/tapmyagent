@@ -961,3 +961,27 @@ test("Codex media is scoped, editable after rejection and never repeated on reco
   expect(w.files.value).toEqual([]);
   expect((invoke.mock.calls.at(-1)?.[1] as any).request.files).toBeUndefined();
 });
+
+test("foreground recovers only confirmed interrupted receipts and never resends", async () => {
+  for (const kind of ["transient", "other"]) {
+    const w = setup();
+    const pending = { engine: "codex", thread: "a", text: "hello", clientId: "id" };
+    invoke.mockRejectedValueOnce({ kind }).mockResolvedValueOnce({ pending });
+    w.draft.value = "hello";
+    await w.send();
+    if (kind === "transient")
+      invoke.mockResolvedValueOnce({
+        turn: "t",
+        page: { data: [{ id: "t", status: "completed" }] },
+      });
+    const first = w.resumeInterrupted();
+    expect(w.resumeInterrupted()).toBeUndefined();
+    await first;
+    expect(invoke.mock.calls.length).toBe(kind === "transient" ? 3 : 2);
+    if (kind === "transient")
+      expect(invoke.mock.calls[2][1]).toMatchObject({
+        request: { engine: "codex", thread: "a", text: null },
+      });
+    else expect(w.operation.value?.clientId).toBe("id");
+  }
+});

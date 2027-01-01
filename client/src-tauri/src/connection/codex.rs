@@ -289,6 +289,9 @@ impl Link {
         );
         let idle = tokio::time::sleep(Duration::from_secs(60));
         tokio::pin!(idle);
+        let mut probing = false;
+        let probe = tokio::time::sleep(Duration::ZERO);
+        tokio::pin!(probe);
         loop {
             let msg = if let Some(msg) = self.early.pop_front() {
                 msg
@@ -297,6 +300,15 @@ impl Link {
                     biased;
                     _=&mut idle=>return Err(TIMEOUT),
                     _=prompts.control_timeout()=>return Err(TIMEOUT),
+                    _=&mut probe, if probing => return Err(TIMEOUT),
+                    _=inbox.wake.notified(), if !probing => {
+                        // Check for a half-open mobile socket without disrupting
+                        // pending approvals on a healthy connection.
+                        probing = true;
+                        probe.as_mut().reset(tokio::time::Instant::now()+Duration::from_secs(6));
+                        ping.reset_immediately();
+                        continue;
+                    }
                     _=ping.tick()=>{
                         timeout(Duration::from_secs(5),self.ws.send(Message::Ping(vec![]))).await.map_err(|_|TIMEOUT)?.map_err(|_|INTERRUPTED)?;
                         continue;
@@ -309,6 +321,7 @@ impl Link {
                     }
                 }
             };
+            probing = false;
             if msg["method"] == "thread/settings/updated" && msg["params"]["threadId"] == op.thread
             {
                 self.effective = permissions::effective(&msg["params"]["threadSettings"]);

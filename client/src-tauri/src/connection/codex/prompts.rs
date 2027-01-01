@@ -17,6 +17,7 @@ const INPUT: &str = "item/tool/requestUserInput";
 
 #[derive(Default)]
 pub(crate) struct Inbox {
+    pub(crate) wake: tokio::sync::Notify,
     replies: Mutex<Option<mpsc::Sender<Reply>>>,
     #[cfg(target_os = "android")]
     pub(crate) alerts: std::sync::OnceLock<crate::alerts::Alerts>,

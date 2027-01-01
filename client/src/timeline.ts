@@ -151,3 +151,36 @@ export async function locateTurn(
   if (!message) throw Error("未能定位原消息，请重新搜索");
   return { page, key: message.key };
 }
+
+// Small display-only previews for the current pairing. Never reuse them as
+// thread state, input revisions, pagination cursors or permission decisions.
+export class ChatPreviews {
+  private recent = new Map<string, { user: boolean; text: string }[]>();
+
+  clear() {
+    this.recent.clear();
+  }
+
+  get(id: string) {
+    return this.recent.get(id) ?? [];
+  }
+
+  remember(id: string, page: Timeline) {
+    this.recent.delete(id);
+    if (page.historyPartial) return;
+    const messages: { user: boolean; text: string }[] = [];
+    outer: for (let i = page.rows.length - 1; i >= 0 && messages.length < 4; i--) {
+      const row = page.rows[i].messages;
+      for (let j = row.length - 1; j >= 0 && messages.length < 4; j--) {
+        const { user, text } = row[j];
+        if (text.length > 4096) {
+          break outer;
+        }
+        messages.unshift({ user, text });
+      }
+    }
+    if (messages.length) this.recent.set(id, messages);
+    if (this.recent.size > 5)
+      this.recent.delete(this.recent.keys().next().value!);
+  }
+}

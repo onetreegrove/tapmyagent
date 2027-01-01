@@ -104,7 +104,7 @@ impl Profiles {
                     *slot = proxy.clone();
                     for (_, c) in &mut self.0 {
                         if c.proxy.as_ref().is_some_and(|p| p.id == proxy.id) {
-                            c.proxy = Some(proxy.clone());
+                            c.set_proxy(Some(proxy.clone()));
                         }
                     }
                 } else {
@@ -123,10 +123,10 @@ impl Profiles {
             }
             Change::Bind { id } => {
                 let proxy = self.resolve_proxy(Some(&id))?.ok_or("代理已移除")?;
-                self.current_mut().ok_or("请先配对")?.proxy = Some(proxy);
+                self.current_mut().ok_or("请先配对")?.set_proxy(Some(proxy));
             }
             Change::Direct => {
-                self.current_mut().ok_or("请先配对")?.proxy = None;
+                self.current_mut().ok_or("请先配对")?.set_proxy(None);
             }
         }
         Ok(())
@@ -213,7 +213,7 @@ impl Profiles {
             match (routed, row.get("proxyId")) {
                 (false, None) | (true, Some(Value::Null)) => (),
                 (true, Some(Value::String(id))) => {
-                    client.proxy = profiles.resolve_proxy(Some(id))?
+                    client.set_proxy(profiles.resolve_proxy(Some(id))?)
                 }
                 _ => return Err(err),
             }

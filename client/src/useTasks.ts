@@ -78,6 +78,7 @@ export function useTasks(
   catalog: Ref<Engine[]>,
   tracking: Ref<Local>,
   revoke: (message: string) => void,
+  browsing: () => boolean,
 ) {
   const sources = shallowReactive(new Map<string, Source>());
   const known = shallowReactive(new Map<string, Thread>());
@@ -100,10 +101,13 @@ export function useTasks(
   );
   let generation = 0,
     timer: number | undefined;
-  function schedule() {
+  function schedule(delay = opened.value ? 10000 : 60000) {
     window.clearTimeout(timer);
     if (session() && !document.hidden && engines.value.length)
-      timer = window.setTimeout(refreshTasks, opened.value ? 10000 : 60000);
+      timer = window.setTimeout(() => {
+        if (!opened.value && browsing()) schedule(1000);
+        else void refreshTasks();
+      }, delay);
   }
   async function refreshTasks() {
     if (!session() || document.hidden || loading.value) return;
@@ -166,7 +170,7 @@ export function useTasks(
       loading.value = false;
       for (const id of sources.keys())
         if (!engines.value.some((e) => e.id === id)) sources.delete(id);
-      void refreshTasks();
+      resume();
     },
     { immediate: true },
   );
@@ -179,13 +183,14 @@ export function useTasks(
       const active = new Set(tracking.value.map((t) => key(t.op)));
       for (const id of known.keys()) if (!active.has(id)) known.delete(id);
       if (prev && prev !== next && !loading.value) {
-        window.clearTimeout(timer);
-        timer = window.setTimeout(refreshTasks, 500);
+        schedule(500);
       }
     },
   );
   function resume() {
-    if (!document.hidden) void refreshTasks();
+    // Debounce visibility/online and yield to the active chat. Opening
+    // the task picker still requests an immediate refresh.
+    schedule(opened.value ? 0 : 1500);
   }
   document.addEventListener("visibilitychange", resume);
   window.addEventListener("online", resume);

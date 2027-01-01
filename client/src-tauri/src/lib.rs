@@ -313,10 +313,16 @@ async fn browse(
         .await
         .client(&profile)
         .map_err(connection::read_failure)?;
-    client
+    let history = thread.is_some();
+    let page = client
         .page(engine, thread, cursor)
         .await
-        .map_err(connection::read_failure)
+        .map_err(connection::read_failure)?;
+    Ok(if history {
+        connection::timeline_page(page)
+    } else {
+        page
+    })
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -340,6 +346,7 @@ pub fn run() {
             connection::codex::prompts::answer_codex,
             connection::agy::control::control_agy,
             turn::send_turn,
+            turn::wake_tracks,
             turn::pause_turn,
             turn::dismiss_turn,
             updates::app_update,
