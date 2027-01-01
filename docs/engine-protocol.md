@@ -12,7 +12,9 @@
 | `/gateway` | 已配对设备 token | `{"protocol":"gateway-v1","channel":"gateway"}` | `engines/list` 返回当前设备的完整目录。设置 `subscribe: true` 可接收 `engines/changed` |
 | `/engines/<id>` | 同一设备 token | `{"protocol":"agent-v1","engineId":"<id>"}` | 该适配器支持的会话方法 |
 
-目录响应的 result 和变更通知的 params 使用同一结构。下面是只有一个只读引擎的示例。
+已配对设备可以在 `engines/list` 参数中设置 `diagnostics: true`。网关在该次响应的 result 中增加 `gateway` 对象，包含字符串 `version` 和启动后经过的整秒数 `uptime`。引擎列表仍按当前设备授权过滤。旧网关可省略该对象。订阅通知不包含运行时长。
+
+默认目录响应的 result 和变更通知的 params 使用同一结构。下面是只有一个只读引擎的示例。
 
 ```json
 {

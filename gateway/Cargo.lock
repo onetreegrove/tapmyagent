@@ -1010,6 +1010,7 @@ name = "tapmyagent"
 version = "0.2.0-rc.4"
 dependencies = [
  "anyhow",
+ "aws-lc-rs",
  "base64 0.22.1",
  "chrono",
  "futures-util",

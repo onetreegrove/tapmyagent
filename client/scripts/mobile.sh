@@ -18,7 +18,7 @@ update_preview_checksum() (
 )
 
 case "${1:-}" in
-  android|android-release|android-rehearse|android-deliver)
+  android|android-release|android-rehearse|android-candidate|android-deliver)
     if [[ -z "${JAVA_HOME:-}" && -d /opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home ]]; then
       export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
     fi

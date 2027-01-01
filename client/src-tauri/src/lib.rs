@@ -1,7 +1,11 @@
 mod alerts;
 mod connection;
+#[cfg(any(target_os = "android", test))]
+#[path = "../../../updates/feed.rs"]
+mod feed;
 mod local;
 mod turn;
+mod updates;
 use connection::profiles::Profiles;
 use connection::{Client, Result};
 use serde_json::Value;
@@ -55,6 +59,7 @@ struct PairRequest {
     code: String,
     pem: String,
     remember: bool,
+    proxy: Option<String>,
 }
 
 #[tauri::command]
@@ -71,6 +76,7 @@ async fn pair(
         code,
         pem,
         remember,
+        proxy,
     } = request;
     let _gate = writer.gate.try_write().map_err(|_| "请先暂停跟踪")?;
     let mut session = state.lock().await;
@@ -83,7 +89,8 @@ async fn pair(
             .await
             .map_err(|_| "请在系统设置中允许访问本地网络，然后重试配对")?;
     }
-    let mut client = Client::pair(&address, code, &pem, |message| {
+    let proxy = session.resolve_proxy(proxy.as_deref())?;
+    let mut client = Client::pair_via(&address, code, &pem, proxy, |message| {
         let _ = progress.send(message);
     })
     .await?;
@@ -335,6 +342,7 @@ pub fn run() {
             turn::send_turn,
             turn::pause_turn,
             turn::dismiss_turn,
+            updates::app_update,
             open_web,
             copy_code,
             pair,
@@ -362,6 +370,8 @@ pub fn run() {
             alerts::take_alert,
             connection::tasks::alert_thread,
             local::local_data,
+            connection::profiles::proxy_settings,
+            connection::diagnostics::diagnose_gateway,
             session_info
         ])
         .run(tauri::generate_context!())

@@ -4,6 +4,9 @@ mod cli;
 mod codex;
 mod desktop;
 mod engines;
+mod feed {
+    include!("../../updates/feed.rs");
+}
 mod gateway;
 mod hook;
 mod registry;

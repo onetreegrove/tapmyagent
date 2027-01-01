@@ -89,6 +89,9 @@ impl Config {
             tx.commit()?;
             println!("已记录人工核对结果，没有重发");
         } else {
+            if !db.table_exists(None, "agy_delivery")? {
+                return Ok(());
+            }
             let sql = if db.table_exists(None, "agy_request")? {
                 "SELECT device,client,thread,status,unixepoch()-created,failure
                  FROM agy_delivery LEFT JOIN agy_request USING(device,client)

@@ -41,7 +41,9 @@ export function useRecovery(
         if (attempt < delays.length && !document.hidden) {
           delay.value = delays[attempt] / 1000;
           timer = window.setTimeout(() => {
-            if (!document.hidden && pending) void run(pending, attempt + 1);
+            delay.value = 0;
+            if (!document.hidden && active() && pending)
+              void run(pending, attempt + 1);
           }, delays[attempt]);
         }
       }

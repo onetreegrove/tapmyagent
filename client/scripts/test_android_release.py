@@ -31,6 +31,20 @@ class ReleaseChecks(unittest.TestCase):
                 build.assert_not_called()
                 self.assertFalse((root / "artifacts/mobile/release-1002").exists())
 
+    def test_install_permission_only_in_update_capable_release(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = root / "gen/android/app/src/release/AndroidManifest.xml"
+            release.configure_updates(root, release.PACKAGE)
+            self.assertFalse(manifest.exists())
+            (root / "mobile").mkdir()
+            (root / "mobile/AppUpdates.java").touch()
+            for suffix in (".preview", ".rehearsal", ".candidate"):
+                release.configure_updates(root, release.PACKAGE + suffix)
+                self.assertFalse(manifest.exists())
+            release.configure_updates(root, release.PACKAGE)
+            self.assertIn("android.permission.REQUEST_INSTALL_PACKAGES", manifest.read_text())
+
     def test_private_file_permissions(self):
         with tempfile.TemporaryDirectory() as tmp:
             keys = Path(tmp)
@@ -104,6 +118,22 @@ class DeliveryChecks(unittest.TestCase):
         self.assertEqual(sums.decode(), delivery.checksums(files))
         with self.assertRaisesRegex(SystemExit, "拒绝覆盖"):
             delivery.deliver(self.folder, 1001, False)
+
+    def test_candidate_must_use_own_package_and_temporary_signer(self):
+        with self.assertRaisesRegex(SystemExit, "包名或签名"):
+            delivery.verify(self.folder, 1001, candidate=True)
+        path = self.folder / "build.json"
+        data = json.loads(path.read_bytes())
+        data["package"] += ".candidate"
+        data["builds"][0]["commit"] = "workspace:" + "1" * 64
+        path.write_text(json.dumps(data))
+        with self.assertRaisesRegex(SystemExit, "包名或签名"):
+            delivery.verify(self.folder, 1001, candidate=True)
+        data["signerSha256"] = "9" * 64
+        path.write_text(json.dumps(data))
+        delivery.verify(self.folder, 1001, candidate=True)
+        with self.assertRaisesRegex(SystemExit, "包名或签名"):
+            delivery.verify(self.folder, 1001)
 
     def test_reject_changed_notice_or_apk(self):
         for name, original in self.files.items():

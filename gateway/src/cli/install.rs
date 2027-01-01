@@ -6,13 +6,25 @@ pub(super) fn temporary(dir: &Path) -> PathBuf {
     dir.join(format!(".tapmyagent-{}", Uuid::new_v4()))
 }
 
-fn copy_binary(src: &Path, dst: &Path) -> Result<()> {
-    let m = src.symlink_metadata()?;
+// A PKG supplies a root-owned executable. User state still requires the current uid.
+pub(super) fn open_binary(src: &Path) -> Result<fs::File> {
+    let input = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(src)?;
+    let m = input.metadata()?;
     ensure!(
-        m.is_file() && m.mode() & 0o111 != 0 && m.mode() & 0o022 == 0,
+        m.is_file()
+            && (m.uid() == 0 || m.uid() == unsafe { libc::getuid() })
+            && m.mode() & 0o111 != 0
+            && m.mode() & 0o022 == 0,
         "需要受信任的本机可执行文件"
     );
-    let mut input = fs::File::open(src)?;
+    Ok(input)
+}
+
+fn copy_binary(src: &Path, dst: &Path) -> Result<()> {
+    let mut input = open_binary(src)?;
     let mut output = OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -23,7 +35,7 @@ fn copy_binary(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 impl Config {
-    fn link(&self) -> PathBuf {
+    pub(super) fn link(&self) -> PathBuf {
         self.home.join(".local/bin/tapmyagent")
     }
     pub(super) fn installed(&self) -> Result<()> {

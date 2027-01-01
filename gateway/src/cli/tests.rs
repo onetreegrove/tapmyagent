@@ -2,14 +2,14 @@ const PIN: &[u8] = b"isolated-test-pin";
 use super::*;
 use std::os::unix::fs::symlink;
 
-struct Fixture(PathBuf);
+pub(super) struct Fixture(PathBuf);
 impl Fixture {
-    fn new() -> Result<Self> {
+    pub(super) fn new() -> Result<Self> {
         let path = install::temporary(&env::temp_dir());
         private_dir(&path)?;
         Ok(Self(path))
     }
-    fn config(&self) -> Result<Config> {
+    pub(super) fn config(&self) -> Result<Config> {
         let c = Config::parse(self.0.clone(), None)?;
         private_dir(&c.state)?;
         private_dir(&c.base.join("config"))?;
@@ -19,7 +19,7 @@ impl Fixture {
         )?;
         Ok(c)
     }
-    fn exe(&self, name: &str) -> Result<PathBuf> {
+    pub(super) fn exe(&self, name: &str) -> Result<PathBuf> {
         let f = self.0.join(name);
         create(
             &f,
@@ -232,16 +232,7 @@ fn receipt_resolution_is_atomic_and_never_replays() -> Result<()> {
     Ok(())
 }
 
-// No launchd, real credentials or production engines. Bind only loopback.
-// This also verifies a self-signed CA:FALSE server cert as used on the Mac.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn production_probe_validates_tls_and_anonymous_rejection() -> Result<()> {
-    let fixture = Fixture::new()?;
-    let mut c = fixture.config()?;
-    c.host = "127.0.0.1".into();
-    c.port = std::net::TcpListener::bind(("127.0.0.1", 0))?
-        .local_addr()?
-        .port();
+pub(super) fn test_identity(c: &Config) -> Result<()> {
     private_dir(&c.tls)?;
     private_dir(&c.app)?;
     create(&c.tls.join("cert.cnf"),b"[req]\ndistinguished_name=dn\nprompt=no\nx509_extensions=ext\n[dn]\nCN=localhost\n[ext]\nsubjectAltName=IP:127.0.0.1\nbasicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n")?;
@@ -259,6 +250,21 @@ async fn production_probe_validates_tls_and_anonymous_rejection() -> Result<()> 
     let pin = c.app.join("mac-public.pem");
     create(&pin, &fs::read(c.tls.join("tls.pem"))?)?;
     c.check_certificate()?;
+    Ok(())
+}
+
+// No launchd, real credentials or production engines. Bind only loopback.
+// This also verifies a self-signed CA:FALSE server cert as used on the Mac.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn production_probe_validates_tls_and_anonymous_rejection() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let mut c = fixture.config()?;
+    c.host = "127.0.0.1".into();
+    c.port = std::net::TcpListener::bind(("127.0.0.1", 0))?
+        .local_addr()?
+        .port();
+    test_identity(&c)?;
+    let pin = c.app.join("mac-public.pem");
     let db = c.state.join("devices.sqlite");
     create(&db, b"")?;
     let task = tokio::spawn(crate::gateway::production(
@@ -332,6 +338,121 @@ async fn isolated_stop_and_uninstall() -> Result<()> {
         assert_eq!(reg.authorized(token, "/gateway")?, action == "stop");
         assert_eq!(c.manual().exists(), action == "stop");
         assert!(c.bin.exists() && c.app.join(".rust-install").exists());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn signed_pkg_rejects_tampering_and_supports_rollback() -> Result<()> {
+    use crate::feed;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let f = Fixture::new()?;
+    let dir = &f.0;
+    let root = dir.join("root");
+    let dist = dir.join("dist");
+    fs::create_dir(&root)?;
+    fs::create_dir(&dist)?;
+    let next = f.exe("0.2.0-rc.5")?;
+    fs::copy(&next, root.join("tapmyagent"))?;
+    let name = "TapMyAgent-Mac-0.2.0-rc.5-arm64.pkg";
+    ensure!(
+        Command::new("/usr/bin/pkgbuild")
+            .arg("--root")
+            .arg(&root)
+            .args([
+                "--identifier",
+                "com.tapmyagent.test",
+                "--version",
+                "1",
+                "--install-location",
+                "/"
+            ])
+            .arg(dist.join(name))
+            .output()?
+            .status
+            .success()
+    );
+    // Both architecture entries are required by the publisher. No real
+    // service or launchctl is touched by this fixture.
+    fs::copy(
+        dist.join(name),
+        dist.join("TapMyAgent-Mac-0.2.0-rc.5-x86_64.pkg"),
+    )?;
+    create(
+        &dir.join("sign.py"),
+        include_bytes!("../../../updates/sign.py"),
+    )?;
+    create(&dir.join("notes"), b"QA")?;
+    let key = dir.join("test.key");
+    ensure!(
+        Command::new("openssl")
+            .args(["genrsa", "-out"])
+            .arg(&key)
+            .arg("2048")
+            .output()?
+            .status
+            .success()
+    );
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o600))?;
+    let public = Command::new("openssl")
+        .args(["rsa", "-in"])
+        .arg(&key)
+        .args(["-RSAPublicKey_out", "-outform", "DER"])
+        .output()?;
+    ensure!(public.status.success());
+    let pin = STANDARD.encode(public.stdout);
+    create(&dir.join("public.b64"), pin.as_bytes())?;
+    let tag = "tauri-gateway-v0.2.0-rc.5";
+    ensure!(
+        Command::new("python3")
+            .current_dir(dir)
+            .args([
+                "sign.py", tag, "dist", "--notes", "notes", "--key", "test.key"
+            ])
+            .status()?
+            .success()
+    );
+    let list = json!([{"tag_name":tag,"draft":false,"prerelease":true,"assets":[{"name":"update.json"},{"name":name}]}]);
+    let release = feed::latest(
+        &serde_json::to_vec(&list)?,
+        "0.2.0-rc.4",
+        feed::Target::Mac("arm64"),
+    )
+    .map_err(anyhow::Error::msg)?
+    .context("missing release")?;
+    let offer = release
+        .verify_fixture(&fs::read(dist.join("update.json"))?, &pin)
+        .map_err(anyhow::Error::msg)?;
+    let pkg = dir.join("update.pkg");
+    fs::write(&pkg, b"changed")?;
+    ensure!(updates::candidate(dir, &offer).is_err() && !dir.join("expanded").exists());
+    fs::copy(dist.join(name), &pkg)?;
+    let binary = updates::candidate(dir, &offer)?;
+    let c = f.config()?;
+    let original = f.exe("0.2.0-rc.4")?;
+    c.place(&original, Some(br#"{"host":"localhost"}"#), PIN)?;
+    c.update(Some(&binary))?;
+    assert_eq!(fs::read(&c.bin)?, fs::read(next)?);
+    c.update(None)?;
+    assert_eq!(fs::read(c.bin)?, fs::read(original)?);
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn pkg_source_allows_system_ownership_only_for_executables() -> Result<()> {
+    let f = Fixture::new()?;
+    let system = Path::new("/usr/bin/true");
+    assert_eq!(install::open_binary(system)?.metadata()?.uid(), 0);
+    assert!(load(system).is_err());
+    let binary = f.exe("candidate")?;
+    let link = f.0.join("link");
+    symlink(&binary, &link)?;
+    assert!(install::open_binary(&link).is_err());
+    for mode in [0o600, 0o777] {
+        fs::set_permissions(&binary, fs::Permissions::from_mode(mode))?;
+        assert!(install::open_binary(&binary).is_err());
     }
     Ok(())
 }

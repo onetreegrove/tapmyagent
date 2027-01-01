@@ -4,8 +4,10 @@ mod agy;
 mod idle;
 mod install;
 mod launch;
+mod migration;
 #[cfg(test)]
 mod tests;
+mod updates;
 use crate::{desktop::Desktop, private, registry::Registry};
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, TransactionBehavior, params};
@@ -22,7 +24,7 @@ use std::{
 
 const DEFAULTS: &str = include_str!("../defaults.json");
 const LABEL: &str = "com.tapmyagent.server";
-const HELP: &str = "tapmyagent setup config.local.json | upgrade /path/to/tapmyagent | rollback | doctor | check | --version | --help | engines | start | install | status | pair [--read-only] | devices | revoke ID | restart | stop | uninstall | logs | agy-enable | agy-disable | agy-hooks-enable | agy-hooks-disable | agy-pending | agy-stats | agy-resolve DEVICE ID confirmed|cancelled";
+const HELP: &str = "tapmyagent setup config.local.json | migrate [--check] | rust-backout | check-update | update | upgrade /path/to/tapmyagent | rollback | doctor | check | --version | --help | engines | start | install | status | pair [--read-only] | devices | revoke ID | restart | stop | uninstall | logs | agy-enable | agy-disable | agy-hooks-enable | agy-hooks-disable | agy-pending | agy-stats | agy-resolve DEVICE ID confirmed|cancelled";
 
 struct Config {
     home: PathBuf,
@@ -85,18 +87,20 @@ impl Config {
     fn read() -> Result<Self> {
         let home = home()?;
         let app = home.join("Library/Application Support/TapMyAgent/server");
-        let local = app.join("config.local.json");
-        // An explicitly migrated installation retains its original defaults.
-        let Some(bytes) = load(&app.join("config.json"))? else {
-            return Self::parse(home, load(&local)?.as_deref());
-        };
-        let mut settings = serde_json::from_slice::<serde_json::Map<String, Value>>(&bytes)?;
-        if let Some(overrides) = load(&local)? {
-            settings.extend(serde_json::from_slice::<serde_json::Map<String, Value>>(
-                &overrides,
-            )?);
-        }
+        let settings = Self::settings(&app)?;
         Self::parse(home, Some(&serde_json::to_vec(&settings)?))
+    }
+    // A migrated installation keeps the old defaults and local overrides.
+    fn settings(app: &Path) -> Result<serde_json::Map<String, Value>> {
+        let mut settings = serde_json::Map::new();
+        for name in ["config.json", "config.local.json"] {
+            if let Some(bytes) = load(&app.join(name))? {
+                settings.extend(serde_json::from_slice::<serde_json::Map<String, Value>>(
+                    &bytes,
+                )?);
+            }
+        }
+        Ok(settings)
     }
     fn parse(home: PathBuf, local: Option<&[u8]>) -> Result<Self> {
         let state = home.join("Library/Application Support/TapMyAgent");
@@ -285,8 +289,20 @@ pub async fn run(args: &[String]) -> Result<()> {
     if cmd == ["status"] {
         return c.status().await;
     }
+    if let ["migrate"] | ["migrate", "--check"] = cmd {
+        let check = cmd.len() == 2;
+        c.migrate(&env::current_exe()?, check)?;
+        if check {
+            if launch::active()? {
+                c.require_ready().await?;
+            }
+            println!("迁移预检通过，未修改安装或运行状态");
+        }
+        return Ok(());
+    }
     c.installed()?;
     match cmd {
+        ["rust-backout"] => c.backout()?,
         ["serve"] => {
             c.check_certificate()?;
             let db = c.state.join("devices.sqlite");
@@ -299,6 +315,7 @@ pub async fn run(args: &[String]) -> Result<()> {
         ["sidecar"] => crate::agy::sidecar(c.desktop()).await?,
         ["agy-hook"] => crate::hook::run(&c.state, &c.base).await,
         ["update-idle"] => idle::ensure_idle(&c).await?,
+        ["check-update" | "update"] => updates::check(&c.state, cmd == ["update"])?,
         ["upgrade", src] => {
             c.require_stopped()?;
             c.update(Some(Path::new(src)))?

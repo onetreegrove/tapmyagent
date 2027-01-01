@@ -38,7 +38,22 @@ adb -s "$SERIAL" install -r ../artifacts/mobile/TapMyAgent-arm64-debug.apk
 adb -s "$SERIAL" shell am start -n com.tapmyagent.client.preview/.MainActivity
 ```
 
-Android 17 及以上在用户提交配对时才请求[局域网权限](https://developer.android.com/privacy-and-security/local-network-permission)。拒绝后应在系统设置恢复授权。[Android 桥接](src-tauri/mobile/AndroidBridge.java)由 Rust 构建脚本加入生成工程，负责权限、可选的凭据加密、系统栏和键盘适配，以及用户主动触发的代码复制。
+Android 17 及以上在用户发起连接检测或提交配对时请求[局域网权限](https://developer.android.com/privacy-and-security/local-network-permission)。拒绝后应在系统设置恢复授权。[Android 桥接](src-tauri/mobile/AndroidBridge.java)由 Rust 构建脚本加入生成工程，负责权限、可选的凭据加密、系统栏和键盘适配，以及用户主动触发的代码复制。
+
+### 从原生版切换到 Tauri
+
+原生版 `com.tapmyagent.android` 和正式 Tauri 包 `com.tapmyagent.client` 可以同时安装，授权与本地数据相互独立。请保留原生版，直至确认新客户端可用。
+
+1. 在原生版核对进行中的任务和未确认发送，保存需要的草稿，记录各台网关地址、设备 ID 和角色。不要复制令牌、密钥或应用私有目录。
+2. 在每台 Mac 单独生成新的一次性配对码。原配对只读时使用 `~/.local/bin/tapmyagent pair --read-only`。在 Tauri 重新核对地址和公开证书，按需重新配置代理，选择是否加密保存。
+3. 对照已有项目、会话和消息。历史来自同一 Mac 引擎。设备授权、未发草稿、待核对记录、离线副本、快捷短语、代理凭据与提醒设置不会跨包复制。不要凭消息外观重复发送。
+4. 重启后确认新配对和角色。需要回到原生版时，原授权尚有效即可继续使用。决定停用原生版后，在 Mac 用 `~/.local/bin/tapmyagent devices` 核对两个不同 ID，再用 `~/.local/bin/tapmyagent revoke 旧设备ID` 撤销旧授权。仅卸载手机应用不会撤销授权。
+
+### 手动检查更新
+
+打开「连接网关」或「管理」，点底部「版本与更新」。正式包可点「检查更新」，核对版本和说明后点「下载并验证」。需要时在系统设置中允许此来源安装应用，返回后再点一次下载。应用会验证清单、包摘要、包名、版本和签名证书，最后由系统询问是否更新。不要卸载旧包。升级会重启应用，先保存草稿并核对待处理消息。临时配对会随进程结束失效。
+
+预览包与演练包显示版本和 [Mac 更新命令](../gateway/README.md#手动检查网关更新)。只有通过正式构建脚本生成的新版正式包声明安装来源权限。旧包缺少此入口时需先手动覆盖安装可信的同签名新版。详见[清单与发布规则](../updates/README.md)。
 
 ### Android 签名与回退
 
@@ -47,6 +62,7 @@ Android 17 及以上在用户提交配对时才请求[局域网权限](https://d
 | 通道 | 包名 | 签名 |
 | --- | --- | --- |
 | 调试 | `com.tapmyagent.client.preview` | 本机调试证书 |
+| [工作区交付演练](../docs/release.md) | `com.tapmyagent.client.candidate` | 单份 APK 使用一次性证书 |
 | 升级演练 | `com.tapmyagent.client.rehearsal` | 同批三个包共用一把临时密钥，构建后销毁密钥 |
 | 正式签名候选 | `com.tapmyagent.client` | [项目固定证书指纹](scripts/android-signer.sha256) |
 
@@ -108,6 +124,20 @@ bun run ios:unsigned
 5. 「管理」显示设备 ID。断开会移除本地凭据，服务端授权需要在 Mac 通过 `~/.local/bin/tapmyagent revoke 设备ID` 撤销。撤销后刷新应清空历史并提示授权失效。服务端没有向该客户端实时推送撤销事件。
 
 如果操作授权下缺少 Codex，先确认 Mac 上 Codex 已运行并执行 `~/.local/bin/tapmyagent engines`。旧版网关若在 Codex 之前自启，可能需要在连接空闲时重启网关。本分支的网关在查询时重新检查共享套接字，仍遵守显式启用列表。
+
+### 代理与连接诊断
+
+在配对页填写网关地址和所需的公开证书，打开「代理与连接检测」。默认直连。点「新增代理」，保存后点「选择代理」。此时「检测网关证书」只验证到网关的 TLS 连接，代理本身仍需认证，不使用配对码。验证通过后返回配对页完成配对。
+
+已配对设备在「管理 → 连接与诊断」里切换连接方式。「检测连接」验证当前授权并显示耗时、可见引擎和恢复建议。支持诊断的网关还会显示版本和运行时长。只有历史记录时，先启动桌面引擎，再检查扩展。授权撤销后请先核对未完成的任务，再申请新的配对码。
+
+- **HTTPS / HTTP CONNECT** 支持无认证、Basic 或 Bearer。HTTPS 代理使用公共根证书。自定义请求头每行一个，例如 `X-Region: office`，最多 32 行、共 8 KiB。不能覆盖 Host、认证或消息分帧字段。
+- **SOCKS5** 支持无认证和用户名密码，默认由代理解析目标域名。明文 HTTP 和 SOCKS5 可能暴露代理凭据，仅在可信网络使用。无论哪种代理，网关始终使用 WSS 并独立验证证书。
+- **SSH** 需要可信渠道提供的 `SHA256:` 主机指纹，以及用户名和密码或 SSH 私钥文件。私钥文件最多 1 MiB，可填写口令。主机指纹、代理证书或网关证书不匹配时请停止并联系管理员核对，不要跳过验证。
+
+代理失败不会自动改用直连。修改前请暂停任务跟踪。编辑共享代理会影响所有绑定网关。更换认证目标后需要重新填写凭据，原有自定义请求头需替换或清除。删除前先为各网关选择其他代理或明确切换直连。
+
+只有绑定了 Android 已保存配对的代理才会一起加密保存。其余代理只在进程内有效。保存代理绑定时使用 v3，旧版无法读取。**计划回退且允许直连时**，请先在新版把所有已保存网关切回直连，恢复 v2。必须使用代理的环境请保留新版。若旧版提示无法读取，请勿移除数据，先装回兼容版本。
 
 ### 切换网关
 

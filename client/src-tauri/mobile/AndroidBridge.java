@@ -42,12 +42,14 @@ public final class AndroidBridge extends Plugin {
     private final Activity host;
     private final AtomicFile record;
     private final TaskAlerts alerts;
+    private final AppUpdates updates;
     private WebView view;
 
     public AndroidBridge(Activity activity) {
         super(activity);
         host = activity;
         alerts = new TaskAlerts(activity);
+        updates = new AppUpdates(activity);
         File[] shares = new File(host.getCacheDir(),"shared").listFiles();
         if (shares != null) for (File dir : shares) {
             File[] files = dir.listFiles();
@@ -72,6 +74,11 @@ public final class AndroidBridge extends Plugin {
             ViewCompat.requestApplyInsets(content);
         });
     }
+
+    @Command public void updateStatus(Invoke invoke) { updates.status(invoke); }
+    @Command public void fetchUpdate(Invoke invoke) { updates.fetch(invoke); }
+    @Command public void updateSettings(Invoke invoke) { updates.settings(invoke); }
+    @Command public void installUpdate(Invoke invoke) { updates.install(invoke); }
 
     @Command public void shareFile(Invoke invoke) {
         try {

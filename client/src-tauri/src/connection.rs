@@ -23,6 +23,7 @@ const REVOKED: &str = "设备授权已失效，请在管理中断开并重新配
 const DENIED: &str = "无法访问该引擎，请检查设备权限";
 const INTERRUPTED: &str = "连接中断";
 const TCP_TIMEOUT: &str = "连接网关端口超时，请检查地址和网络";
+const TLS_INVALID: &str = "TLS 验证失败，请核对域名和证书";
 const TLS_INTERRUPTED: &str = "TLS 握手中断，请检查网络后重试";
 const WS_INTERRUPTED: &str = "WebSocket 握手中断，请检查网络后重试";
 const INIT_INTERRUPTED: &str = "网关初始化中断，请重试";
@@ -52,7 +53,7 @@ pub(super) fn read_failure(message: &str) -> Value {
         REVOKED => "revoked",
         DENIED => "denied",
         _ if transient(message) => "transient",
-        _ => "other",
+        _ => proxy::category(message).unwrap_or("other"),
     };
     json!({"kind":kind,"message":message})
 }
@@ -61,11 +62,13 @@ use serde::{Deserialize, Serialize};
 pub(crate) mod account;
 pub(crate) mod agy;
 pub(crate) mod codex;
+pub(crate) mod diagnostics;
 pub(crate) mod directory;
 pub(crate) mod models;
 pub(crate) mod plugins;
 pub(crate) mod profiles;
 pub(crate) mod project;
+pub(crate) mod proxy;
 mod runtime;
 pub(crate) mod search;
 pub(crate) mod tasks;
@@ -134,7 +137,7 @@ impl Operation {
     }
 }
 
-type Socket = tokio_tungstenite::WebSocketStream<tokio_rustls::client::TlsStream<TcpStream>>;
+type Socket = tokio_tungstenite::WebSocketStream<tokio_rustls::client::TlsStream<proxy::Stream>>;
 
 #[derive(Clone)]
 pub(super) struct Client {
@@ -144,10 +147,32 @@ pub(super) struct Client {
     base: Url,
     token: String,
     tls: Arc<ClientConfig>,
+    pub(super) proxy: Option<Arc<proxy::Proxy>>,
     device: Value,
     pub(super) saved: bool,
 }
 
+fn tls_config(pem: &str) -> Result<Arc<ClientConfig>> {
+    let mut roots = RootCertStore::empty();
+    if pem.trim().is_empty() {
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())
+    } else {
+        if pem.contains("PRIVATE KEY") || pem.matches("BEGIN CERTIFICATE").count() != 1 {
+            return Err("只允许一份公开 PEM 证书");
+        }
+        roots
+            .add(CertificateDer::from_pem_slice(pem.as_bytes()).map_err(|_| "证书格式无效")?)
+            .map_err(|_| "无效证书")?;
+    }
+    let tls = ClientConfig::builder_with_provider(Arc::new(
+        tokio_rustls::rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|_| "TLS 配置失败")?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    Ok(Arc::new(tls))
+}
 fn hex(value: &str, length: usize) -> bool {
     value.len() == length && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -164,6 +189,7 @@ impl Client {
         let base = Url::parse(address).map_err(|_| "地址无效")?;
         if base.scheme() != "wss"
             || base.host().is_none()
+            || base.port() == Some(0)
             || !base.username().is_empty()
             || base.password().is_some()
             || base.path() != "/"
@@ -172,24 +198,7 @@ impl Client {
         {
             return Err("请填写 WSS 根地址");
         }
-        let mut roots = RootCertStore::empty();
-        if pem.trim().is_empty() {
-            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())
-        } else {
-            if pem.contains("PRIVATE KEY") || pem.matches("BEGIN CERTIFICATE").count() != 1 {
-                return Err("只允许一份公开 PEM 证书");
-            }
-            roots
-                .add(CertificateDer::from_pem_slice(pem.as_bytes()).map_err(|_| "证书格式无效")?)
-                .map_err(|_| "无效证书")?;
-        }
-        let tls = ClientConfig::builder_with_provider(Arc::new(
-            tokio_rustls::rustls::crypto::aws_lc_rs::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(|_| "TLS 配置失败")?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        let tls = tls_config(pem)?;
         Ok(Self {
             pending: None,
             #[cfg(any(target_os = "android", test))]
@@ -197,7 +206,8 @@ impl Client {
             base,
             token,
             device,
-            tls: Arc::new(tls),
+            tls,
+            proxy: None,
             saved: false,
         })
     }
@@ -216,24 +226,28 @@ impl Client {
     async fn open(&self, route: &str) -> Result<Socket> {
         self.open_with_capabilities(route, false).await
     }
-    async fn open_with_capabilities(&self, route: &str, interactive: bool) -> Result<Socket> {
-        let mut url = self.base.clone();
-        url.set_path(route);
+    async fn secure(&self, url: &Url) -> Result<tokio_rustls::client::TlsStream<proxy::Stream>> {
         let host = url
             .host_str()
             .ok_or("缺少主机")?
             .trim_matches(['[', ']'])
             .to_owned();
-        let tcp = timeout(
-            Duration::from_secs(6),
-            TcpStream::connect((host.as_str(), url.port_or_known_default().unwrap_or(443))),
-        )
-        .await
-        .map_err(|_| TCP_TIMEOUT)?
-        .map_err(|_| UNREACHABLE)?;
-        // Initialization and the request are small consecutive frames.
-        let _ = tcp.set_nodelay(true);
-        let tls = TlsConnector::from(self.tls.clone())
+        let port = url.port_or_known_default().unwrap_or(443);
+        let tcp: proxy::Stream = if let Some(proxy) = &self.proxy {
+            proxy.tunnel(&host, port).await?
+        } else {
+            let tcp = timeout(
+                Duration::from_secs(6),
+                TcpStream::connect((host.as_str(), port)),
+            )
+            .await
+            .map_err(|_| TCP_TIMEOUT)?
+            .map_err(|_| UNREACHABLE)?;
+            // Initialization and the request are small consecutive frames.
+            let _ = tcp.set_nodelay(true);
+            Box::new(tcp)
+        };
+        TlsConnector::from(self.tls.clone())
             .connect(ServerName::try_from(host).map_err(|_| "主机名无效")?, tcp)
             .await
             .map_err(|e| match e.kind() {
@@ -242,8 +256,13 @@ impl Client {
                 | std::io::ErrorKind::TimedOut
                 | std::io::ErrorKind::BrokenPipe
                 | std::io::ErrorKind::ConnectionAborted => TLS_INTERRUPTED,
-                _ => "TLS 验证失败，请核对域名和证书",
-            })?;
+                _ => TLS_INVALID,
+            })
+    }
+    async fn open_with_capabilities(&self, route: &str, interactive: bool) -> Result<Socket> {
+        let mut url = self.base.clone();
+        url.set_path(route);
+        let tls = self.secure(&url).await?;
         let mut request = url.as_str().into_client_request().map_err(|_| "地址无效")?;
         request.headers_mut().insert(
             "authorization",
@@ -376,13 +395,24 @@ impl Client {
         client.saved = true;
         Ok(client)
     }
+    #[cfg(test)]
     pub(super) async fn pair(
         address: &str,
         code: String,
         pem: &str,
         progress: impl Fn(String),
     ) -> Result<Self> {
+        Self::pair_via(address, code, pem, None, progress).await
+    }
+    pub(super) async fn pair_via(
+        address: &str,
+        code: String,
+        pem: &str,
+        proxy: Option<Arc<proxy::Proxy>>,
+        progress: impl Fn(String),
+    ) -> Result<Self> {
         let mut client = Client::new(address, code, pem)?;
+        client.proxy = proxy;
         // The gateway checks authorization at upgrade, but only device/pair
         // consumes the code. Never retry that RPC, even on a lost response.
         const DELAYS: [u64; 2] = [1, 3];
@@ -596,6 +626,7 @@ mod tests {
         assert!(d.get("token").is_none());
         assert!(c.browse(Some("../codex".into()), None).await.is_err());
         assert!(c.browse(Some("codex".into()), None).await.is_err());
+        proxy::tests::exercise(&c, port).await;
         let list = c.browse(None, None).await.unwrap();
         assert!(list["engines"]
             .as_array()

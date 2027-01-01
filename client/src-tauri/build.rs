@@ -7,6 +7,7 @@ fn main() {
         let dir = PathBuf::from(project).join("app/src/main/java/com/tapmyagent/mobile");
         for name in [
             "AndroidBridge.java",
+            "AppUpdates.java",
             "TaskAlerts.java",
             "TrackingService.java",
         ] {

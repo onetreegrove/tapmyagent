@@ -22,15 +22,18 @@ def checksums(files):
     return "".join(f"{sha(data)}  {name}\n" for name, data in sorted(files.items()))
 
 
-def verify(folder, code):
-    pin = PIN.read_text().strip()
+def verify(folder, code, *, candidate=False):
     data = json.loads((folder / "build.json").read_bytes())
-    require(data["package"] == PACKAGE and data["signerSha256"] == pin, "包名或签名指纹不符")
+    package = PACKAGE + ".candidate" if candidate else PACKAGE
+    pinned = PIN.read_text().strip()
+    pin = data["signerSha256"]
+    require(data["package"] == package and re.fullmatch("[0-9a-f]{64}", pin) and
+            (pin != pinned if candidate else pin == pinned), "包名或签名指纹不符")
     require(len(data["builds"]) == 1, "应仅包含一个正式构建")
     row = data["builds"][0]
     version, commit = row["versionName"], row["commit"]
     require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.+-]+)?", version)
-            and re.fullmatch("[0-9a-f]{40}", commit), "无效的版本或提交")
+            and re.fullmatch("workspace:[0-9a-f]{64}" if candidate else "[0-9a-f]{40}", commit), "无效的版本或提交")
     name = f"TapMyAgent-{version}-{code}-arm64.apk"
     require(row["versionCode"] == code and row["file"] == name, "构建编号或文件名不符")
     require(set(data) == {"package", "signerSha256", "builds"} and
@@ -42,7 +45,7 @@ def verify(folder, code):
             require(files[n].strip(), "许可文件为空")
     actual = (folder / "SHA256SUMS").read_text().splitlines()
     require(sorted(actual) == sorted(checksums(files).splitlines()), "文件摘要或清单不符")
-    check_apk(folder / name, PACKAGE, code, version)
+    check_apk(folder / name, package, code, version)
     verify_signature(folder / name, pin)
     files["build.json"] = (json.dumps(data, indent=2) + "\n").encode()
     return files, row

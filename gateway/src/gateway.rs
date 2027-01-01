@@ -54,6 +54,7 @@ impl Session {
     }
 }
 struct State {
+    started: Instant,
     db: PathBuf,
     engines: Engines,
     changes: broadcast::Sender<Value>,
@@ -109,6 +110,7 @@ async fn serve(
     let engines = Engines::new(desktop, shared, ids, writable)?;
     let (changes, _) = broadcast::channel(1024);
     let state = Arc::new(State {
+        started: Instant::now(),
         db,
         engines,
         changes,
@@ -548,7 +550,11 @@ async fn run(mut ws: Client, mut s: Session, state: &State, id: u64) -> Result<O
                             subscribed = Some(list.clone());
                             checked = Instant::now()
                         }
-                        Some(list)
+                        let mut result = list;
+                        if q["params"]["diagnostics"] == true {
+                            result["gateway"] = json!({"version":env!("CARGO_PKG_VERSION"),"uptime":state.started.elapsed().as_secs()});
+                        }
+                        Some(result)
                     }
                     _ if engine.is_some() => {
                         if sample && method == "thread/resume" {

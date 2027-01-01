@@ -13,11 +13,14 @@ tauri-build = { version = "2", features = [] }
 tauri-utils = { version = "2", features = ["build-2"] }
 
 [dependencies]
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "alloc"] }
+sha2 = "0.10"
 base64 = "0.22.1"
+russh = { version = "0.67.1", default-features = false, features = ["aws-lc-rs", "cipher-aes-ctr", "cipher-aes-gcm", "key-ecdsa", "key-rsa", "key-encryption", "kex-ecdh"] }
 tauri = { version = "2", features = [] }
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
-tokio = { version = "1", features = ["net", "time", "sync", "macros", "rt"] }
+tokio = { version = "1", features = ["io-util", "net", "time", "sync", "macros", "rt"] }
 tokio-tungstenite = "0.24"
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 webpki-roots = "1"

@@ -78,6 +78,9 @@ import PromptForm from "./PromptForm.vue";
 import RemoteFile from "./RemoteFile.vue";
 import type { PreviewTarget } from "./remote";
 import MessageBody from "./MessageBody.vue";
+import UpdatePanel from "./UpdatePanel.vue";
+import ProxyPanel from "./ProxyPanel.vue";
+import type { Route } from "./proxy";
 import { useMobile } from "./useMobile";
 import { useReader } from "./useReader";
 import { useRecovery } from "./useRecovery";
@@ -309,12 +312,32 @@ onBeforeUnmount(() => {
   void local.flush();
 });
 const toolsOpen = ref(false);
+const updateDialog = ref<HTMLDialogElement>(),
+  updateOpen = ref(false),
+  updateLock = ref(false);
+const proxyDialog = ref<HTMLDialogElement>(),
+  proxyOpen = ref(false),
+  proxyLock = ref(false),
+  proxyChanged = ref(false),
+  pairProxy = ref<Route>();
+function showProxies() {
+  proxyOpen.value = true;
+  proxyDialog.value?.showModal();
+}
+function closeProxies() {
+  proxyOpen.value = false;
+  if (proxyChanged.value && live.value && !revoked.value && !adding.value)
+    void run(refresh);
+  proxyChanged.value = false;
+}
 const { busy, error, delay, retryable, run, retry } = useRecovery(
   () =>
     !!live.value &&
     !revoked.value &&
     !running.value &&
     !newOpen.value &&
+    !updateOpen.value &&
+    !proxyOpen.value &&
     !toolsOpen.value &&
     !queueOpen.value &&
     !permissionTarget.value &&
@@ -351,11 +374,17 @@ function feature(id: string, cap: string) {
     )
   );
 }
-watch([profile, revoked], () => accountDialog.value?.close());
+watch([profile, revoked], () => {
+  accountDialog.value?.close();
+  proxyDialog.value?.close();
+  pairProxy.value = undefined;
+});
 useMobile(
   android,
   drawer,
   [
+    updateDialog,
+    proxyDialog,
     accountDialog,
     modal,
     dismissDialog,
@@ -380,6 +409,8 @@ useMobile(
       creating.value ||
       changing.value ||
       forking.value ||
+      updateLock.value ||
+      proxyLock.value ||
       accountLock.value ||
       toolPending.value ||
       queueWriting.value,
@@ -1418,6 +1449,7 @@ async function connect() {
         address: address.value.trim(),
         code: code.value.trim(),
         pem: pem.value.trim(),
+        proxy: pairProxy.value?.id ?? null,
       },
     });
     await activate(info);
@@ -2458,6 +2490,41 @@ onMounted(() =>
       </form>
     </dialog>
     <dialog
+      ref="updateDialog"
+      aria-labelledby="updates-title"
+      @cancel="updateLock && $event.preventDefault()"
+      @close="updateOpen = false"
+    >
+      <UpdatePanel
+        v-if="updateOpen"
+        :blocked="busy || anyRunning"
+        @close="updateDialog?.close()"
+        @lock="updateLock = $event"
+      />
+    </dialog>
+    <dialog
+      ref="proxyDialog"
+      aria-labelledby="proxyTitle"
+      @cancel="proxyLock && $event.preventDefault()"
+      @close="closeProxies"
+    >
+      <ProxyPanel
+        v-if="proxyOpen"
+        :profile="profile"
+        :pairing="!live || adding"
+        :address="!live || adding ? address : live"
+        :pem="pem"
+        :selected="pairProxy?.id"
+        :blocked="anyRunning || busy"
+        :viewer="!operator"
+        @close="!proxyLock && proxyDialog?.close()"
+        @lock="proxyLock = $event"
+        @choose="pairProxy = $event"
+        @changed="proxyChanged = true"
+        @revoke="revoke"
+      />
+    </dialog>
+    <dialog
       ref="accountDialog"
       :aria-labelledby="pluginOpen ? 'plugins-title' : 'accountTitle'"
       @close="
@@ -2495,6 +2562,7 @@ onMounted(() =>
     <dialog
       ref="modal"
       @close="
+        pairProxy = undefined;
         adding = false;
         removing = false;
         code = '';
@@ -2527,6 +2595,9 @@ onMounted(() =>
           当前网关 · {{ operator ? "可操作" : "只读" }} ·
           {{ saved ? "已加密保存" : "临时连接" }}<br />设备 {{ device }}
         </p>
+        <button v-if="!removing" class="option" @click="showProxies">
+          连接与诊断
+        </button>
         <button
           v-if="
             !removing &&
@@ -2630,6 +2701,7 @@ onMounted(() =>
           type="button"
           :disabled="busy"
           @click="
+            pairProxy = undefined;
             adding = false;
             code = '';
             pem = '';
@@ -2662,6 +2734,14 @@ onMounted(() =>
               placeholder="粘贴可信 Mac 的 mac-public.pem 内容，切勿粘贴私钥"
             ></textarea>
           </label>
+          <button
+            type="button"
+            class="option"
+            aria-label="代理与连接检测"
+            @click="showProxies"
+          >
+            代理与连接检测 · {{ pairProxy?.name ?? "直连" }}
+          </button>
           <label v-if="android" class="remember"
             ><input
               type="checkbox"
@@ -2677,6 +2757,17 @@ onMounted(() =>
           {{ busy ? "正在连接…" : "配对并读取会话" }}
         </button>
       </form>
+      <button
+        class="option"
+        v-if="android"
+        :disabled="busy"
+        @click="
+          updateOpen = true;
+          updateDialog?.showModal();
+        "
+      >
+        版本与更新
+      </button>
     </dialog>
   </div>
 </template>

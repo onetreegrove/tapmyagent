@@ -1,10 +1,11 @@
 use super::*;
+use proxy::Proxy;
 use uuid::Uuid;
 
 // Most recently selected first. IDs belong to a local pairing, not a server's
 // device namespace. Two gateways can issue identical device and thread IDs.
 #[derive(Default, Clone)]
-pub(crate) struct Profiles(Vec<(String, Client)>);
+pub(crate) struct Profiles(Vec<(String, Client)>, Vec<Arc<Proxy>>);
 
 impl Profiles {
     pub fn current(&self) -> Option<&Client> {
@@ -45,8 +46,90 @@ impl Profiles {
     }
     pub fn remove_current(&mut self) {
         if !self.0.is_empty() {
-            self.0.remove(0);
+            let (_, removed) = self.0.remove(0);
+            if let Some(proxy) = removed.proxy {
+                if self.bound(&proxy.id).next().is_none() {
+                    self.1.retain(|p| p.id != proxy.id);
+                }
+            }
+            if self.0.is_empty() {
+                self.1.clear();
+            }
         }
+    }
+
+    fn bound<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a Client> {
+        self.0
+            .iter()
+            .map(|(_, c)| c)
+            .filter(move |c| c.proxy.as_ref().is_some_and(|p| p.id == id))
+    }
+    pub(crate) fn resolve_proxy(&self, id: Option<&str>) -> Result<Option<Arc<Proxy>>> {
+        id.map(|id| {
+            self.1
+                .iter()
+                .find(|p| p.id == id)
+                .cloned()
+                .ok_or("代理不存在，请重新选择")
+        })
+        .transpose()
+    }
+    fn proxy_view(&self) -> Value {
+        let rows: Vec<_> = self
+            .1
+            .iter()
+            .map(|p| {
+                let mut row = p.summary();
+                row["bound"] = json!(self
+                    .bound(&p.id)
+                    .map(|c| c.base.as_str())
+                    .collect::<Vec<_>>());
+                row["saved"] = json!(self.bound(&p.id).any(|c| c.saved));
+                row
+            })
+            .collect();
+        json!({"rows":rows,"current":self.current().and_then(|c|c.proxy.as_ref().map(|p|&p.id))})
+    }
+    fn change_proxy(&mut self, action: Change) -> Result<()> {
+        match action {
+            Change::List => (),
+            Change::Save { id, draft } => {
+                let previous = self.resolve_proxy(id.as_deref())?;
+                let proxy = Arc::new(Proxy::prepare(
+                    id.unwrap_or_else(|| Uuid::new_v4().to_string()),
+                    draft,
+                    previous.as_deref(),
+                )?);
+                if let Some(slot) = self.1.iter_mut().find(|p| p.id == proxy.id) {
+                    *slot = proxy.clone();
+                    for (_, c) in &mut self.0 {
+                        if c.proxy.as_ref().is_some_and(|p| p.id == proxy.id) {
+                            c.proxy = Some(proxy.clone());
+                        }
+                    }
+                } else {
+                    if self.1.len() >= 32 {
+                        return Err("最多保存 32 个代理");
+                    }
+                    self.1.push(proxy);
+                }
+            }
+            Change::Delete { id } => {
+                self.resolve_proxy(Some(&id))?;
+                if self.bound(&id).next().is_some() {
+                    return Err("请先在已绑定的网关中显式切换代理或选择直连");
+                }
+                self.1.retain(|p| p.id != id);
+            }
+            Change::Bind { id } => {
+                let proxy = self.resolve_proxy(Some(&id))?.ok_or("代理已移除")?;
+                self.current_mut().ok_or("请先配对")?.proxy = Some(proxy);
+            }
+            Change::Direct => {
+                self.current_mut().ok_or("请先配对")?.proxy = None;
+            }
+        }
+        Ok(())
     }
     pub fn info(&self) -> Option<Value> {
         let (id, current) = self.0.first()?;
@@ -59,6 +142,13 @@ impl Profiles {
     }
     #[cfg(any(target_os = "android", test))]
     fn record(&self) -> Value {
+        // A v2 reader must never silently fall back to direct connections.
+        let proxies: Vec<_> = self
+            .1
+            .iter()
+            .filter(|p| self.bound(&p.id).any(|c| c.saved))
+            .map(|p| p.as_ref())
+            .collect();
         let records: Vec<_> = self
             .0
             .iter()
@@ -66,22 +156,50 @@ impl Profiles {
             .map(|(id, c)| {
                 let mut v = c.credentials(&c.pem);
                 v["profile"] = json!(id);
+                // v3 distinguishes an explicit direct route from a missing binding.
+                if !proxies.is_empty() {
+                    v["proxyId"] = json!(c.proxy.as_ref().map(|p| &p.id));
+                }
                 v
             })
             .collect();
-        json!({"version":2,"gateways":records})
+        if proxies.is_empty() {
+            json!({"version":2,"gateways":records})
+        } else {
+            json!({"version":3,"gateways":records,"proxies":proxies})
+        }
     }
     #[cfg(any(target_os = "android", test))]
     pub fn restore(data: Value) -> Result<Self> {
         let mut profiles = Self::default();
         if data.get("version").is_none() {
+            if data.get("proxyId").is_some() || data.get("proxies").is_some() {
+                return Err("网关列表无效");
+            }
             profiles.add(Client::restore(data)?);
             return Ok(profiles);
         }
         let err = "网关列表无效，请检查保存的配对";
+        let routed = data["version"] == 3;
+        if routed != data.get("proxies").is_some() {
+            return Err(err);
+        }
+        if routed {
+            let entries = data["proxies"]
+                .as_array()
+                .filter(|a| !a.is_empty() && a.len() <= 32)
+                .ok_or(err)?;
+            for v in entries {
+                let proxy = Proxy::restore(v.clone())?;
+                if profiles.1.iter().any(|p| p.id == proxy.id) {
+                    return Err(err);
+                }
+                profiles.1.push(Arc::new(proxy));
+            }
+        }
         let rows = data["gateways"]
             .as_array()
-            .filter(|rows| !rows.is_empty() && data["version"] == 2)
+            .filter(|rows| !rows.is_empty() && (data["version"] == 2 || routed))
             .ok_or(err)?;
         for row in rows {
             let id = row["profile"]
@@ -91,9 +209,23 @@ impl Profiles {
             if profiles.0.iter().any(|(known, _)| known == id) {
                 return Err(err);
             }
-            let client = Client::restore(row.clone())?;
+            let mut client = Client::restore(row.clone())?;
+            match (routed, row.get("proxyId")) {
+                (false, None) | (true, Some(Value::Null)) => (),
+                (true, Some(Value::String(id))) => {
+                    client.proxy = profiles.resolve_proxy(Some(id))?
+                }
+                _ => return Err(err),
+            }
             profiles.available(client.base.as_str())?;
             profiles.0.push((id.to_owned(), client));
+        }
+        if profiles
+            .1
+            .iter()
+            .any(|p| profiles.bound(&p.id).next().is_none())
+        {
+            return Err(err);
         }
         Ok(profiles)
     }
@@ -116,6 +248,51 @@ impl Profiles {
         }
         Ok(())
     }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) enum Change {
+    List,
+    Save {
+        id: Option<String>,
+        draft: proxy::Draft,
+    },
+    Delete {
+        id: String,
+    },
+    Bind {
+        id: String,
+    },
+    Direct,
+}
+
+#[tauri::command]
+pub(crate) async fn proxy_settings(
+    _app: tauri::AppHandle,
+    state: tauri::State<'_, crate::Session>,
+    writer: tauri::State<'_, crate::turn::Writer>,
+    profile: Option<String>,
+    action: Change,
+) -> Result<Value> {
+    if matches!(action, Change::List) {
+        let guard = state.lock().await;
+        guard.check(profile.as_deref())?;
+        return Ok(guard.proxy_view());
+    }
+    let _gate = writer
+        .gate
+        .try_write()
+        .map_err(|_| "请先暂停跟踪或等待当前操作结束")?;
+    let mut guard = state.lock().await;
+    guard.check(profile.as_deref())?;
+    let mut next = guard.clone();
+    next.change_proxy(action)?;
+    if next.0.iter().any(|(_, c)| c.saved) {
+        next.persist(&_app).await?;
+    }
+    *guard = next;
+    Ok(guard.proxy_view())
 }
 
 #[cfg(test)]
@@ -214,5 +391,58 @@ mod tests {
         let copy = data["gateways"][0].clone();
         data["gateways"].as_array_mut().unwrap().push(copy);
         assert!(Profiles::restore(data).is_err());
+    }
+
+    #[test]
+    fn saved_routes_preserve_journals_and_never_fall_back_to_direct() {
+        let mut data = Profiles::restore(saved_v2()).unwrap();
+        let original = data.record();
+        let save = |id, name| {
+            Change::Save{id, draft:serde_json::from_value(json!({
+            "address":"https://proxy.example","auth":"bearer","name":name,"secret":"test-credential","headers":"X-Test: hidden"
+        })).unwrap()}
+        };
+        data.change_proxy(save(None, "A")).unwrap();
+        assert_eq!(data.record(), original);
+        let id = data.1[0].id.clone();
+        data.change_proxy(Change::Bind { id: id.clone() }).unwrap();
+        let record = data.record();
+        assert_eq!(record["version"], 3);
+        assert_eq!(record["gateways"][1].get("proxyId"), Some(&Value::Null));
+        let mut data = Profiles::restore(record.clone()).unwrap();
+        assert_eq!(record, data.record());
+        assert_eq!(data.proxy_view()["current"], id);
+        assert!(data
+            .change_proxy(Change::Delete { id: id.clone() })
+            .is_err());
+        let other = data.0[1].0.clone();
+        data.activate(&other).unwrap();
+        assert!(data.current().unwrap().proxy.is_none());
+        data.change_proxy(Change::Bind { id: id.clone() }).unwrap();
+        data.change_proxy(save(Some(id.clone()), "B")).unwrap();
+        assert_eq!(data.bound(&id).count(), 2);
+        for (_, c) in &data.0 {
+            assert_eq!(c.proxy.as_ref().unwrap().summary()["name"], "B");
+        }
+        for s in ["test-credential", "hidden"] {
+            assert!(!data.proxy_view().to_string().contains(s));
+            assert!(!data.info().unwrap().to_string().contains(s));
+        }
+        let mut bad = data.record();
+        bad["gateways"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("proxyId");
+        assert!(Profiles::restore(bad.clone()).is_err());
+        bad["gateways"][0]["proxyId"] = json!("absent");
+        assert!(Profiles::restore(bad).is_err());
+        data.change_proxy(Change::Direct).unwrap();
+        let first = data.0[1].0.clone();
+        data.activate(&first).unwrap();
+        data.change_proxy(Change::Direct).unwrap();
+        data.change_proxy(Change::Delete { id: id.clone() })
+            .unwrap();
+        assert!(data.resolve_proxy(Some(&id)).is_err());
+        assert_eq!(data.record(), original);
     }
 }

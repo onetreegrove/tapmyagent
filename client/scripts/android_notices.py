@@ -91,6 +91,8 @@ def android_packages(client):
 SUPPLEMENTS = {
     ("alloc-stdlib", "0.3.0"): ("alloc-no-stdlib", "LICENSE",
         "dropbox/rust-alloc-no-stdlib/0a81fd6928ea3b33c8cd484aa4575d50ffb98012/LICENSE"),
+    ("delegate", "0.13.5"): ("crc32fast", "LICENSE-APACHE",
+        "kobzol/rust-delegate/b129d4cbf4cc499eff7743365dcb0fe5d8d2e820/LICENSE-APACHE"),
     ("jni-sys-macros", "0.4.1"): ("jni-sys", "LICENSE-MIT",
         "jni-rs/jni-sys/64d77b7a5f119d7b55b4e2c169a4668067ff59e6/LICENSE-MIT"),
     ("ndk", "0.9.0"): (None, "ndk-MIT.txt",
@@ -99,12 +101,18 @@ SUPPLEMENTS = {
         "rust-mobile/ndk/49bbbba16c58ff63cb8a0ad0eca5a9fb7ecaec25/LICENSE-MIT"),
     ("ndk-context", "0.1.1"): (None, "ndk-MIT.txt",
         "rust-windowing/android-ndk-rs/10f2ba388fca20f7349996ebae26ccda7a6fda5c/LICENSE-MIT"),
+    ("russh", "0.67.1"): ("zeroize", "LICENSE-APACHE",
+        "warp-tech/russh/44cdd087752f990b02e32ed6558c39050d3bc715/LICENSE.txt"),
+    ("russh-cryptovec", "0.66.2"): ("zeroize", "LICENSE-APACHE",
+        "warp-tech/russh/783e717f416b0d57b4d85ffb64de6853fb519634/LICENSE.txt"),
+    ("russh-util", "0.66.0"): ("zeroize", "LICENSE-APACHE",
+        "warp-tech/russh/407355ec6e961934e35c0da37ba3a14cf3a40068/LICENSE.txt"),
     ("selectors", "0.38.0"): ("cssparser", "LICENSE",
         "servo/stylo/572ecba2d1600e7c3d490586692a209faf703baa/selectors/lib.rs"),
 }
 
 
-def collect(client, apk, source):
+def library_notices(lines, groups):
     texts, sources = {}, []
     def include(data):
         # Keep upstream text intact. Identical notices share a single entry.
@@ -115,12 +123,8 @@ def collect(client, apk, source):
         texts[key] = text
         return key
 
-    lines = ["# Android 第三方依赖清单", "", source, "",
-             "按 Android ARM64 的 Cargo 普通依赖、Bun 生产依赖和 Gradle Release 运行库列出。"
-             "清单可能包含宏、编译器或优化时移除的代码，不代表逐项二进制归属鉴定。"
-             "Tauri 的 Android 工程计入 Rust 的 tauri 包。原文编号对应 NOTICES.txt。", ""]
     pattern = re.compile(r"^(?:licen[sc]e|notice|copying|copyright)(?:$|[._-])", re.I)
-    for title, packages in (("Rust", rust_packages(client)), ("JavaScript", web_packages(client))):
+    for title, packages in groups:
         rows = sorted(packages)
         folders = {row[0]: row[3] for row in rows}
         lines.extend([f"## {title} · {len(rows)}", "", "| 名称 | 版本 | 许可声明 | 原文编号 |",
@@ -143,6 +147,21 @@ def collect(client, apk, source):
             refs = ", ".join(keys)
             lines.append(f"| {name} | {version} | {license_name} | {refs} |")
         lines.append("")
+    return texts, sources, include
+
+
+def notice_files(lines, texts):
+    return {"THIRD_PARTY.md": ("\n".join(lines) + "\n").encode(),
+            "NOTICES.txt": "".join(f"===== {k} =====\n{v}\n\n" for k, v in sorted(texts.items())).encode()}
+
+
+def collect(client, apk, source):
+    lines = ["# Android 第三方依赖清单", "", source, "",
+             "按 Android ARM64 的 Cargo 普通依赖、Bun 生产依赖和 Gradle Release 运行库列出。"
+             "清单可能包含宏、编译器或优化时移除的代码，不代表逐项二进制归属鉴定。"
+             "Tauri 的 Android 工程计入 Rust 的 tauri 包。原文编号对应 NOTICES.txt。", ""]
+    texts, sources, include = library_notices(lines, (
+        ("Rust", rust_packages(client)), ("JavaScript", web_packages(client))))
     android = sorted(android_packages(client))
     lines.extend([f"## Android · {len(android)}", "", "| Maven 坐标 | 版本 | POM 许可声明 |",
                   "| --- | --- | --- |"])
@@ -156,5 +175,4 @@ def collect(client, apk, source):
                   "selectors 的源码声明使用 MPL-2.0，原文沿用 cssparser 的 MPL-2.0 文本。"
                   "其余条目按上游工作区许可补充。Android 许可名称来自 POM 或父 POM。"
                   "对外发布前仍需复核署名、通知与源码提供要求。", "", *sources])
-    return {"THIRD_PARTY.md": ("\n".join(lines) + "\n").encode(),
-            "NOTICES.txt": "".join(f"===== {k} =====\n{v}\n\n" for k, v in sorted(texts.items())).encode()}
+    return notice_files(lines, texts)

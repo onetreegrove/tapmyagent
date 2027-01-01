@@ -4,6 +4,8 @@
 
 当前为 Tauri 预览版，已在 Android 模拟器上验证真实会话。支持按项目浏览、跨引擎搜索公开对话、翻阅历史和复制代码。AGY 续聊需要 Mac 上的桌面扩展，仅支持普通项目的顶层会话。
 
+从原生版迁移请先看[跨包切换与重新配对](client/README.md#从原生版切换到-tauri)。Android 正式包和 Mac 网关均支持[手动检查更新](client/README.md#手动检查更新)。
+
 可以[配对多台 Mac](client/README.md#切换网关)，一次使用一台。Android 可按网关选择是否加密保存。使用操作码配对后，可以在手机上完成以下操作。
 
 - 在 Codex 会话列表中[新建会话](client/README.md#新建-codex-会话)，选择 Mac 端项目目录并发送首条消息。
@@ -18,7 +20,7 @@
 - 在 Android 的[管理网关](client/README.md#本机数据和后台提醒)里按配对开启加密草稿、离线阅读和任务提醒。
 - 打开[会话变更](client/README.md#文件引用与会话变更)，按文件路径查看已完成的编辑。AGY 可显示的详情取决于网关版本与桌面记录。
 
-[实施路线图](docs/roadmap.md) · [架构决策](docs/cross-platform.md) · [网关协议](docs/engine-protocol.md)
+[实施路线图](docs/roadmap.md) · [架构决策](docs/cross-platform.md) · [网关协议](docs/engine-protocol.md) · [Mac 与 Android 交付演练](docs/release.md)
 
 ## 启动客户端
 
@@ -38,7 +40,7 @@ Android 正式签名候选包使用独立包名 `com.tapmyagent.client`，可与
 
 ## 连接 Mac
 
-已有运行中的 Rust 网关时，直接在 Mac 执行 `~/.local/bin/tapmyagent pair --read-only`，在客户端点「连接网关」。首次安装见[网关说明](gateway/README.md)。
+已有运行中的 Rust 网关时，直接在 Mac 执行 `~/.local/bin/tapmyagent pair --read-only`，在客户端点「连接网关」。首次安装见[网关说明](gateway/README.md)。已安装 Python 版时可[迁移到 Rust 或回退](gateway/README.md#从-python-网关迁移和回退)，保留原有设备授权和回执。
 
 只读码只能查看 AGY。续聊或访问 Codex 请用 `~/.local/bin/tapmyagent pair`。操作码允许[向 Codex 和 AGY 发送消息](client/README.md#原会话续聊)，任务沿用 Mac 上的会话权限。Android 可选加密保存配对和待核对的发送内容，其他情况下进程结束后需重新配对。请在 Mac 撤销不再使用的测试设备。
 

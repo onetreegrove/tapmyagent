@@ -1,4 +1,4 @@
-"""Build local, non-debuggable ARM64 APKs from committed client revisions."""
+"""Build local, non-debuggable ARM64 APKs from Git revisions or a QA snapshot."""
 import argparse
 import fcntl
 import hashlib
@@ -56,12 +56,28 @@ def test_key(keys):
     ], check=True)
 
 
+def configure_updates(tauri, package):
+    app = tauri / "gen/android/app"
+    if package == PACKAGE and (tauri / "mobile/AppUpdates.java").is_file():
+        # No install-source permission in preview, rehearsal or historical builds.
+        manifest = app / "src/release/AndroidManifest.xml"
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        with manifest.open("x") as f:
+            f.write('<manifest xmlns:android="http://schemas.android.com/apk/res/android">'
+                    '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />'
+                    '</manifest>')
+
+
 def stage(work, revision, package, code):
     # Generate a fresh Android project for each build. The normal preview
     # project and its JNI namespace are never rewritten.
     commit = output("git", "rev-parse", "--verify", "--end-of-options", revision + "^{commit}")
     with tempfile.TemporaryFile() as archive:
-        subprocess.run(["git", "archive", commit, "client"], cwd=ROOT, stdout=archive, check=True)
+        # Old revisions predate the shared update verifier.
+        paths = ["client"]
+        if output("git", "ls-tree", "--name-only", commit, "updates") == "updates":
+            paths.append("updates")
+        subprocess.run(["git", "archive", commit, *paths], cwd=ROOT, stdout=archive, check=True)
         archive.seek(0)
         with tarfile.open(fileobj=archive) as files:
             for entry in files:
@@ -71,6 +87,33 @@ def stage(work, revision, package, code):
                 require(entry.isfile() and target.resolve().is_relative_to(work), "非法构建路径")
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(files.extractfile(entry).read())
+    return build(work, package, code, commit)
+
+
+def workspace(work, code):
+    # QA only. Include new source files without adding them to the Git index.
+    paths = subprocess.check_output([
+        "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
+        "client/src", "client/src-tauri", "client/package.json", "client/bun.lock",
+        "client/index.html", "client/mark.svg", "client/vite.config.ts", "client/tsconfig.json",
+        "updates/feed.rs", "updates/public.b64", "updates/fixture.sig",
+    ], cwd=ROOT)
+    digest = hashlib.sha256()
+    for raw in sorted(set(paths.split(b"\0")) - {b""}):
+        src = ROOT / os.fsdecode(raw)
+        if not src.exists() and not src.is_symlink():
+            continue
+        require(src.is_file() and not src.is_symlink() and src.resolve().is_relative_to(ROOT),
+                "构建输入必须是仓库内的普通文件")
+        data = src.read_bytes()
+        digest.update(raw + b"\0" + hashlib.sha256(data).digest())
+        target = work / src.relative_to(ROOT)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+    return build(work, PACKAGE + ".candidate", code, "workspace:" + digest.hexdigest())
+
+
+def build(work, package, code, commit):
     client = work / "client"
     tauri = client / "src-tauri"
     config = tauri / "tauri.conf.json"
@@ -80,11 +123,16 @@ def stage(work, revision, package, code):
     config.write_text(json.dumps(data, indent=2))
     env = dict(os.environ, CARGO_TARGET_DIR=str(CLIENT / "src-tauri/target"),
                VITE_ANDROID_BUILD=f'{data["version"]} ({code})')
+    env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join([
+        f"--remap-path-prefix={Path.home()}=/build/home", f"--remap-path-prefix={ROOT}=/build/src",
+        f"--remap-path-prefix={work}=/build/snapshot",
+    ])
     def bun(*args):
         subprocess.run(["bun", *args], cwd=client, env=env, check=True)
     bun("install", "--frozen-lockfile")
     bun("run", "tauri", "android", "init", "--ci", "--skip-targets-install")
     app = tauri / "gen/android/app"
+    configure_updates(tauri, package)
     # Rust registers this plugin by its fully qualified Java name.
     (app / "bridge.pro").write_text("-keep class com.tapmyagent.mobile.AndroidBridge { *; }\n")
     # Tauri 2.12 watches the old generated TauriActivity.kt but not the
@@ -94,6 +142,10 @@ def stage(work, revision, package, code):
     bun("run", "tauri", "android", "build", "--ci", "--target", "aarch64", "--apk")
     apk = app / "build/outputs/apk/universal/release/app-universal-release-unsigned.apk"
     require(apk.is_file(), "未找到未签名的 Release APK")
+    if (tauri / "mobile/AppUpdates.java").is_file():
+        permission = "android.permission.REQUEST_INSTALL_PACKAGES"
+        declared = permission in output(TOOLS / "aapt", "dump", "permissions", apk)
+        require(declared == (package == PACKAGE), "安装来源权限与发布通道不符")
     return apk, data["version"], commit
 
 
@@ -144,17 +196,20 @@ def main():
     release.add_argument("--revision", default="HEAD")
     rehearsal = commands.add_parser("android-rehearse")
     rehearsal.add_argument("--baseline", required=True)
+    candidate = commands.add_parser("android-candidate")
+    candidate.add_argument("--code", type=int, required=True)
     args = parser.parse_args()
-    qa = args.mode == "android-rehearse"
-    if qa:
+    snapshot = args.mode == "android-candidate"
+    qa = args.mode != "android-release"
+    if args.mode == "android-rehearse":
         builds = [(1000, args.baseline), (1001, "HEAD"), (1002, args.baseline)]
     else:
         require(1 <= args.code <= 2100000000, "无效的 Android versionCode")
-        builds = [(args.code, args.revision)]
-    package = PACKAGE + (".rehearsal" if qa else "")
+        builds = [(args.code, None if snapshot else args.revision)]
+    package = PACKAGE + (".candidate" if snapshot else ".rehearsal" if qa else "")
     out = ROOT / "artifacts/mobile"
     out.mkdir(parents=True, exist_ok=True)
-    dest = out / ("rehearsal" if qa else f"release-{args.code}")
+    dest = out / (f"candidate-{args.code}" if snapshot else "rehearsal" if qa else f"release-{args.code}")
     require(not dest.exists(), f"输出目录已存在，拒绝覆盖 {dest}")
     with tempfile.TemporaryDirectory(dir=out, prefix=".android-") as temp:
         base = Path(temp)
@@ -168,10 +223,13 @@ def main():
         sums, records = [], []
         for code, revision in builds:
             with tempfile.TemporaryDirectory(dir=base) as work:
-                apk, version, commit = stage(Path(work), revision, package, code)
+                if snapshot:
+                    apk, version, commit = workspace(Path(work), code)
+                else:
+                    apk, version, commit = stage(Path(work), revision, package, code)
                 check_apk(apk, package, code, version)
                 target = result / f"TapMyAgent-{version}-{code}-arm64.apk"
-                if not qa:
+                if not qa or snapshot:
                     for name, content in collect(Path(work) / "client", apk, f"构建时采集 · {commit}").items():
                         (result / name).write_bytes(content)
                         sums.append(f"{hashlib.sha256(content).hexdigest()}  {name}\n")
