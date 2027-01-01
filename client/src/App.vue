@@ -934,7 +934,17 @@ const openFile = computed(() => {
     fileDialog.value?.showModal();
   };
 });
-watch(openFile, () => {
+watch(openFile, (open) => {
+  // Returning from the Android picker refreshes the catalog, which can
+  // replace the callback even though this file is still in the same chat.
+  const target = filePreview.value;
+  if (
+    open &&
+    target?.profile === profile.value &&
+    target.engine === engine.value &&
+    target.thread === selected.value?.id
+  )
+    return;
   fileDialog.value?.close();
   filePreview.value = undefined;
 });
