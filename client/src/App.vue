@@ -87,7 +87,7 @@ import type { Route } from "./proxy";
 import { useMobile } from "./useMobile";
 import { useReader } from "./useReader";
 import { localReading, type Reading } from "./readingSessions";
-import { foregroundReads } from "./foreground";
+import { foregroundReads, wakeSignals } from "./foreground";
 import { useRecovery } from "./useRecovery";
 import { useCodexFocus } from "./useCodexFocus";
 import { key, type NewProject, type Pending } from "./useTurn";
@@ -338,27 +338,6 @@ function show(next: Timeline, mode: Parameters<typeof display>[1]) {
     ? readingId(engine.value, selected.value) : "";
   return display(next, mode, id);
 }
-function wakeTracking() {
-  if (document.hidden || !live.value || revoked.value) return;
-  void invoke("wake_tracks", { profile: profile.value }).catch(() => {});
-  if (restored.value) readingSync.schedule(0);
-  if (!busy.value) void primary.resumeInterrupted();
-}
-function visibilityChanged() {
-  if (document.hidden) {
-    readingSync.cancel();
-    void local.flush();
-  } else wakeTracking();
-}
-onMounted(() => {
-  document.addEventListener("visibilitychange", visibilityChanged);
-  window.addEventListener("online", wakeTracking);
-});
-onBeforeUnmount(() => {
-  document.removeEventListener("visibilitychange", visibilityChanged);
-  window.removeEventListener("online", wakeTracking);
-  void local.flush();
-});
 const toolsOpen = ref(false);
 const extrasOpen = ref(false);
 const preparing = ref(false);
@@ -380,7 +359,7 @@ function closeProxies() {
     void run(refresh);
   proxyChanged.value = false;
 }
-const { busy, error, delay, retryable, run, retry, sync } = useRecovery(
+const { busy, error, delay, retryable, run, retry, sync, resume } = useRecovery(
   () =>
     !!live.value &&
     !revoked.value &&
@@ -425,6 +404,35 @@ watch(restored, (visit) => {
   if (visit) readingSync.schedule(0);
 }, { flush: "sync" });
 onBeforeUnmount(readingSync.cancel);
+const signals = wakeSignals(
+  () => (live.value && !revoked.value ? profile.value : ""),
+  () => document.hidden,
+  () => {
+    void invoke("wake_tracks", { profile: profile.value }).catch(() => {});
+    if (restored.value) readingSync.schedule(0);
+    else resume();
+    if (!busy.value) void primary.resumeInterrupted();
+  },
+  () => {
+    resume();
+    readingSync.cancel();
+    void local.flush();
+  },
+);
+onMounted(() => {
+  document.addEventListener("visibilitychange", signals.visibility);
+  window.addEventListener("online", signals.online);
+  if (android) {
+    const events = new Channel<string>();
+    events.onmessage = signals.network;
+    void invoke("watch_network", { events }).catch(() => {});
+  }
+});
+onBeforeUnmount(() => {
+  document.removeEventListener("visibilitychange", signals.visibility);
+  window.removeEventListener("online", signals.online);
+  void local.flush();
+});
 const syncWarning = computed(() => restored.value ? readingSync.warning.value : sync.warning.value);
 function retrySync() {
   if (restored.value) readingSync.schedule(0);

@@ -8,6 +8,10 @@ use uuid::Uuid;
 pub(crate) struct Profiles(Vec<(String, Client)>, Vec<Arc<Proxy>>);
 
 impl Profiles {
+    #[cfg(target_os = "android")]
+    pub(crate) fn active_pairing(&self) -> Option<(&str, &Client)> {
+        self.0.first().map(|(id, client)| (id.as_str(), client))
+    }
     pub fn current(&self) -> Option<&Client> {
         self.0.first().map(|(_, c)| c)
     }

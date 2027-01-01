@@ -416,6 +416,7 @@ impl Driver {
         let heartbeat = Duration::from_secs(20);
         let mut deadline = Instant::now() + heartbeat;
         let mut probing = false;
+        let mut next_probe = Instant::now();
         let mut slow = None;
         loop {
             tokio::select! {
@@ -438,12 +439,19 @@ impl Driver {
                     if self.pending.is_empty() { slow = None; }
                 }
                 _ = cleanup.notified() => self.prune().await?,
-                _ = probe.notified(), if !probing => deadline = Instant::now(),
+                // Android, WebView and the foreground transition can all
+                // signal the same handover. Consume duplicates even in flight.
+                _ = probe.notified() => {
+                    if !probing && Instant::now() >= next_probe {
+                        deadline = Instant::now();
+                    }
+                }
                 _ = tokio::time::sleep_until(deadline.min(slow.unwrap_or(deadline))) => {
                     if probing { return Err(INTERRUPTED); }
                     self.send(Message::Ping(vec![])).await?;
                     slow = None;
                     probing = true;
+                    next_probe = Instant::now() + Duration::from_secs(1);
                     deadline = Instant::now() + Duration::from_secs(6);
                 }
             }

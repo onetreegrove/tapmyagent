@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { foregroundReads } from "../src/foreground";
+import { foregroundReads, wakeSignals } from "../src/foreground";
 
 test("overlapping visibility and network events share one read, and navigation wins", async () => {
   const pending = Promise.withResolvers<void>();
@@ -73,4 +73,37 @@ test("a transient foreground failure backs off without replaying a cancelled req
   sync.cancel();
   await Bun.sleep(80);
   expect(count).toBe(2);
+});
+
+test("merge network callbacks without swallowing a real resume or waking an old pairing", () => {
+  let owner = "first", hidden = false, time = 0;
+  const events: string[] = [];
+  const signals = wakeSignals(
+    () => owner,
+    () => hidden,
+    () => events.push(owner),
+    () => events.push("pause"),
+    () => time,
+  );
+  signals.visibility();
+  signals.online();
+  time += 250;
+  signals.network(owner);
+  expect(events).toEqual(["first"]);
+  hidden = true;
+  signals.visibility();
+  signals.network(owner);
+  signals.online();
+  hidden = false;
+  signals.visibility();
+  expect(events).toEqual(["first", "pause", "first"]);
+  owner = "second";
+  signals.network("first");
+  signals.network(owner);
+  time += 1000;
+  signals.network(owner);
+  signals.online();
+  owner = "";
+  signals.visibility();
+  expect(events).toEqual(["first", "pause", "first", "second", "second"]);
 });

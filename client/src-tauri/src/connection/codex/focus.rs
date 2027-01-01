@@ -98,46 +98,69 @@ impl Client {
             return;
         }
         let mut visit = Visit {
-            thread: thread.clone(),
-            events: events.clone(),
+            thread,
+            events,
             idle: None,
         };
         if prepare && self.pending.is_none() {
-            if let Some(lease) = self.pool.catalog().and_then(Lease::new) {
-                let (send, mut recv) = oneshot::channel();
-                visit.idle = Some(send);
-                let client = self.clone();
-                tokio::spawn(async move {
-                    // Cancel a slow resume immediately on navigation. If the
-                    // user sends first, finish that same request for the writer.
-                    let resume = async move { client.resume_codex(&thread, true, 1).await };
-                    tokio::pin!(resume);
-                    let (result, writer) = tokio::select! {
-                        biased;
-                        request = &mut recv => match request {
-                            Err(_) => return,
-                            Ok(writer) => (resume.await, Some(writer)),
-                        },
-                        result = &mut resume => (result, None),
-                    };
-                    let mut link = match result {
-                        Ok((link, _)) => link,
-                        Err(REVOKED) => {
-                            let _ = events.send(json!("revoked"));
-                            return;
-                        }
-                        Err(_) => return,
-                    };
-                    link.lease = Some(lease);
-                    if let Some(writer) = writer {
-                        let _ = writer.send(link);
-                    } else {
-                        link.wait_for_send(recv, events).await;
-                    }
-                });
-            }
+            self.prepare_idle(&mut visit);
         }
         *focus = Some(visit);
+    }
+
+    pub(crate) fn wake_focus(&self, profile: &str, writer: &crate::turn::Writer) {
+        let mut focus = self.pool.focus.0.lock().unwrap();
+        let Some(visit) = focus.as_mut() else { return };
+        // A missing sender means a writer took the subscription or it was
+        // explicitly released. Rebuild only an expired/disconnected idle one.
+        if self.pending.is_none()
+            && visit.idle.as_ref().is_some_and(Take::is_closed)
+            && writer.find(profile, Engine::Codex, &visit.thread).is_none()
+        {
+            self.prepare_idle(visit);
+        }
+    }
+
+    fn prepare_idle(&self, visit: &mut Visit) {
+        let thread = visit.thread.clone();
+        let events = visit.events.clone();
+        let (send, mut recv) = oneshot::channel();
+        visit.idle = Some(send);
+        let client = self.clone();
+        tokio::spawn(async move {
+            // Cancel on navigation, or pass the same resume to an early send.
+            let resume = async move {
+                if client.pool.catalog().is_none() {
+                    client.codex_engine().await?;
+                }
+                let lease = client.pool.catalog().and_then(Lease::new).ok_or(NO_WRITE)?;
+                let (mut link, _) = client.resume_codex(&thread, true, 1).await?;
+                link.lease = Some(lease);
+                Ok(link)
+            };
+            tokio::pin!(resume);
+            let (result, writer) = tokio::select! {
+                biased;
+                request = &mut recv => match request {
+                    Err(_) => return,
+                    Ok(writer) => (resume.await, Some(writer)),
+                },
+                result = &mut resume => (result, None),
+            };
+            let link = match result {
+                Ok(link) => link,
+                Err(REVOKED) => {
+                    let _ = events.send(json!("revoked"));
+                    return;
+                }
+                Err(_) => return,
+            };
+            if let Some(writer) = writer {
+                let _ = writer.send(link);
+            } else {
+                link.wait_for_send(recv, events).await;
+            }
+        });
     }
 
     pub(crate) fn release_idle(&self, thread: &str) {
@@ -305,6 +328,39 @@ mod tests {
         let mut link = c.take_idle(thread).await.unwrap();
         c.pool.disconnect(ROUTE).await;
         assert_eq!(link.start(&mut op).await.unwrap_err(), STALE);
+        let writer = crate::turn::Writer::default();
+        c.focus(Some(thread.into()), ch.clone(), true);
+        // A healthy wake must not duplicate the subscription.
+        c.wake_focus("test", &writer);
+        c.wake_focus("test", &writer);
+        let link = c.take_idle(thread).await.unwrap();
+        assert_eq!(c.pool.next_id(ROUTE), 3);
+        op.turn_id = Some("confirmed".into());
+        let page = json!({"data":[{"id":"confirmed","status":"completed"}]});
+        c.retain_codex(&op, link, &page);
+        c.pool.disconnect("/gateway").await;
+        timeout(Duration::from_secs(2), async {
+            loop {
+                let closed = {
+                    let focus = c.pool.focus.0.lock().unwrap();
+                    focus.as_ref().unwrap().idle.as_ref().unwrap().is_closed()
+                };
+                if closed {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        c.wake_focus("test", &writer);
+        c.wake_focus("test", &writer);
+        let link = c.take_idle(thread).await.unwrap();
+        assert_eq!(c.pool.next_id("/gateway"), 3);
+        c.retain_codex(&op, link, &page);
+        c.release_idle(thread);
+        c.wake_focus("test", &writer);
+        assert!(c.take_idle(thread).await.is_none());
         c.focus(None, ch, false);
     }
 }

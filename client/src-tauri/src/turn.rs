@@ -15,6 +15,10 @@ use tokio::{
 
 #[derive(Default)]
 pub(crate) struct Writer {
+    #[cfg(target_os = "android")]
+    network: tokio::sync::OnceCell<()>,
+    #[cfg(target_os = "android")]
+    listener: std::sync::Mutex<Option<Channel<Value>>>,
     pub gate: RwLock<()>,
     writing: Mutex<()>,
     forking: Mutex<()>,
@@ -89,18 +93,78 @@ pub(crate) async fn wake_tracks(
     writer: tauri::State<'_, Writer>,
     profile: String,
 ) -> Result<()> {
-    state.lock().await.client(&profile)?.probe();
-    for track in writer
-        .tracks
-        .lock()
-        .unwrap()
-        .values()
-        .filter_map(Weak::upgrade)
-    {
-        if track.profile == profile {
-            track.codex.wake.notify_waiters();
+    let client = state.lock().await.client(&profile)?;
+    writer.wake(&profile, &client);
+    client.wake_focus(&profile, &writer);
+    Ok(())
+}
+
+impl Writer {
+    fn wake(&self, profile: &str, client: &Client) {
+        client.probe();
+        for track in self
+            .tracks
+            .lock()
+            .unwrap()
+            .values()
+            .filter_map(Weak::upgrade)
+        {
+            if track.profile == profile {
+                track.codex.wake.notify_waiters();
+            }
         }
     }
+}
+
+// Native callback -> Rust first: a suspended WebView cannot wake a sleeping
+// tracker. Only the foreground WebView may request history or restore focus.
+#[tauri::command]
+pub(crate) async fn watch_network(
+    app: tauri::AppHandle,
+    writer: tauri::State<'_, Writer>,
+    events: Channel<Value>,
+) -> Result<()> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri::Manager;
+        *writer.listener.lock().unwrap() = Some(events);
+        writer
+            .network
+            .get_or_try_init(|| async {
+                let handle = app.clone();
+                let handler = Channel::<Value>::new(move |_| {
+                    let app = handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let state = app.state::<Session>();
+                        let guard = state.lock().await;
+                        let Some((profile, client)) = guard.active_pairing() else {
+                            return;
+                        };
+                        let writer = app.state::<Writer>();
+                        writer.wake(profile, client);
+                        let listener = writer.listener.lock().unwrap().clone();
+                        let owner = profile.to_owned();
+                        drop(guard);
+                        if let Some(events) = listener {
+                            let _ = events.send(json!(owner));
+                        }
+                    });
+                    Ok(())
+                });
+                crate::android(&app)
+                    .run_mobile_plugin_async::<()>(
+                        "registerListener",
+                        json!({
+                            "event":"networkAvailable", "handler":handler
+                        }),
+                    )
+                    .await
+                    .map_err(|_| "无法监听系统网络切换")
+            })
+            .await?;
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = (app, writer, events);
     Ok(())
 }
 

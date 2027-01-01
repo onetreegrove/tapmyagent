@@ -53,3 +53,32 @@ export function foregroundReads(
   }
   return { cancel, schedule, warning };
 }
+
+// A real return to the app must always sync, even when it follows a network
+// signal immediately. Ignore only redundant online/default-route reports.
+export function wakeSignals(
+  profile: () => string,
+  hidden: () => boolean,
+  wake: () => void,
+  pause: () => void,
+  now = () => performance.now(),
+) {
+  let last = -Infinity;
+  let owner = "";
+  function resume() {
+    if (hidden() || !profile()) return;
+    owner = profile();
+    last = now();
+    wake();
+  }
+  function visibility() {
+    if (hidden()) pause();
+    else resume();
+  }
+  function network(source: string) {
+    if (!source || source !== profile() || hidden()) return;
+    if (owner === source && now() - last < 800) return;
+    resume();
+  }
+  return { visibility, network, online: () => network(profile()) };
+}

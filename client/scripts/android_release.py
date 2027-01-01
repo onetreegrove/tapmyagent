@@ -156,6 +156,7 @@ def check_apk(apk, package, code, version):
     require("application-debuggable" not in badging and "application-testOnly" not in badging,
             "禁止签署可调试或仅测试的应用")
     require("android.permission.ACCESS_LOCAL_NETWORK" in badging and
+            "android.permission.ACCESS_NETWORK_STATE" in badging and
             f"launchable-activity: name='{package}.MainActivity'" in badging, "权限或启动入口缺失")
     require("native-code: 'arm64-v8a'" in badging.splitlines(), "预期仅包含 ARM64")
     with zipfile.ZipFile(apk) as z:

@@ -7,6 +7,7 @@ fn main() {
         let dir = PathBuf::from(project).join("app/src/main/java/com/tapmyagent/mobile");
         for name in [
             "AndroidBridge.java",
+            "DefaultNetwork.java",
             "DeviceFiles.java",
             "PickArgs.kt",
             "AppUpdates.java",
@@ -26,6 +27,7 @@ fn main() {
             "tapmyagent-lan",
             "manifest",
             r#"<uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />"#

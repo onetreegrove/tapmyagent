@@ -47,6 +47,7 @@ public final class AndroidBridge extends Plugin {
     private final AppUpdates updates;
     private final DeviceFiles files;
     private WebView view;
+    private DefaultNetwork network;
 
     public AndroidBridge(Activity activity) {
         super(activity);
@@ -70,6 +71,8 @@ public final class AndroidBridge extends Plugin {
     @Override
     public void load(WebView webView) {
         view = webView;
+        if (network == null) network = new DefaultNetwork(host,
+            () -> trigger("networkAvailable", new app.tauri.plugin.JSObject()));
         // Edge-to-edge WebViews may not report the keyboard via visualViewport.
         webView.post(() -> {
             View content = host.findViewById(android.R.id.content);
@@ -302,6 +305,11 @@ public final class AndroidBridge extends Plugin {
         } else {
             invoke.reject("Local network permission denied");
         }
+    }
+
+    @Override public void onDestroy() {
+        if (network != null) network.close();
+        network = null;
     }
 
     @Override public void onResume() { alerts.visible(true); }

@@ -1,4 +1,4 @@
-import { ref, onMounted, onBeforeUnmount } from "vue";
+import { ref, onBeforeUnmount } from "vue";
 import { foregroundReads } from "./foreground";
 
 type Task = () => Promise<void>;
@@ -76,15 +76,9 @@ export function useRecovery(
       else sync.schedule();
     }
   }
-  onMounted(() => {
-    window.addEventListener("online", resume);
-    document.addEventListener("visibilitychange", resume);
-  });
   onBeforeUnmount(() => {
     disposed = true;
     cancel();
-    window.removeEventListener("online", resume);
-    document.removeEventListener("visibilitychange", resume);
   });
-  return { busy, error, delay, retryable, run, retry, sync };
+  return { busy, error, delay, retryable, run, retry, sync, resume };
 }
