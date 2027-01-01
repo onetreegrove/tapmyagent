@@ -86,6 +86,8 @@ import ProxyPanel from "./ProxyPanel.vue";
 import type { Route } from "./proxy";
 import { useMobile } from "./useMobile";
 import { useReader } from "./useReader";
+import { localReading, type Reading } from "./readingSessions";
+import { foregroundReads } from "./foreground";
 import { useRecovery } from "./useRecovery";
 import { key, type NewProject, type Pending } from "./useTurn";
 import { useTracks } from "./useTracks";
@@ -136,6 +138,11 @@ const {
   main,
   nearEnd,
   timeline,
+  screen,
+  sessions,
+  restored,
+  restore,
+  bookmark,
   chat,
   unread,
   show: display,
@@ -290,22 +297,26 @@ const {
 const local = useLocal(primary, queues);
 const previews = new ChatPreviews();
 const opening = shallowRef<Thread>();
+function readingId(id: string, t: Thread) {
+  return JSON.stringify([profile.value, id, t.id]);
+}
+function cachedReading(id: string, t: Thread): Reading | undefined {
+  const memory = sessions.get(readingId(id, t));
+  if (memory) return memory;
+  const copy = local.copies.value.find(c => c.engine === id && c.thread === t.id);
+  if (copy?.messages.length) return localReading(copy.messages);
+}
 const preview = computed(() => {
   const thread = opening.value?.id;
   if (!thread) return [];
-  const recent = previews.get(key({ engine: engine.value, thread }));
-  if (recent.length) return recent;
-  // Only use the user's opt-in, per-pairing reading cache for display.
-  return local.copies.value.find(
-    (c) => c.engine === engine.value && c.thread === thread,
-  )?.messages.slice(-4) ?? [];
+  return previews.get(key({ engine: engine.value, thread }));
 });
 const localWarning = computed(
   () => local.problems.value.drafts || local.problems.value.reading,
 );
 function show(next: Timeline, mode: Parameters<typeof display>[1]) {
   if (mode === "refresh") {
-    next = reconcile(timeline.value, next);
+    next = reconcile(screen.value, next);
     if (next === timeline.value) return Promise.resolve();
   }
   if (
@@ -322,16 +333,21 @@ function show(next: Timeline, mode: Parameters<typeof display>[1]) {
       next,
     );
   }
-  return display(next, mode);
+  const id = selected.value && live.value && !revoked.value
+    ? readingId(engine.value, selected.value) : "";
+  return display(next, mode, id);
 }
 function wakeTracking() {
   if (document.hidden || !live.value || revoked.value) return;
   void invoke("wake_tracks", { profile: profile.value }).catch(() => {});
+  if (restored.value) readingSync.schedule(0);
   if (!busy.value) void primary.resumeInterrupted();
 }
 function visibilityChanged() {
-  if (document.hidden) void local.flush();
-  else wakeTracking();
+  if (document.hidden) {
+    readingSync.cancel();
+    void local.flush();
+  } else wakeTracking();
 }
 onMounted(() => {
   document.addEventListener("visibilitychange", visibilityChanged);
@@ -384,7 +400,35 @@ const { busy, error, delay, retryable, run, retry, sync } = useRecovery(
   () => !!selected.value && current.value?.status === "online",
   syncChat,
 );
-const syncWarning = sync.warning;
+// Cache validation has its own lifetime. Opening a drawer, typing a draft or
+// another running task must not cancel the only request for this conversation.
+const readingSync = foregroundReads(
+  () => !!restored.value && !!live.value && !revoked.value && !document.hidden,
+  async (currentRead) => {
+    const visit = restored.value, thread = selected.value, id = engine.value;
+    if (!visit || !thread) return;
+    const valid = () => currentRead() && restored.value === visit &&
+      id === engine.value && thread.id === selected.value?.id;
+    const latest = await history(id, thread);
+    if (!valid()) return;
+    const fresh = visit.local ? latest : await catchUp(visit.page, latest, (cursor) =>
+      valid() ? history(id, thread, cursor) : Promise.resolve({ rows: [] }),
+    );
+    if (valid()) await show(fresh, "refresh");
+  },
+  revoke,
+);
+watch(restored, (visit) => {
+  sync.cancel();
+  readingSync.cancel();
+  if (visit) readingSync.schedule(0);
+}, { flush: "sync" });
+onBeforeUnmount(readingSync.cancel);
+const syncWarning = computed(() => restored.value ? readingSync.warning.value : sync.warning.value);
+function retrySync() {
+  if (restored.value) readingSync.schedule(0);
+  else sync.schedule(0);
+}
 const modal = ref<HTMLDialogElement>(),
   address = ref("wss://"),
   code = ref(""),
@@ -476,7 +520,7 @@ const canCreate = computed(() => {
   );
 });
 const canFork = computed(
-  () => canCreate.value && !!selected.value && !selected.value.archived,
+  () => !restored.value && canCreate.value && !!selected.value && !selected.value.archived,
 );
 const points = computed(() =>
   canFork.value
@@ -785,6 +829,7 @@ async function showRequest(promptKey: string) {
 const writable = computed(
   () =>
     composer.value &&
+    !restored.value &&
     !activeTurn.value &&
     (engine.value === "agy"
       ? !!timeline.value.inputRevision && !timeline.value.historyPartial
@@ -987,8 +1032,8 @@ const rendered = computed(() => {
     replies.value.filter((p) => p.user).map((p) => p.turn),
   );
   const rows = injected.size
-    ? timeline.value.rows.filter((r) => !injected.has(r.id))
-    : timeline.value.rows;
+    ? screen.value.rows.filter((r) => !injected.has(r.id))
+    : screen.value.rows;
   if (op.observing)
     return rows.flatMap((r) =>
       r.id === op.turnId && replies.value.length
@@ -1200,6 +1245,7 @@ async function openHit(hit: Hit) {
 function clear() {
   opening.value = undefined;
   previews.clear();
+  sessions.clear();
   origins.clear();
   archived.value = false;
   more.value = undefined;
@@ -1288,6 +1334,7 @@ watch(drawer, (open) => {
   if (open) cancelOpen?.();
 }, { flush: "sync" });
 async function openHistory(id: string, thread: Thread) {
+  bookmark();
   opening.value = thread;
   drawer.value = false;
   const cancelled = new Promise<undefined>((resolve) => {
@@ -1309,6 +1356,14 @@ async function read(t: Thread, fromList = false) {
     return;
   }
   const owner = profile.value, id = engine.value;
+  const cached = fromList && live.value && cachedReading(id, t);
+  if (cached) {
+    if (!t.archived) rows.value = withFocus(rows.value, t);
+    selected.value = t;
+    drawer.value = false;
+    await restore(readingId(id, t), cached);
+    return;
+  }
   const wasOpen = drawer.value;
   let next: Timeline | undefined;
   try {
@@ -1386,12 +1441,13 @@ async function load(id: string, keep = false, catalog = list.value) {
     rows.value = combined;
     more.value = cursor;
   }
+  const cached = first && live.value && !selected.value && cachedReading(id, first);
   let fresh: Timeline = { rows: [] };
   if (first && reading && first.id === current?.id) {
     const result = await reading;
     if ("error" in result) throw result.error;
     fresh = result.value;
-  } else if (first) {
+  } else if (first && !cached) {
     const result = !selected.value && live.value
       ? await openHistory(id, first)
       : await history(id, first);
@@ -1416,6 +1472,11 @@ async function load(id: string, keep = false, catalog = list.value) {
   more.value = cursor;
   selected.value = first;
   if (!keep) drawer.value = false;
+  if (first && cached) {
+    drawer.value = false;
+    await restore(readingId(id, first), cached);
+    return;
+  }
   if (!retained) reset();
   await show(fresh, !live.value ? "demo" : retained ? "refresh" : "first");
 }
@@ -1499,6 +1560,7 @@ async function openTask(task: Task, inputOnly?: boolean) {
 // Revalidate the visible conversation without entering the global busy
 // state. Never pick the first thread or walk the directory on foreground.
 async function syncChat(currentRead: () => boolean) {
+  if (restored.value) return;
   const thread = selected.value;
   if (!thread) return;
   const id = engine.value, previous = timeline.value;
@@ -1888,7 +1950,9 @@ onMounted(() =>
           <Menu />
         </button>
         <div>
-          <strong>{{ selected ? title(selected) : "会话浏览" }}</strong><span
+          <strong>{{ selected ? title(selected) : "会话浏览" }}</strong>
+          <span v-if="restored" role="status">{{ syncWarning ? "最近阅读 · 未同步" : "最近阅读 · 正在同步…" }}</span>
+          <span v-else
             >{{
               others.length
                 ? live.replace("wss://", "").replace(/\/$/, "") + " · "
@@ -1954,7 +2018,7 @@ onMounted(() =>
       </div>
       <div v-if="syncWarning && !drawer && !error" class="turn-status" role="status">
         <div>{{ syncWarning }} · 已保留聊天记录</div>
-        <button @click="sync.schedule(0)">重新同步</button>
+        <button @click="retrySync">重新同步</button>
       </div>
       <div v-if="error && !drawer" class="error" role="status">
         <TriangleAlert />
@@ -2267,8 +2331,8 @@ onMounted(() =>
           @keydown.esc="closePaths"
           rows="2"
           :aria-label="'发送给 ' + current?.name"
-          :disabled="!writable"
-          :placeholder="writable ? '继续此会话…' : '会话不可输入，请稍后刷新'"
+          :disabled="!writable && !restored"
+          :placeholder="restored ? '可以先写草稿…' : writable ? '继续此会话…' : '会话不可输入，请稍后刷新'"
           @keydown.ctrl.enter.prevent="!$event.isComposing && submit()"
           @keydown.meta.enter.prevent="!$event.isComposing && submit()"
         ></textarea>
