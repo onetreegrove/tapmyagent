@@ -68,10 +68,14 @@ const Body = () => h("div", { class: "markdown" }, content.value);
 .markdown pre {
   white-space: pre;
 }
+/* Only horizontal gestures belong to code and tables. Let an upward
+   swipe continue scrolling the conversation even on a narrow block. */
+.markdown pre,
 .markdown .message-table {
   max-width: 100%;
-  overflow: auto;
-  overscroll-behavior: contain;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior: contain auto;
 }
 .markdown table {
   border-collapse: collapse;
