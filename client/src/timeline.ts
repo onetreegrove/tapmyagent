@@ -130,6 +130,48 @@ export async function catchUp(
   return update(current, recent);
 }
 
+// Browsing returns new objects even when no text has changed. Keep unchanged
+// turns referentially stable for v-memo, and skip the entire render / scroll
+// / encrypted reading-cache write when the full snapshot is identical.
+export function reconcile(previous: Timeline, next: Timeline): Timeline {
+  const byId = new Map(previous.rows.map((r) => [r.id, r]));
+  const rows = next.rows.map((row) => {
+    const old = byId.get(row.id);
+    if (
+      !old ||
+      old === row ||
+      old.status !== row.status ||
+      old.clientId !== row.clientId ||
+      old.attachments !== row.attachments ||
+      old.messages.length !== row.messages.length
+    )
+      return row;
+    return row.messages.every((m, i) => {
+      const before = old.messages[i];
+      return (
+        m.key === before.key &&
+        m.itemId === before.itemId &&
+        m.user === before.user &&
+        m.text === before.text
+      );
+    })
+      ? old
+      : row;
+  });
+  if (
+    rows.length === previous.rows.length &&
+    rows.every((r, i) => r === previous.rows[i]) &&
+    previous.cursor === next.cursor &&
+    previous.inputRevision === next.inputRevision &&
+    previous.historyPartial === next.historyPartial &&
+    previous.desktopModel === next.desktopModel &&
+    previous.stoppedByHook === next.stoppedByHook &&
+    previous.effectivePermission === next.effectivePermission
+  )
+    return previous;
+  return { ...next, rows };
+}
+
 // Locate the exact public item, even when a task has several messages in one turn.
 // Never fall back to matching text or an unrelated conversation.
 export async function locateTurn(
@@ -169,11 +211,16 @@ export class ChatPreviews {
     this.recent.delete(id);
     if (page.historyPartial) return;
     const messages: { user: boolean; text: string }[] = [];
-    outer: for (let i = page.rows.length - 1; i >= 0 && messages.length < 4; i--) {
+    outer: for (
+      let i = page.rows.length - 1;
+      i >= 0 && messages.length < 4;
+      i--
+    ) {
       const row = page.rows[i].messages;
       for (let j = row.length - 1; j >= 0 && messages.length < 4; j--) {
         const { user, text } = row[j];
         if (text.length > 4096) {
+          messages.unshift({ user, text: "… " + text.slice(-4096) });
           break outer;
         }
         messages.unshift({ user, text });

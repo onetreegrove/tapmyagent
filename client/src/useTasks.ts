@@ -99,6 +99,7 @@ export function useTasks(
         e.capabilities.includes("thread.list"),
     ),
   );
+  let lastScan = 0;
   let generation = 0,
     timer: number | undefined;
   function schedule(delay = opened.value ? 10000 : 60000) {
@@ -146,10 +147,12 @@ export function useTasks(
     );
     if (run !== generation) return;
     loading.value = false;
+    lastScan = Date.now();
     schedule();
   }
   function reset() {
     generation++;
+    lastScan = 0;
     loading.value = false;
     window.clearTimeout(timer);
     sources.clear();
@@ -167,6 +170,7 @@ export function useTasks(
     () => [session(), ...engines.value.map((e) => e.id)].join("|"),
     () => {
       generation++;
+      lastScan = 0;
       loading.value = false;
       for (const id of sources.keys())
         if (!engines.value.some((e) => e.id === id)) sources.delete(id);
@@ -190,7 +194,8 @@ export function useTasks(
   function resume() {
     // Debounce visibility/online and yield to the active chat. Opening
     // the task picker still requests an immediate refresh.
-    schedule(opened.value ? 0 : 1500);
+    const remaining = Math.min(60000, lastScan + 60000 - Date.now());
+    schedule(opened.value ? 0 : Math.max(1500, remaining));
   }
   document.addEventListener("visibilitychange", resume);
   window.addEventListener("online", resume);

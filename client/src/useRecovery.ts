@@ -1,4 +1,5 @@
 import { ref, onMounted, onBeforeUnmount } from "vue";
+import { foregroundReads } from "./foreground";
 
 type Task = () => Promise<void>;
 const delays = [1000, 3000, 8000];
@@ -6,7 +7,9 @@ const delays = [1000, 3000, 8000];
 export function useRecovery(
   active: () => boolean,
   refresh: Task,
-  revoke: () => void,
+  revoke: (message?: string) => void,
+  hasChat: () => boolean,
+  syncChat: (current: () => boolean) => Promise<void>,
 ) {
   const busy = ref(false),
     error = ref(""),
@@ -15,7 +18,14 @@ export function useRecovery(
   let pending: Task | undefined, timer: number | undefined;
   let disposed = false;
 
+  const sync = foregroundReads(
+    () => !disposed && !document.hidden && !busy.value && active() && hasChat(),
+    syncChat,
+    revoke,
+  );
+
   function cancel() {
+    sync.cancel();
     window.clearTimeout(timer);
     delay.value = 0;
     pending = undefined;
@@ -58,10 +68,12 @@ export function useRecovery(
   }
   function resume() {
     if (document.hidden) {
+      sync.cancel();
       window.clearTimeout(timer);
       delay.value = 0;
     } else if (active() && !busy.value) {
-      void retry();
+      if (!hasChat() || error.value) void retry();
+      else sync.schedule();
     }
   }
   onMounted(() => {
@@ -74,5 +86,5 @@ export function useRecovery(
     window.removeEventListener("online", resume);
     document.removeEventListener("visibilitychange", resume);
   });
-  return { busy, error, delay, retryable, run, retry };
+  return { busy, error, delay, retryable, run, retry, sync };
 }

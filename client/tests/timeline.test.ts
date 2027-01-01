@@ -1,5 +1,12 @@
 import { expect, test } from "bun:test";
-import { ChatPreviews, decode, prepend, catchUp, type Timeline } from "../src/timeline";
+import {
+  ChatPreviews,
+  decode,
+  prepend,
+  catchUp,
+  reconcile,
+  type Timeline,
+} from "../src/timeline";
 
 function page(ids: number[], nextCursor?: string): Timeline {
   return decode({
@@ -89,8 +96,7 @@ test("older pages cannot overwrite the displayed AGY input revision", async () =
 
 test("chat previews are bounded, display only, and cleared on pairing change", () => {
   const previews = new ChatPreviews();
-  for (let i = 0; i < 6; i++)
-    previews.remember("codex:" + i, page([3, 2, 1]));
+  for (let i = 0; i < 6; i++) previews.remember("codex:" + i, page([3, 2, 1]));
   expect(previews.get("codex:0")).toEqual([]);
   expect(previews.get("agy:5")).toEqual([]);
   expect(previews.get("codex:5")).toEqual([
@@ -103,4 +109,35 @@ test("chat previews are bounded, display only, and cleared on pairing change", (
   expect(previews.get("codex:5")).toEqual([]);
   previews.clear();
   expect(previews.get("codex:4")).toEqual([]);
+});
+
+test("foreground keeps untouched message identities, but not changed text or input revisions", () => {
+  const old = page([2, 1], "cursor");
+  expect(reconcile(old, page([2, 1], "cursor"))).toBe(old);
+  const changed = page([3, 2, 1], "cursor");
+  changed.rows[1].messages[1].text = "变更";
+  const appended = reconcile(old, changed);
+  expect(appended.rows[0]).toBe(old.rows[0]);
+  expect(appended.rows[1].messages[1].text).toBe("变更");
+  expect(appended.rows.length).toBe(3);
+  for (const field of [
+    { inputRevision: "new" },
+    { historyPartial: true },
+    { cursor: "earlier" },
+    { desktopModel: "updated" },
+  ]) {
+    expect(reconcile(old, { ...old, ...field })).not.toBe(old);
+  }
+  const complete = page([2, 1], "cursor");
+  complete.rows[1].status = "completed";
+  expect(reconcile(old, complete).rows[1].status).toBe("completed");
+});
+test("a long answer still provides a bounded preview on a slow connection", () => {
+  const cache = new ChatPreviews();
+  const large = page([1]);
+  large.rows[0].messages[1].text = "x".repeat(50000) + "end";
+  cache.remember("chat", large);
+  const text = cache.get("chat")[0].text;
+  expect(text.length).toBeLessThan(4100);
+  expect(text.endsWith("end")).toBe(true);
 });

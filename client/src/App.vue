@@ -43,6 +43,7 @@ import {
   distinct,
   prepend,
   catchUp,
+  reconcile,
   update,
   type Page,
   type Turn,
@@ -289,15 +290,24 @@ const {
 const local = useLocal(primary, queues);
 const previews = new ChatPreviews();
 const opening = shallowRef<Thread>();
-const preview = computed(() =>
-  opening.value
-    ? previews.get(key({ engine: engine.value, thread: opening.value.id }))
-    : [],
-);
+const preview = computed(() => {
+  const thread = opening.value?.id;
+  if (!thread) return [];
+  const recent = previews.get(key({ engine: engine.value, thread }));
+  if (recent.length) return recent;
+  // Only use the user's opt-in, per-pairing reading cache for display.
+  return local.copies.value.find(
+    (c) => c.engine === engine.value && c.thread === thread,
+  )?.messages.slice(-4) ?? [];
+});
 const localWarning = computed(
   () => local.problems.value.drafts || local.problems.value.reading,
 );
 function show(next: Timeline, mode: Parameters<typeof display>[1]) {
+  if (mode === "refresh") {
+    next = reconcile(timeline.value, next);
+    if (next === timeline.value) return Promise.resolve();
+  }
   if (
     selected.value &&
     live.value &&
@@ -354,7 +364,7 @@ function closeProxies() {
     void run(refresh);
   proxyChanged.value = false;
 }
-const { busy, error, delay, retryable, run, retry } = useRecovery(
+const { busy, error, delay, retryable, run, retry, sync } = useRecovery(
   () =>
     !!live.value &&
     !revoked.value &&
@@ -372,7 +382,10 @@ const { busy, error, delay, retryable, run, retry } = useRecovery(
     !searching.value,
   refresh,
   revoke,
+  () => !!selected.value && current.value?.status === "online",
+  syncChat,
 );
+const syncWarning = sync.warning;
 const modal = ref<HTMLDialogElement>(),
   address = ref("wss://"),
   code = ref(""),
@@ -382,6 +395,14 @@ const list = ref<Engine[]>(engines),
   engine = ref("codex"),
   rows = shallowRef<Thread[]>([]),
   selected = ref<Thread>();
+
+// An automatic read never owns the screen. User navigation, writes, and
+// pairing changes supersede it even when they finish before the read does.
+watch(
+  [profile, engine, selected, revoked, running, changing, creating, forking, proxyChanged],
+  sync.cancel,
+  { flush: "sync" },
+);
 
 const pluginOpen = ref(false);
 const accountDialog = ref<HTMLDialogElement>(),
@@ -1261,6 +1282,25 @@ function navigateAgent(t: Thread) {
       await read(t);
   });
 }
+// Returning to the list cancels a slow open immediately. The underlying
+// request is a read only and its eventual result has no route back to the UI.
+let cancelOpen: (() => void) | undefined;
+watch(drawer, (open) => {
+  if (open) cancelOpen?.();
+}, { flush: "sync" });
+async function openHistory(id: string, thread: Thread) {
+  opening.value = thread;
+  drawer.value = false;
+  const cancelled = new Promise<undefined>((resolve) => {
+    cancelOpen = () => resolve(undefined);
+  });
+  try {
+    return await Promise.race([history(id, thread), cancelled]);
+  } finally {
+    cancelOpen = undefined;
+    opening.value = undefined;
+  }
+}
 async function read(t: Thread, fromList = false) {
   if (
     t.id === selected.value?.id &&
@@ -1271,19 +1311,14 @@ async function read(t: Thread, fromList = false) {
   }
   const owner = profile.value, id = engine.value;
   const wasOpen = drawer.value;
-  if (fromList && live.value) {
-    opening.value = t;
-    drawer.value = false;
-  }
-  let next: Timeline;
+  let next: Timeline | undefined;
   try {
-    next = await history(id, t);
+    next = fromList && live.value ? await openHistory(id, t) : await history(id, t);
   } catch (error) {
-    if (opening.value && wasOpen) drawer.value = true;
+    if (fromList && wasOpen) drawer.value = true;
     throw error;
-  } finally {
-    opening.value = undefined;
   }
+  if (!next) return;
   if (revoked.value || profile.value !== owner || engine.value !== id) return;
   reset();
   if (!t.archived) rows.value = withFocus(rows.value, t);
@@ -1358,7 +1393,11 @@ async function load(id: string, keep = false, catalog = list.value) {
     if ("error" in result) throw result.error;
     fresh = result.value;
   } else if (first) {
-    fresh = await history(id, first);
+    const result = !selected.value && live.value
+      ? await openHistory(id, first)
+      : await history(id, first);
+    if (!result) return;
+    fresh = result;
   }
   if (retained && live.value) {
     fresh = await catchUp(timeline.value, fresh, (cursor) =>
@@ -1374,6 +1413,7 @@ async function load(id: string, keep = false, catalog = list.value) {
   list.value = catalog;
   engine.value = id;
   rows.value = combined;
+  summariesAt = Date.now();
   more.value = cursor;
   selected.value = first;
   if (!keep) drawer.value = false;
@@ -1457,6 +1497,73 @@ async function openTask(task: Task, inputOnly?: boolean) {
   if (!visible.value && !activeTurn.value) void refreshTasks();
 }
 
+// Revalidate the visible conversation without entering the global busy
+// state. Never pick the first thread or walk the directory on foreground.
+async function syncChat(currentRead: () => boolean) {
+  const thread = selected.value;
+  if (!thread) return;
+  const id = engine.value, previous = timeline.value;
+  const valid = () => currentRead() && previous === timeline.value;
+  const latest = await history(id, thread);
+  if (!valid()) return;
+  const fresh = await catchUp(previous, latest, async (cursor) => {
+    if (!valid()) return { rows: [] };
+    return history(id, thread, cursor);
+  });
+  if (!valid()) return;
+  await show(fresh, "refresh");
+  if (!currentRead()) return;
+  const status = thread.status?.type;
+  if (
+    drawer.value || status === "active" || status === "systemError" ||
+    thread.canAcceptDirectInput === false
+  ) await refreshSummaries();
+}
+
+// A hidden drawer need not block chat. Fetch just the first page when the
+// user opens it, retaining previously paged rows if there is more history.
+let summariesAt = 0;
+let listing: symbol | undefined;
+async function refreshSummaries() {
+  if (
+    listing || busy.value || !live.value || !selected.value || revoked.value ||
+    changing.value || running.value
+  ) return;
+  const token = Symbol();
+  listing = token;
+  const owner = profile.value, id = engine.value, before = rows.value;
+  const thread = selected.value;
+  try {
+    const result = await page(id);
+    if (
+      token !== listing || revoked.value || before !== rows.value ||
+      thread !== selected.value || owner !== profile.value || id !== engine.value
+    ) return;
+    summariesAt = Date.now();
+    const keep = !!result.nextCursor && before.length > 0;
+    const data = distinct(keep ? [...result.data, ...before] : result.data);
+    rows.value = thread.archived ? data : withFocus(data, thread);
+    if (!keep) more.value = result.nextCursor || undefined;
+    const updated = result.data.find((t) => t.id === thread.id);
+    if (!thread.archived && updated && !updated.archived &&
+        (drawer.value || updated.status?.type !== thread.status?.type ||
+          updated.canAcceptDirectInput !== thread.canAcceptDirectInput))
+      selected.value = updated;
+  } catch (e) {
+    // A stale drawer is not a reason to block or discard an open chat.
+    const failure = e as {kind?: string; message?: string};
+    if (owner === profile.value && failure?.kind === "revoked")
+      revoke(failure.message ?? "授权已失效");
+  } finally {
+    if (token === listing) listing = undefined;
+  }
+}
+watch([profile, engine, busy, running, changing], () => {
+  listing = undefined;
+}, { flush: "sync" });
+watch(drawer, (open) => {
+  if (open && Date.now() - summariesAt > 15000) void refreshSummaries();
+});
 async function refresh() {
   const catalog = live.value
     ? (
@@ -1845,6 +1952,10 @@ onMounted(() =>
         >
           <X />
         </button>
+      </div>
+      <div v-if="syncWarning && !drawer && !error" class="turn-status" role="status">
+        <div>{{ syncWarning }} · 已保留聊天记录</div>
+        <button @click="sync.schedule(0)">重新同步</button>
       </div>
       <div v-if="error && !drawer" class="error" role="status">
         <TriangleAlert />
