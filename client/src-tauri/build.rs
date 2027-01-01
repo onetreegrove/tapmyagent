@@ -8,6 +8,7 @@ fn main() {
         for name in [
             "AndroidBridge.java",
             "DeviceFiles.java",
+            "PickArgs.kt",
             "AppUpdates.java",
             "TaskAlerts.java",
             "TrackingService.java",

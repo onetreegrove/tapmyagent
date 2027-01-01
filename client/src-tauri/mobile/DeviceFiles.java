@@ -15,8 +15,6 @@ import android.provider.OpenableColumns;
 import android.util.Base64;
 import android.webkit.MimeTypeMap;
 import androidx.activity.result.ActivityResult;
-import androidx.annotation.Keep;
-import app.tauri.plugin.Channel;
 import app.tauri.plugin.Invoke;
 import java.io.File;
 import java.io.FileInputStream;
@@ -40,12 +38,6 @@ final class DeviceFiles {
         resolver = host.getContentResolver();
     }
 
-    @Keep public static final class PickArgs {
-        public Channel stream;
-        public int slots;
-        public int budget;
-    }
-
     private String displayName(Uri uri, String fallback) {
         try (Cursor c = resolver.query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (c != null && c.moveToFirst()) {
@@ -64,7 +56,7 @@ final class DeviceFiles {
         }
         new Thread(() -> {
             try {
-                PickArgs args = invoke.parseArgs(PickArgs.class);
+                PickArgs args = PickArgs.read(invoke);
                 Intent data = result.getData();
                 if (result.getResultCode() != Activity.RESULT_OK || data == null) throw new IOException();
                 LinkedHashSet<Uri> items = new LinkedHashSet<>();
