@@ -190,12 +190,41 @@ async fn project_read(
 }
 
 #[tauri::command]
+async fn pick_images(
+    app: tauri::AppHandle,
+    stream: tauri::ipc::Channel<Value>,
+    slots: u32,
+    budget: u32,
+) -> Result<i32> {
+    if !(1..=8).contains(&slots) || budget > 40 << 20 {
+        return Err("附件数量或大小超出限制");
+    }
+    #[cfg(target_os = "android")]
+    {
+        static PICKER: Mutex<()> = Mutex::const_new(());
+        let _guard = PICKER.try_lock().map_err(|_| "请先完成上一次选图")?;
+        android(&app)
+            .run_mobile_plugin_async(
+                "pickImages",
+                serde_json::json!({"stream":stream,"slots":slots,"budget":budget}),
+            )
+            .await
+            .map_err(|_| "无法读取图片，请先将图片保存到手机，再从系统文件中选择")
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, stream);
+        Err("仅支持 Android")
+    }
+}
+
+#[tauri::command]
 async fn download_file(
     app: tauri::AppHandle,
     state: tauri::State<'_, Session>,
     request: Value,
     progress: tauri::ipc::Channel<Value>,
-) -> std::result::Result<bool, Value> {
+) -> std::result::Result<Value, Value> {
     #[cfg(target_os = "android")]
     {
         let req = serde_json::from_value(request)
@@ -379,6 +408,7 @@ pub fn run() {
             connection::plugins::plugin_action,
             project_read,
             download_file,
+            pick_images,
             share_file,
             connection::search::search_threads,
             connection::search::stop_search,

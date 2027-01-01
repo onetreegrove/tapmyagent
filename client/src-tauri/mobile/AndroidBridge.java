@@ -3,8 +3,6 @@ package com.tapmyagent.mobile;
 import android.app.Activity;
 import androidx.activity.result.ActivityResult;
 import app.tauri.annotation.ActivityCallback;
-import java.io.FileInputStream;
-import java.io.OutputStream;
 import android.content.Intent;
 import android.app.NotificationManager;
 import android.content.ClipData;
@@ -47,6 +45,7 @@ public final class AndroidBridge extends Plugin {
     private final AtomicFile record;
     private final TaskAlerts alerts;
     private final AppUpdates updates;
+    private final DeviceFiles files;
     private WebView view;
 
     public AndroidBridge(Activity activity) {
@@ -54,6 +53,7 @@ public final class AndroidBridge extends Plugin {
         host = activity;
         alerts = new TaskAlerts(activity);
         updates = new AppUpdates(activity);
+        files = new DeviceFiles(activity);
         File[] downloads = new File(host.getCacheDir(), "downloads").listFiles();
         if (downloads != null) for (File f : downloads) {
             if (f.lastModified() < System.currentTimeMillis() - 3600000L) f.delete();
@@ -88,16 +88,34 @@ public final class AndroidBridge extends Plugin {
     @Command public void updateSettings(Invoke invoke) { updates.settings(invoke); }
     @Command public void installUpdate(Invoke invoke) { updates.install(invoke); }
 
-    // ACTION_CREATE_DOCUMENT grants access to just the selected destination.
-    // The Rust command keeps the verified private copy alive until we resolve.
+    @Command public void pickImages(Invoke invoke) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                .setType("image/*")
+                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, invoke.getArgs().getInt("slots") > 1);
+            startActivityForResult(invoke, intent, "onPickImages");
+        } catch (Exception e) { invoke.reject("Cannot open image picker"); }
+    }
+
+    @ActivityCallback public void onPickImages(Invoke invoke, ActivityResult result) {
+        files.images(invoke, result);
+    }
+
     @Command public void saveFile(Invoke invoke) {
         try {
             String name = invoke.getArgs().getString("name");
             if (name.isEmpty() || name.startsWith(".") || name.contains("/") || name.contains("\\"))
                 throw new IllegalArgumentException();
+            if (Build.VERSION.SDK_INT >= 29 && !invoke.getArgs().getBoolean("choose")) {
+                files.save(invoke, null);
+                return;
+            }
             Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE)
-                .setType("application/octet-stream")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                .setType(DeviceFiles.mime(name))
                 .putExtra(Intent.EXTRA_TITLE, name);
             startActivityForResult(invoke, intent, "onSaveFile");
         } catch (Exception e) { invoke.reject("Cannot open file picker"); }
@@ -105,7 +123,7 @@ public final class AndroidBridge extends Plugin {
 
     @ActivityCallback public void onSaveFile(Invoke invoke, ActivityResult result) {
         if (result.getResultCode() == Activity.RESULT_CANCELED) {
-            invoke.resolveObject(false);
+            invoke.resolveObject(java.util.Collections.singletonMap("cancelled", true));
             return;
         }
         Intent data = result.getData();
@@ -115,27 +133,7 @@ public final class AndroidBridge extends Plugin {
             invoke.reject("Invalid destination");
             return;
         }
-        new Thread(() -> {
-            try {
-                File file = new File(invoke.getArgs().getString("path")).getCanonicalFile();
-                long size = invoke.getArgs().getLong("size");
-                File folder = new File(host.getCacheDir(), "downloads").getCanonicalFile();
-                if (!folder.equals(file.getParentFile()) || !file.isFile() || file.length() != size)
-                    throw new IllegalArgumentException();
-                try (FileInputStream in = new FileInputStream(file);
-                     OutputStream out = host.getContentResolver().openOutputStream(uri, "wt")) {
-                    if (out == null) throw new java.io.IOException();
-                    byte[] buffer = new byte[65536];
-                    long copied = 0;
-                    for (int n; (n = in.read(buffer)) != -1;) {
-                        out.write(buffer, 0, n);
-                        copied += n;
-                    }
-                    if (copied != size) throw new java.io.IOException();
-                }
-                invoke.resolveObject(true);
-            } catch (Exception e) { invoke.reject("Cannot save file"); }
-        }, "project-file-save").start();
+        files.save(invoke, uri);
     }
 
     @Command public void shareFile(Invoke invoke) {

@@ -2,7 +2,7 @@
 import { ref, computed, onMounted, onBeforeUnmount, shallowRef } from "vue";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { Download, ZoomIn, ZoomOut, Share2, X } from "lucide-vue-next";
-import type { PreviewTarget } from "./remote";
+import { downloadMessage, type DownloadReceipt, type PreviewTarget } from "./remote";
 const props = defineProps<{ target: PreviewTarget; android: boolean }>();
 const emit = defineEmits<{ close: []; revoke: [message: string] }>();
 const file = shallowRef<{
@@ -46,7 +46,7 @@ const text = computed(() => {
   const raw = atob(file.value.data.slice(0, 256 * 1024));
   return new TextDecoder().decode(Uint8Array.from(raw, (c) => c.charCodeAt(0)));
 });
-async function download() {
+async function download(choose = false) {
   if (downloading.value || sharing.value) return;
   downloading.value = true;
   downloadError.value = "";
@@ -55,15 +55,15 @@ async function download() {
   progress.onmessage = ({ ready, received, total }) => {
     if (!active || !downloading.value) return;
     message.value = ready
-      ? "请选择保存位置"
+      ? choose ? "请选择保存位置" : "正在保存并校验文件…"
       : "正在下载 " + (total ? Math.floor(received * 100 / total) : 100) + "%";
   };
   try {
-    const saved = await invoke<boolean>("download_file", {
-      request: { ...props.target, digest: file.value?.digest },
+    const saved = await invoke<DownloadReceipt>("download_file", {
+      request: { ...props.target, digest: file.value?.digest, choose },
       progress,
     });
-    message.value = saved ? "文件已保存" : "已取消保存";
+    message.value = downloadMessage(saved);
   } catch (e) {
     message.value = "";
     const err = e as { kind?: string; message?: string };
@@ -94,12 +94,13 @@ async function share() {
   </div>
   <p class="path">{{ target.path }}</p>
   <div v-if="android" class="toolbar">
-    <button type="button" class="primary" :disabled="sharing || downloading" @click="download">
+    <button type="button" class="primary" :disabled="sharing || downloading" @click="download()">
       <Download />{{ downloading ? "下载中…" : "下载到手机" }}
     </button>
+    <button type="button" :disabled="sharing || downloading" @click="download(true)">另存为</button>
     <small>最大 32 MiB</small>
   </div>
-  <p v-if="message" role="status">{{ message }}</p>
+  <p v-if="message" class="path" role="status">{{ message }}</p>
   <p v-if="downloadError" class="error" role="alert">{{ downloadError }}</p>
   <p v-if="issue && !message && !downloadError" class="error" role="alert">{{ issue }}</p>
   <template v-if="file">
@@ -145,6 +146,7 @@ async function share() {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
   color: #175f54;
 }
 .toolbar small {

@@ -37,3 +37,35 @@ export function remotePath(raw: string) {
     return;
   }
 }
+
+export type DownloadReceipt =
+  | { cancelled: true }
+  | { verified: false }
+  | { verified: true; path: string; size: number };
+
+export function downloadMessage(receipt: DownloadReceipt) {
+  if (
+    receipt &&
+    typeof receipt === "object" &&
+    "cancelled" in receipt &&
+    receipt.cancelled
+  )
+    return "已取消保存";
+  if (
+    !receipt ||
+    typeof receipt !== "object" ||
+    !("verified" in receipt) ||
+    receipt.verified !== true ||
+    !receipt.path?.trim() ||
+    !Number.isSafeInteger(receipt.size) ||
+    receipt.size < 0
+  )
+    throw Error("无法回读核对目标文件，请检查所选位置或换一个保存位置");
+  return (
+    "已保存并校验 · " +
+    receipt.path +
+    "（" +
+    receipt.size.toLocaleString() +
+    " 字节）"
+  );
+}

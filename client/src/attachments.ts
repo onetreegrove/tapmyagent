@@ -71,15 +71,7 @@ export async function prepare(
     if (!url.startsWith("data:" + file.type + ";base64,"))
       throw Error("文件类型与所选内容不符");
     if (file.type.startsWith("image/")) {
-      const preview = new Image();
-      preview.src = url;
-      try {
-        await preview.decode();
-      } catch {
-        throw Error("无法解码图片，请检查格式或重新选择");
-      }
-      if (!preview.naturalHeight || !preview.naturalWidth)
-        throw Error("无效图片");
+      await decodeImage(url);
     }
     next.push({
       name: file.name,
@@ -88,4 +80,15 @@ export async function prepare(
     });
   }
   return next;
+}
+
+export async function decodeImage(url: string) {
+  const preview = new Image();
+  preview.src = url;
+  try {
+    await preview.decode();
+  } catch {
+    throw Error("无法解码图片，请检查格式或重新选择");
+  }
+  if (!preview.naturalHeight || !preview.naturalWidth) throw Error("无效图片");
 }

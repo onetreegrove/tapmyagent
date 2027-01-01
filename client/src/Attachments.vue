@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { onBeforeUnmount, ref } from "vue";
+import { pickImages } from "./nativeImages";
 import { ImagePlus, FileAudio, Wrench, X } from "lucide-vue-next";
 import { prepare, type Attachment } from "./attachments";
 const props = defineProps<{
   files: Attachment[];
   disabled: boolean;
   expanded: boolean;
+  android: boolean;
 }>();
 const emit = defineEmits<{
   update: [files: Attachment[]];
@@ -17,30 +19,44 @@ const pictures = ref<HTMLInputElement>(),
   audio = ref<HTMLInputElement>(),
   problem = ref(""),
   loading = ref(false);
-async function choose(event: Event) {
-  const el = event.target as HTMLInputElement;
-  // The picker may return while foreground reads are in progress. This
-  // component is keyed by pairing and chat, so only its own result can land.
-  if (!el.files?.length || loading.value) return;
-  const files = Array.from(el.files);
-  el.value = "";
+let active = true;
+onBeforeUnmount(() => (active = false));
+
+async function load(read: () => Promise<Attachment[] | undefined>) {
+  if (loading.value) return;
   problem.value = "";
   loading.value = true;
   emit("loading", true);
   emit("collapse");
   try {
-    const next = await prepare(
-      props.files,
-      files,
-      el === pictures.value ? "image" : "audio",
-    );
-    if (el.isConnected) emit("update", next);
+    const next = await read();
+    if (active && next) emit("update", next);
   } catch (e) {
-    problem.value = e instanceof Error ? e.message : "读取失败";
+    problem.value =
+      e instanceof DOMException
+        ? "无法读取附件，请从本机文件中重新选择"
+        : e instanceof Error
+          ? e.message
+          : typeof e === "string"
+            ? e
+            : "读取失败";
   } finally {
     loading.value = false;
-    if (el.isConnected) emit("loading", false);
+    if (active) emit("loading", false);
   }
+}
+function images() {
+  if (props.android) void load(() => pickImages(props.files));
+  else pictures.value?.click();
+}
+async function choose(event: Event) {
+  const el = event.target as HTMLInputElement;
+  if (!el.files?.length || loading.value) return;
+  const files = Array.from(el.files);
+  const kind = el === pictures.value ? "image" : "audio";
+  // Keep the browser's file grant alive until every byte has been read.
+  await load(() => prepare(props.files, files, kind));
+  el.value = "";
 }
 </script>
 <template>
@@ -62,11 +78,7 @@ async function choose(event: Event) {
       @change="choose"
     />
     <div v-if="expanded" class="add-menu" role="group" aria-label="附件与工具">
-      <button
-        type="button"
-        :disabled="disabled || loading"
-        @click="pictures?.click()"
-      >
+      <button type="button" :disabled="disabled || loading" @click="images">
         <ImagePlus />本地图片
       </button>
       <button

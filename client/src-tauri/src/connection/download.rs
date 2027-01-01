@@ -1,5 +1,5 @@
 // The WebView specifies a project file, never a local destination. Only the
-// native bridge can export the completed private copy through the system UI.
+// native bridge can export the completed private copy to Android storage.
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use sha2::{Digest, Sha256};
@@ -18,6 +18,9 @@ pub(crate) struct Request {
     thread: String,
     path: String,
     digest: Option<String>,
+    #[cfg(target_os = "android")]
+    #[serde(default)]
+    choose: bool,
 }
 
 #[derive(Default)]
@@ -149,7 +152,7 @@ pub(crate) async fn save(
     state: &crate::Session,
     req: Request,
     progress: tauri::ipc::Channel<Value>,
-) -> std::result::Result<bool, Value> {
+) -> std::result::Result<Value, Value> {
     use std::fs::{self, File};
     use std::path::PathBuf;
     use tauri::Manager;
@@ -196,14 +199,14 @@ pub(crate) async fn save(
         .map_err(read_failure)?;
     let _ = progress.send(json!({"ready":true}));
     crate::android(&app)
-        .run_mobile_plugin_async::<bool>(
+        .run_mobile_plugin_async::<Value>(
             "saveFile",
             json!({
-                "path":temp.0,"name":name,"size":size
+                "path":temp.0,"name":name,"size":size,"choose":req.choose
             }),
         )
         .await
-        .map_err(|_| read_failure("无法保存文件，请检查目标位置和存储空间"))
+        .map_err(|_| read_failure("未能保存并校验文件，请检查可用空间或选择其他位置"))
 }
 
 #[cfg(test)]
@@ -259,6 +262,8 @@ mod tests {
             thread: "files".into(),
             path: "file.bin".into(),
             digest: None,
+            #[cfg(target_os = "android")]
+            choose: false,
         };
         assert_eq!(req.profile, "test");
         let mut out = vec![];

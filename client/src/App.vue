@@ -2229,6 +2229,7 @@ onMounted(() =>
       <Attachments
         v-if="canAttach"
         :key="profile + modelTarget"
+        :android="android"
         :expanded="extrasOpen"
         @collapse="extrasOpen = false"
         @tools="tools()"
