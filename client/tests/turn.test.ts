@@ -985,3 +985,53 @@ test("foreground recovers only confirmed interrupted receipts and never resends"
     else expect(w.operation.value?.clientId).toBe("id");
   }
 });
+
+test("long streaming messages batch Markdown work without dropping deltas or final history", async () => {
+  const w = setup();
+  let paint: FrameRequestCallback;
+  const original = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = (fn) => {
+    paint = fn;
+    return 1;
+  };
+  const long = "字".repeat(16000);
+  const seen: string[] = [];
+  invoke.mockImplementationOnce(async (_cmd, args) => {
+    const { events } = args as { events: { onmessage: (v: unknown) => void } };
+    for (const [time, text] of [
+      [0, long],
+      [16, "甲"],
+      [32, "乙"],
+      [128, "丙"],
+      [144, "丁"],
+    ] as const) {
+      events.onmessage({ type: "delta", id: "part", text });
+      paint(time);
+      seen.push(w.replies.value[0]?.text);
+    }
+    return {
+      turn: "t",
+      page: {
+        data: [
+          {
+            id: "t",
+            status: "completed",
+            items: [{ type: "agentMessage", id: "part", text: "final" }],
+          },
+        ],
+      },
+    };
+  });
+  try {
+    w.draft.value = "send";
+    await w.send();
+    expect(seen).toEqual([long, long, long, long + "甲乙丙", long + "甲乙丙"]);
+    expect(w.finish).toHaveBeenCalledTimes(1);
+    expect(w.finish.mock.calls[0]).toMatchObject([
+      { data: [{ items: [{ text: "final" }] }] },
+    ]);
+    expect(w.replies.value).toEqual([]);
+  } finally {
+    globalThis.requestAnimationFrame = original;
+  }
+});

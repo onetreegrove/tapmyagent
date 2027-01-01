@@ -2,6 +2,7 @@ import { appendActivity, type Activity } from "./runtime";
 import type { Resource } from "./project";
 import type { Attachment } from "./attachments";
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { streamInterval } from "./messageWindow";
 import { computed, nextTick, reactive, ref, shallowRef } from "vue";
 import { usePermissions, type Permission, type Effective } from "./permissions";
 import type { Page, Turn } from "./timeline";
@@ -307,12 +308,21 @@ export function useTurn(
       scroll();
     }
     const parts = new Map(replies.value.map((p) => [p.id, p]));
-    let frame = 0;
-    function render() {
+    let frame = 0,
+      nextRender = 0;
+    function render(time: number) {
       frame = 0;
       if (run !== epoch) return;
+      // Keep accumulating all deltas, but bound full Markdown parses for
+      // long replies. Terminal history bypasses this display-only throttle.
+      if (time < nextRender) {
+        frame = requestAnimationFrame(render);
+        return;
+      }
       const follow = visible.value && nearEnd();
-      replies.value = Array.from(parts.values());
+      const latest = Array.from(parts.values());
+      nextRender = time + streamInterval(latest.at(-1)?.text.length ?? 0);
+      replies.value = latest;
       if (follow)
         void nextTick(() => {
           if (run === epoch && visible.value) scroll();

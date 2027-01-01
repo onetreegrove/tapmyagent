@@ -40,6 +40,10 @@ function restorePosition(el: HTMLElement, saved: Position) {
 
 export function useReader() {
   const main = ref<HTMLElement>();
+  const historyList = shallowRef<{
+    reveal: (target: string | boolean) => boolean;
+    scrolled: (el: HTMLElement) => void;
+  }>();
   const timeline = shallowRef<Timeline>({ rows: [] });
   const restored = shallowRef<Reading>();
   const screen = computed(() => restored.value?.page ?? timeline.value);
@@ -53,10 +57,14 @@ export function useReader() {
     return !el || el.scrollHeight - el.clientHeight - el.scrollTop < 48;
   }
   function scrolled() {
-    if (nearEnd()) unread.value = false;
+    if (main.value) historyList.value?.scrolled(main.value);
+    if (unread.value && nearEnd()) unread.value = false;
   }
-  function jump(end: boolean) {
+  async function jump(end: boolean) {
     const el = main.value;
+    const list = historyList.value;
+    if (list?.reveal(end)) await nextTick();
+    if (list !== historyList.value || el !== main.value) return;
     if (el) el.scrollTop = end ? el.scrollHeight : 0;
     if (end) unread.value = false;
   }
@@ -84,9 +92,15 @@ export function useReader() {
     unread.value = !!reading.unread;
     await nextTick();
     if (restored.value !== visit) return;
+    if (
+      reading.position?.message &&
+      historyList.value?.reveal(reading.position.message)
+    )
+      await nextTick();
+    if (restored.value !== visit) return;
     if (main.value && reading.position)
       restorePosition(main.value, reading.position);
-    else jump(true);
+    else await jump(true);
   }
   async function show(
     next: Timeline,
@@ -94,7 +108,7 @@ export function useReader() {
     id: string,
   ) {
     const follow = mode === "first" || (mode === "refresh" && nearEnd());
-    const saved = !follow && main.value && position(main.value);
+    const saved = !follow && main.value ? position(main.value) : undefined;
     const last = chat.value.at(-1);
     displayed = id;
     if (id) sessions.remember(id, next);
@@ -109,12 +123,16 @@ export function useReader() {
       unread.value = true;
     await nextTick();
     if (timeline.value !== next) return;
-    if (mode === "demo") jump(false);
-    else if (follow || (mode === "refresh" && !saved)) jump(true);
+    if (saved?.message && historyList.value?.reveal(saved.message))
+      await nextTick();
+    if (timeline.value !== next) return;
+    if (mode === "demo") await jump(false);
+    else if (follow || (mode === "refresh" && !saved)) await jump(true);
     else if (saved && main.value) restorePosition(main.value, saved);
   }
   return {
     main,
+    historyList,
     nearEnd,
     timeline,
     screen,

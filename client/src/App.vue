@@ -80,6 +80,7 @@ import ModelPicker from "./ModelPicker.vue";
 import PromptForm from "./PromptForm.vue";
 import RemoteFile from "./RemoteFile.vue";
 import type { PreviewTarget } from "./remote";
+import HistoryList from "./HistoryList.vue";
 import MessageBody from "./MessageBody.vue";
 import UpdatePanel from "./UpdatePanel.vue";
 import ProxyPanel from "./ProxyPanel.vue";
@@ -137,6 +138,7 @@ const more = ref<string>(),
   drawer = ref(false);
 const {
   main,
+  historyList,
   nearEnd,
   timeline,
   screen,
@@ -1045,20 +1047,28 @@ watch(openFile, (open) => {
   fileDialog.value?.close();
   filePreview.value = undefined;
 });
+// Text deltas don't change which history rows the live reply replaces.
+const hasReplies = computed(() => replies.value.length > 0);
+const injectedTurns = computed<Set<string | undefined>>((previous) => {
+  const next = new Set(replies.value.filter((p) => p.user).map((p) => p.turn));
+  return previous &&
+    previous.size === next.size &&
+    [...next].every((id) => previous.has(id))
+    ? previous
+    : next;
+});
 const rendered = computed(() => {
   const op = operation.value;
   if (!op || !visible.value) return chat.value;
   // Reopening a running AGY conversation can also load injected steps
   // in the history page. Render each of those only once, in stream order.
-  const injected = new Set(
-    replies.value.filter((p) => p.user).map((p) => p.turn),
-  );
+  const injected = injectedTurns.value;
   const rows = injected.size
     ? screen.value.rows.filter((r) => !injected.has(r.id))
     : screen.value.rows;
   if (op.observing)
     return rows.flatMap((r) =>
-      r.id === op.turnId && replies.value.length
+      r.id === op.turnId && hasReplies.value
         ? r.messages.filter((m) => m.user)
         : r.messages,
     );
@@ -1243,6 +1253,10 @@ async function openHit(hit: Hit) {
       reset();
       await show(latest, "first");
       if (!valid()) return;
+      if (messageKey && historyList.value?.reveal(messageKey)) {
+        await nextTick();
+        if (!valid()) return;
+      }
       searchDialog.value?.close();
       drawer.value = false;
       if (messageKey) {
@@ -2090,26 +2104,15 @@ onMounted(() =>
           >
             加载更早的对话
           </button>
-          <article
-            v-for="m in rendered"
-            :key="m.key"
-            :data-message="m.key"
-            v-memo="[m, current?.name, forkButtons.get(m.key), busy, openFile]"
-            :class="{ mine: m.user, branchable: forkButtons.has(m.key) }"
-          >
-            <button
-              v-if="forkButtons.has(m.key)"
-              class="branch-here"
-              title="从此轮创建分支"
-              aria-label="从此轮创建分支"
-              :disabled="busy"
-              @click="openFork(forkButtons.get(m.key))"
-            >
-              <GitFork />
-            </button>
-            <b v-if="!m.user"><Terminal />{{ current?.name }}</b>
-            <MessageBody :open-file="openFile" :text="m.text" />
-          </article>
+          <HistoryList
+            ref="historyList"
+            :messages="rendered"
+            :name="current?.name"
+            :forks="forkButtons"
+            :busy="busy"
+            :open-file="openFile"
+            @fork="openFork"
+          />
           <template v-if="visible && operation">
             <article v-if="!operation.observing" class="mine outgoing">
               <div>{{ operation.text }}</div>
