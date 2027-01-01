@@ -13,7 +13,7 @@ export type ChangePage = {
 };
 
 export function referenceAt(text: string, caret: number) {
-  const m = /(?:^|[\s，。；：（(\p{Script=Han}])@([^\s@]{0,128})$/u.exec(
+  const m = /(?:^|[\s，。；：（(\p{Script=Han}])[＠@]([^\s＠@]{0,128})$/u.exec(
     text.slice(0, caret),
   );
   if (!m) return;

@@ -79,11 +79,24 @@ fn paths(response: &Value, root: Option<&str>) -> Result<Value> {
     for row in rows {
         let (Some(path), dir) = (
             match root {
-                Some(cwd) if row["root"] == cwd => row["path"].as_str(),
-                Some(_) => continue,
+                Some(cwd) => {
+                    let root = cwd.trim_end_matches('/');
+                    if !row["root"].is_null()
+                        && row["root"].as_str().map(|v| v.trim_end_matches('/')) != Some(root)
+                    {
+                        continue;
+                    }
+                    row["path"].as_str().and_then(|path| {
+                        if path.starts_with('/') {
+                            path.strip_prefix(root)?.strip_prefix('/')
+                        } else {
+                            Some(path)
+                        }
+                    })
+                }
                 None => row["name"].as_str(),
             },
-            row["match_type"] == "directory",
+            row["match_type"] == "directory" || row["matchType"] == "directory",
         ) else {
             continue;
         };
@@ -110,6 +123,39 @@ fn paths(response: &Value, root: Option<&str>) -> Result<Value> {
         }
     }
     Ok(json!(names))
+}
+
+fn directory_names(page: &Value, query: &str) -> Result<Value> {
+    let needle = query.to_lowercase();
+    let mut names = vec![];
+    for entry in page["entries"].as_array().ok_or(INVALID)? {
+        let Some(name) = entry["fileName"].as_str() else {
+            continue;
+        };
+        if name.is_empty()
+            || name.starts_with('.')
+            || name.len() > 1024
+            || !clean(name)
+            || name.contains(['/', '\\'])
+            || !name.to_lowercase().contains(&needle)
+        {
+            continue;
+        }
+        if entry["isDirectory"] == true {
+            names.push((false, format!("{name}/")));
+        } else if entry["isFile"] == true {
+            names.push((true, name.to_owned()));
+        }
+    }
+    names.sort_unstable();
+    names.dedup();
+    Ok(Value::Array(
+        names
+            .into_iter()
+            .take(24)
+            .map(|(_, name)| Value::String(name))
+            .collect(),
+    ))
 }
 
 fn changes(engine: Engine, page: &Value) -> Result<Value> {
@@ -195,7 +241,9 @@ impl Client {
         if self.device["role"] != "operator" || thread.is_empty() || thread.len() > 128 {
             return Err(UNAVAILABLE);
         }
-        let catalog = self.call("/gateway", "engines/list", json!({})).await?;
+        let catalog = self
+            .browse_rpc("/gateway", "engines/list", json!({}))
+            .await?;
         let entry = catalog["engines"]
             .as_array()
             .and_then(|rows| {
@@ -216,6 +264,67 @@ impl Client {
             .iter()
             .any(|c| c == "file.download"))
     }
+    async fn suggest_paths(&self, engine: Engine, thread: &str, query: &str) -> Result<Value> {
+        if query.encode_utf16().count() > 128 || !clean(query) {
+            return Err("文件名最多 128 个字符");
+        }
+        if engine == Engine::Agy {
+            self.project_access(engine, thread, "input.paths").await?;
+            let needle = if query.is_empty() { "." } else { query };
+            let page = self
+                .browse_rpc(
+                    AGY,
+                    "input/paths",
+                    json!({"threadId":thread,"query":needle}),
+                )
+                .await?;
+            return paths(&page, None);
+        }
+        self.project_access(engine, thread, "input.files").await?;
+        // Resolve the root on the authenticated route, never from the WebView.
+        let listing = self
+            .browse_rpc(
+                CODEX,
+                "thread/list",
+                json!({"archived":false,"includedThreadIds":[thread],"limit":1}),
+            )
+            .await?;
+        let cwd = listing["data"]
+            .as_array()
+            .and_then(|rows| {
+                rows.iter()
+                    .find(|r| r["id"] == thread && r["archived"] != true)
+            })
+            .and_then(|row| row["cwd"].as_str())
+            .filter(|s| s.starts_with('/') && s.len() > 1 && clean(s))
+            .ok_or(UNAVAILABLE)?;
+        if !query.is_empty() {
+            match self
+                .browse_rpc(
+                    CODEX,
+                    "fuzzyFileSearch",
+                    json!({"roots":[cwd],"query":query}),
+                )
+                .await
+            {
+                Ok(page) => {
+                    let matches = paths(&page, Some(cwd))?;
+                    if matches.as_array().is_some_and(|rows| !rows.is_empty()) {
+                        return Ok(matches);
+                    }
+                }
+                Err(REJECTED) => (),
+                Err(e) => return Err(e),
+            }
+        }
+        // Codex returns no fuzzy matches for an empty query. Show the actual
+        // top level on '@', including directories omitted by fuzzy indexing.
+        let page = self
+            .browse_rpc(CODEX, "fs/readDirectory", json!({"path":cwd}))
+            .await?;
+        directory_names(&page, query)
+    }
+
     pub(crate) async fn project(
         &self,
         engine: Engine,
@@ -232,8 +341,14 @@ impl Client {
             (Query::Slash { .. }, _) => return Err(UNAVAILABLE),
             (Query::File { .. }, Engine::Codex) => "activity.file",
             (Query::File { .. }, Engine::Agy) => "desktop.files",
-            (Query::Paths { .. }, Engine::Codex) => "input.files",
-            (Query::Paths { .. }, Engine::Agy) => "input.paths",
+            (Query::Paths { query }, _) => {
+                return timeout(
+                    Duration::from_secs(9),
+                    self.suggest_paths(engine, &thread, query),
+                )
+                .await
+                .map_err(|_| TIMEOUT)?
+            }
             (Query::Changes { .. }, Engine::Codex) => "runtime.full",
             (Query::Changes { .. }, Engine::Agy) => "desktop.inspect",
         };
@@ -292,41 +407,7 @@ impl Client {
                 };
                 file_result(&path, result)
             }
-            Query::Paths { query } => {
-                if query.trim().is_empty() || query.encode_utf16().count() > 128 || !clean(&query) {
-                    return Err("请输入 1 到 128 个字符");
-                }
-                if engine == Engine::Agy {
-                    return paths(
-                        &self
-                            .call(AGY, "input/paths", json!({"threadId":thread,"query":query}))
-                            .await?,
-                        None,
-                    );
-                }
-                let result = self
-                    .call(
-                        CODEX,
-                        "thread/read",
-                        json!({"threadId":thread,"includeTurns":false}),
-                    )
-                    .await?;
-                let t = &result["thread"];
-                let cwd = t["cwd"]
-                    .as_str()
-                    .filter(|s| t["id"] == thread && s.starts_with('/') && s.len() > 1 && clean(s))
-                    .ok_or(UNAVAILABLE)?;
-                paths(
-                    &self
-                        .call(
-                            CODEX,
-                            "fuzzyFileSearch",
-                            json!({"roots":[cwd],"query":query}),
-                        )
-                        .await?,
-                    Some(cwd),
-                )
-            }
+            Query::Paths { .. } => unreachable!("paths handled before other project operations"),
             Query::Changes { cursor } => {
                 let page = if engine == Engine::Codex {
                     let mut params = json!({"threadId":thread,"limit":5,"sortDirection":"desc","itemsView":"full"});
@@ -351,6 +432,37 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    #[ignore = "run via bun smoke.ts"]
+    async fn isolated_gateway_mentions() {
+        let port = std::env::var("TEST_CONTROL_PORT").unwrap();
+        let pem = std::fs::read_to_string(std::env::var("TEST_PEM").unwrap()).unwrap();
+        let mut client = Client::restore(json!({
+            "address":format!("wss://127.0.0.1:{port}/"),"pem":pem,
+            "device":{"id":"d".repeat(16),"role":"viewer"},"token":"b".repeat(64)
+        }))
+        .unwrap();
+        let query = |q: &str| Query::Paths { query: q.into() };
+        assert!(client
+            .project(Engine::Codex, "mentions".into(), query(""))
+            .await
+            .is_err());
+        client.device["role"] = json!("operator");
+        for (q, expected) in [
+            ("", json!(["client/"])),
+            ("client", json!(["client/src"])),
+            ("absent", json!([])),
+        ] {
+            assert_eq!(
+                client
+                    .project(Engine::Codex, "mentions".into(), query(q))
+                    .await
+                    .unwrap(),
+                expected
+            );
+        }
+    }
+
     #[test]
     fn only_relative_matches_from_the_target_project() {
         let data = json!({"files":[{"path":"src","match_type":"directory","root":"/x"},{"path":"src/a b","root":"/x"},{"path":"src/a b","root":"/x"},{"path":"other","root":"/y"},{"path":"../outside","root":"/x"},{"path":"/abs","root":"/x"}]});
@@ -365,6 +477,25 @@ mod tests {
             )
             .unwrap(),
             json!(["src/"])
+        );
+    }
+    #[test]
+    fn mention_matches_relative_and_absolute_paths_only_within_project() {
+        let page = json!({"files":[{"root":"/work/","path":"/work/client","matchType":"directory"},
+        {"path":"client/src"},{"path":"/work-other/bad"},{"path":"a","root":"/other"}]});
+        assert_eq!(
+            paths(&page, Some("/work")).unwrap(),
+            json!(["client/", "client/src"])
+        );
+        let listing = json!({"entries":[{"fileName":"a.txt","isFile":true},{"fileName":"client","isDirectory":true},
+        {"fileName":".git","isDirectory":true},{"fileName":"../bad","isFile":true},{"fileName":"link"}]});
+        assert_eq!(
+            directory_names(&listing, "").unwrap(),
+            json!(["client/", "a.txt"])
+        );
+        assert_eq!(
+            directory_names(&listing, "CLI").unwrap(),
+            json!(["client/"])
         );
     }
     #[test]

@@ -153,7 +153,10 @@ pub(crate) async fn input_resources(
     }
     let c = state.lock().await.client(&profile).map_err(read_failure)?;
     let needle = query.to_lowercase();
-    let rows = c.resources(&thread, source).await.map_err(read_failure)?;
+    let rows = timeout(Duration::from_secs(10), c.resources(&thread, source))
+        .await
+        .map_err(|_| read_failure(TIMEOUT))?
+        .map_err(read_failure)?;
     Ok(rows
         .into_iter()
         .filter(|item| {

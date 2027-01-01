@@ -679,6 +679,28 @@ dialog.diff-sheet {
   height: 40px;
   justify-content: center;
 }
+.reference-tabs,
+.reference-status {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.reference-tabs button {
+  width: auto;
+  padding: 5px 12px;
+  height: 32px;
+}
+.reference-tabs [aria-pressed="true"] {
+  background: #e7f4ee;
+  font-weight: 600;
+}
+.reference-status {
+  font-size: 13px;
+  padding: 4px 0;
+}
+.paths {
+  flex: none;
+}
 .path-options {
   overflow: auto;
   max-height: min(150px, 24vh, calc(var(--screen, 100vh) * 0.22));

@@ -14,6 +14,7 @@ export function useReferences(
   draft: Ref<string>,
   refs: Ref<Resource[]>,
   revoke: (message: string) => void,
+  request: typeof invoke = invoke,
 ) {
   const editor = ref<HTMLTextAreaElement>();
   const caret = ref<number>();
@@ -27,8 +28,39 @@ export function useReferences(
       ? inputToken(draft.value, caret.value)
       : undefined,
   );
+  type Source = "files" | "app" | "plugin" | "skill" | "slash";
+  const preferred = ref<Source>("files");
+  const sources = computed(() => {
+    const scope = context.value;
+    const active = token.value;
+    const choices: Source[] = [];
+    if (!scope || !active) return choices;
+    const codex = scope.engine === "codex";
+    const has = (cap: string) => scope.capabilities.includes(cap);
+    if (active.trigger === "@") {
+      if (has(codex ? "input.files" : "input.paths")) choices.push("files");
+      if (codex && has("input.apps")) choices.push("app");
+      if (codex && has("input.plugins")) choices.push("plugin");
+    } else if (active.trigger === "$" && codex && has("input.skills")) {
+      choices.push("skill");
+    } else if (active.trigger === "/" && !codex && has("input.slashSkills")) {
+      choices.push("slash");
+    }
+    return choices;
+  });
+  const source = computed(() =>
+    sources.value.includes(preferred.value)
+      ? preferred.value
+      : sources.value[0],
+  );
+  const retry = ref(0);
+  const failed = ref(false);
+  function switchSource(value: Source) {
+    if (sources.value.includes(value)) preferred.value = value;
+  }
   function close() {
     caret.value = undefined;
+    preferred.value = "files";
   }
   function locate() {
     const el = editor.value;
@@ -50,7 +82,8 @@ export function useReferences(
   function start() {
     const el = editor.value;
     if (!el || !context.value) return;
-    if (token.value) {
+    locate();
+    if (token.value?.trigger === "@") {
       el.focus();
       return;
     }
@@ -80,81 +113,72 @@ export function useReferences(
     close();
     void replace(result.text, result.caret);
   }
+  // Only fetch the visible source. An app or plugin catalog must never
+  // hold up the project list, and a late response must not replace a new query.
   watch(
-    token,
-    (t, _, cleanup) => {
+    [token, source, retry],
+    ([t, selected], _, cleanup) => {
       paths.value = [];
       resources.value = [];
       hint.value = "";
+      failed.value = false;
       const scope = context.value;
-      if (!t || !scope) return;
-      const { capabilities, ...identity } = scope;
-      const codex = scope.engine === "codex";
-      const has = (cap: string) => capabilities.includes(cap);
-      const sources: Resource["source"][] = [];
-      if (t.trigger === "@" && codex) {
-        if (has("input.apps")) sources.push("app");
-        if (has("input.plugins")) sources.push("plugin");
-      }
-      if (t.trigger === "$" && codex && has("input.skills"))
-        sources.push("skill");
-      const slash = t.trigger === "/" && !codex && has("input.slashSkills");
-      const files =
-        t.trigger === "@" && has(codex ? "input.files" : "input.paths");
-      if (!sources.length && !slash && !files) return;
-      if (!t.query && files && !sources.length) {
-        hint.value = "输入项目文件名或目录名";
-        return;
-      }
-      hint.value = "正在搜索…";
+      if (!t || t.trigger !== "@") preferred.value = "files";
+      if (!t || !scope || !selected) return;
+      const { profile, engine, thread } = scope;
       let active = true;
-      const timer = window.setTimeout(async () => {
-        const jobs: Promise<void>[] = [];
-        if (slash || (files && t.query))
-          jobs.push(
-            invoke<string[]>("project_read", {
-              ...identity,
-              request: { kind: slash ? "slash" : "paths", query: t.query },
-            }).then((rows) => {
-              if (active) paths.value = rows;
-            }),
-          );
-        for (const source of sources) {
-          jobs.push(
-            invoke<Resource[]>("input_resources", {
-              profile: identity.profile,
-              thread: identity.thread,
-              source,
-              query: t.query,
-            }).then((rows) => {
-              if (active) resources.value.push(...rows);
-            }),
-          );
-        }
-        const results = await Promise.allSettled(jobs);
-        if (!active) return;
-        let failed = false;
-        for (const result of results)
-          if (result.status === "rejected") {
-            if (result.reason?.kind === "revoked") {
-              revoke(result.reason.message ?? "授权已失效");
+      hint.value = "正在搜索…";
+      const timer = setTimeout(
+        async () => {
+          try {
+            if (selected === "files" || selected === "slash") {
+              const rows = await request<string[]>("project_read", {
+                profile,
+                engine,
+                thread,
+                request: {
+                  kind: selected === "slash" ? "slash" : "paths",
+                  query: t.query,
+                },
+              });
+              if (!active) return;
+              paths.value = rows;
+            } else {
+              const rows = await request<Resource[]>("input_resources", {
+                profile,
+                thread,
+                source: selected,
+                query: t.query,
+              });
+              if (!active) return;
+              resources.value = rows;
+            }
+            hint.value =
+              resources.value.length || paths.value.length
+                ? selected === "slash"
+                  ? "AGY 命令"
+                  : selected === "skill"
+                    ? "引用技能"
+                    : ""
+                : t.query
+                  ? "没有匹配项"
+                  : "暂无候选项，请输入名称搜索";
+          } catch (error) {
+            if (!active) return;
+            const e = error as { kind?: string; message?: string };
+            if (e?.kind === "revoked") {
+              revoke(e.message ?? "授权已失效");
               return;
             }
-            failed = true;
+            hint.value = e?.message || "搜索失败，请重试";
+            failed.value = true;
           }
-        hint.value = failed
-          ? "部分来源不可用，请重试"
-          : resources.value.length || paths.value.length
-            ? slash
-              ? "AGY 命令"
-              : t.trigger === "$"
-                ? "引用技能"
-                : "引用项目资源"
-            : "没有匹配项";
-      }, 280);
+        },
+        t.query ? 160 : 0,
+      );
       cleanup(() => {
         active = false;
-        window.clearTimeout(timer);
+        clearTimeout(timer);
       });
     },
     { flush: "sync" },
@@ -162,6 +186,11 @@ export function useReferences(
   return {
     editor,
     context,
+    source,
+    sources,
+    switchSource,
+    failed,
+    retry: () => retry.value++,
     paths,
     resources,
     select,

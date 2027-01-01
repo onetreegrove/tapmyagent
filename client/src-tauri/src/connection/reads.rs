@@ -1,4 +1,4 @@
-// Only browse RPCs may use these sockets. Subscriptions, diagnostics, pairing
+// Only allowlisted read RPCs may use these sockets. Subscriptions, diagnostics, pairing
 // and writes always use their own connections, even when the route matches.
 use super::*;
 use std::{collections::HashMap, sync::Mutex};
@@ -60,8 +60,11 @@ impl Client {
     ) -> Result<Value> {
         let route = match (route, method) {
             ("/gateway", "engines/list") => "/gateway",
-            ("/engines/codex", "thread/list" | "thread/turns/list") => "/engines/codex",
-            ("/engines/agy", "thread/list" | "thread/turns/list") => "/engines/agy",
+            (
+                "/engines/codex",
+                "thread/list" | "thread/turns/list" | "fuzzyFileSearch" | "fs/readDirectory",
+            ) => "/engines/codex",
+            ("/engines/agy", "thread/list" | "thread/turns/list" | "input/paths") => "/engines/agy",
             _ => return self.call(route, method, params).await,
         };
         timeout(Duration::from_secs(20), async {

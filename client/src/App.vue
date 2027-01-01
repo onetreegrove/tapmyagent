@@ -14,6 +14,7 @@ import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import {
   AtSign,
   CirclePlus,
+  Wrench,
   GitFork,
   FileDiff,
   Cpu,
@@ -333,6 +334,8 @@ onBeforeUnmount(() => {
   void local.flush();
 });
 const toolsOpen = ref(false);
+const extrasOpen = ref(false);
+const preparing = ref(false);
 const updateDialog = ref<HTMLDialogElement>(),
   updateOpen = ref(false),
   updateLock = ref(false);
@@ -360,6 +363,8 @@ const { busy, error, delay, retryable, run, retry } = useRecovery(
     !updateOpen.value &&
     !proxyOpen.value &&
     !toolsOpen.value &&
+    !extrasOpen.value &&
+    !preparing.value &&
     !queueOpen.value &&
     !permissionTarget.value &&
     !forkTarget.value &&
@@ -875,6 +880,11 @@ watch([engine, () => selected.value?.id, canInspect], () => {
 const {
   editor,
   context: fileTarget,
+  sources: referenceSources,
+  source: referenceSource,
+  switchSource,
+  failed: searchFailed,
+  retry: retrySearch,
   paths,
   resources,
   select: selectResource,
@@ -975,8 +985,22 @@ const rendered = computed(() => {
 });
 const files = primary.files;
 const refs = primary.refs;
-const preparing = ref(false);
-watch(modelTarget, () => (preparing.value = false), { flush: "sync" });
+const canAttach = computed(() => !!modelTarget.value && canManage.value && canChoose.value);
+watch([profile, modelTarget], () => {
+  preparing.value = false;
+  extrasOpen.value = false;
+}, { flush: "sync" });
+function toggleExtras() {
+  closePaths();
+  if (!canAttach.value) return tools();
+  extrasOpen.value = !extrasOpen.value;
+  if (extrasOpen.value) editor.value?.blur();
+}
+function reference() {
+  extrasOpen.value = false;
+  startPath();
+}
+const referenceLabels = { files: "文件", ...sourceName, slash: "命令" };
 
 const commandOptions = computed(() =>
   canManage.value && selected.value?.cwd
@@ -1016,6 +1040,7 @@ function tools(kind?: Tool, source?: string) {
     latest: timeline.value.rows.at(-1)?.id,
   };
   closePaths();
+  extrasOpen.value = false;
   toolsOpen.value = true;
   toolDialog.value?.showModal();
 }
@@ -2043,10 +2068,22 @@ onMounted(() =>
       </div>
       <div v-if="hint || paths.length || resources.length" class="paths">
         <div class="path-title">
-          {{ hint || "引用项目路径"
-          }}<button aria-label="关闭路径建议" @click="closePaths"><X /></button>
+          <div v-if="referenceSources.length > 1" class="reference-tabs" role="group" aria-label="引用来源">
+            <button
+              v-for="kind in referenceSources"
+              :key="kind"
+              :aria-pressed="referenceSource === kind"
+              @mousedown.prevent
+              @click="switchSource(kind)"
+            >{{ referenceLabels[kind] }}</button>
+          </div>
+          <span v-else>{{ referenceLabels[referenceSource] }}</span>
+          <button aria-label="关闭路径建议" @click="closePaths"><X /></button>
         </div>
-        <div class="path-options">
+        <div v-if="hint" class="reference-status" role="status">
+          {{ hint }}<button v-if="searchFailed" @click="retrySearch">重试</button>
+        </div>
+        <div class="path-options" :key="referenceSource">
           <button
             v-for="item in resources"
             :key="item.source + item.path"
@@ -2079,8 +2116,11 @@ onMounted(() =>
         </button>
       </div>
       <Attachments
-        v-if="modelTarget && canManage && canChoose"
+        v-if="canAttach"
         :key="profile + modelTarget"
+        :expanded="extrasOpen"
+        @collapse="extrasOpen = false"
+        @tools="tools()"
         :files="files"
         :disabled="busy || running || !!error"
         @update="files = $event"
@@ -2093,15 +2133,19 @@ onMounted(() =>
       >
         <button
           type="button"
-          aria-label="输入工具"
-          :disabled="!modelTarget || busy || !!error"
-          @click="tools()"
+          :aria-label="canAttach ? '添加附件或使用工具' : '输入工具'"
+          :aria-expanded="canAttach ? extrasOpen : undefined"
+          :disabled="!modelTarget || busy || preparing || !!error"
+          @click="toggleExtras"
         >
-          <CirclePlus />
+          <Wrench v-if="!canAttach" />
+          <X v-else-if="extrasOpen" />
+          <CirclePlus v-else />
         </button>
         <textarea
           v-model="draft"
           ref="editor"
+          @focus="extrasOpen = false"
           @input="locate"
           @compositionend="locate"
           @click="locate"
@@ -2150,7 +2194,7 @@ onMounted(() =>
           "
           title="引用项目路径"
           aria-label="引用项目路径"
-          @click="startPath"
+          @click="reference"
         >
           <AtSign />
         </button>

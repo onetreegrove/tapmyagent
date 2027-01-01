@@ -195,6 +195,7 @@ async function smoke({ file, port, cli }: Gateway, other: Gateway) {
                     "thread.create",
                     "project.list",
                     "activity.file",
+                    "input.files",
                     "file.download",
                   ],
                 },
@@ -247,7 +248,18 @@ async function smoke({ file, port, cli }: Gateway, other: Gateway) {
             });
             return;
           }
+          case "fs/readDirectory":
+            reply({ entries: params.path === "/work" ? [{fileName:"client",isDirectory:true}] : [] });
+            return;
+          case "fuzzyFileSearch":
+            reply({ files: params.roots[0] === "/work" && params.query === "client"
+              ? [{path:"/work/client/src"}, {path:"/work-other/bad"}] : [] });
+            return;
           case "thread/list":
+            if (params.includedThreadIds?.[0] === "mentions" && params.archived === false) {
+              reply({data:[{id:"mentions",cwd:"/work"}]});
+              return;
+            }
             if (
               params.includedThreadIds?.[0] === "queue-source" &&
               params.archived === false
