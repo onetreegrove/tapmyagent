@@ -179,6 +179,7 @@ impl Agy {
                     "message.receipt",
                     "desktop.inspect",
                     "desktop.files",
+                    "file.download",
                     "desktop.automations",
                 ]);
                 if this.0.desktop.quota_available() {

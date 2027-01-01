@@ -15,7 +15,7 @@ fn millis(time: std::io::Result<SystemTime>) -> u64 {
         .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_millis() as u64)
 }
-pub(crate) fn open_file(root: &Path, path: &Path, content: bool) -> Result<Value> {
+fn checked_file(root: &Path, path: &Path) -> Result<(fs::File, fs::Metadata)> {
     ensure!(root.is_absolute() && within(root, path) && !root.symlink_metadata()?.is_symlink());
     let base = root.canonicalize()?;
     ensure!(
@@ -23,7 +23,7 @@ pub(crate) fn open_file(root: &Path, path: &Path, content: bool) -> Result<Value
     );
     let target = base.join(path.strip_prefix(root)?);
     ensure!(target.canonicalize()? == target && within(&base, &target));
-    let mut file = fs::OpenOptions::new()
+    let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(&target)?;
@@ -31,6 +31,44 @@ pub(crate) fn open_file(root: &Path, path: &Path, content: bool) -> Result<Value
     ensure!(meta.is_file() && meta.nlink() == 1 && target.canonicalize()? == target);
     let check = target.symlink_metadata()?;
     ensure!(check.ino() == meta.ino() && check.dev() == meta.dev());
+    Ok((file, meta))
+}
+
+// Bind each chunk to the same file without keeping a path or an open handle
+// across requests. Resolve the authorized thread root again for every read.
+fn revision(m: &fs::Metadata) -> String {
+    hex::encode(Sha256::digest(format!(
+        "{}:{}:{}:{}:{}:{}:{}",
+        m.dev(),
+        m.ino(),
+        m.len(),
+        m.mtime(),
+        m.mtime_nsec(),
+        m.ctime(),
+        m.ctime_nsec()
+    )))
+}
+
+pub(crate) fn file_chunk(root: &Path, path: &Path, request: &Value) -> Result<Value> {
+    use std::io::{Seek, SeekFrom};
+    let (mut file, meta) = checked_file(root, path)?;
+    let size = meta.len();
+    ensure!(size <= 32 * 1024 * 1024);
+    let offset = request["offset"].as_u64().context("缺少文件偏移量")?;
+    let rev = revision(&meta);
+    ensure!(offset == 0 || (offset < size && request["revision"] == rev));
+    ensure!(offset != 0 || request["revision"].is_null());
+    let mut bytes = vec![0; (size - offset).min(1024 * 1024) as usize];
+    file.seek(SeekFrom::Start(offset))?;
+    file.read_exact(&mut bytes)?;
+    ensure!(revision(&file.metadata()?) == rev);
+    Ok(
+        json!({"offset":offset, "sizeBytes":size, "revision":rev, "dataBase64":STANDARD.encode(bytes)}),
+    )
+}
+
+pub(crate) fn open_file(root: &Path, path: &Path, content: bool) -> Result<Value> {
+    let (mut file, meta) = checked_file(root, path)?;
     if !content {
         return Ok(
             json!({"isFile":true,"isDirectory":false,"isSymlink":false,"createdAtMs":millis(meta.created()),"modifiedAtMs":millis(meta.modified()),"sizeBytes":meta.len()}),
@@ -301,7 +339,10 @@ impl Desktop {
                 return roots
                     .iter()
                     .chain([&brain])
-                    .find_map(|r| open_file(r, &path, method == "fs/readFile").ok())
+                    .find_map(|r| match (method, p.get("download")) {
+                        ("fs/readFile", Some(request)) => file_chunk(r, &path, request).ok(),
+                        _ => open_file(r, &path, method == "fs/readFile").ok(),
+                    })
                     .context("文件不可读取，请检查项目范围、文件类型及大小");
             }
             "desktop/inspect" => {}

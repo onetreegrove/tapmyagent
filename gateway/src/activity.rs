@@ -567,7 +567,11 @@ async fn project_file(tx: &Tx, p: &V) -> Result<V> {
         .context("会话不可用")?;
     let root = std::path::PathBuf::from(strval(&t["cwd"]));
     let file = root.join(path);
+    let download = p.get("download").cloned();
     tokio::task::spawn_blocking(move || {
+        if let Some(request) = download {
+            return crate::desktop::file_chunk(&root, &file, &request);
+        }
         let meta = crate::desktop::open_file(&root, &file, false)?;
         ensure!(
             meta["sizeBytes"]
@@ -766,10 +770,36 @@ mod file_tests {
         ] {
             let v = project_file(&tx, &json!({"threadId":id,"path":path,"cwd":tmp})).await;
             assert_eq!(v.is_ok(), ok);
+            let part = project_file(
+                &tx,
+                &json!({"threadId":id,"path":path,"download":{"offset":0}}),
+            )
+            .await;
+            assert_eq!(part.is_ok(), ok);
             if ok {
+                assert_eq!(part?["dataBase64"], "b2s=");
                 assert_eq!(v?["dataBase64"], "b2s=")
             }
         }
+        let large = root.join("large.apk");
+        let f = fs::File::create(&large)?;
+        f.set_len(32 * 1024 * 1024)?;
+        let mut q = json!({"threadId":"real","path":"large.apk"});
+        assert!(project_file(&tx, &q).await.is_err());
+        q["download"] = json!({"offset":0});
+        let start = project_file(&tx, &q).await?;
+        assert_eq!(start["sizeBytes"], 32 * 1024 * 1024);
+        assert_eq!(start["dataBase64"].as_str().unwrap().len(), 1_398_104);
+        q["download"] = json!({"offset":32*1024*1024-1,"revision":start["revision"]});
+        assert_eq!(project_file(&tx, &q).await?["dataBase64"], "AA==");
+        f.set_len(1)?;
+        q["download"]["offset"] = json!(1);
+        assert!(project_file(&tx, &q).await.is_err());
+        f.set_len(32 * 1024 * 1024 + 1)?;
+        q["download"] = json!({"offset":0});
+        assert!(project_file(&tx, &q).await.is_err());
+        f.set_len(0)?;
+        assert_eq!(project_file(&tx, &q).await?["dataBase64"], "");
         drop(tx);
         server.await?;
         fs::remove_dir_all(tmp)?;

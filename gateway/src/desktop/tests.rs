@@ -91,7 +91,25 @@ fn files_and_resources_redact_secrets() -> Result<()> {
         )
     };
     assert_eq!(get("one.txt")?["dataBase64"], "dGVzdA==");
+    let download = |file: &str, offset: u64, rev: Value| {
+        d.extra(
+            "fs/readFile",
+            &json!({"threadId":"one","path":format!("/__agy_project__/{file}"),
+            "download":{"offset":offset,"revision":rev}}),
+            &catalog,
+            true,
+        )
+    };
+    let part = download("one.txt", 0, Value::Null)?;
+    assert_eq!(part["dataBase64"], "dGVzdA==");
+    assert_eq!(
+        download("one.txt", 2, part["revision"].clone())?["dataBase64"],
+        "c3Q="
+    );
+    fs::write(d.base.join("one.txt"), "changed")?;
+    assert!(download("one.txt", 2, part["revision"].clone()).is_err());
     for file in ["../outside", "link", "private.key", ".env"] {
+        assert!(download(file, 0, Value::Null).is_err());
         assert!(get(file).is_err())
     }
     fs::hard_link(d.base.join("one.txt"), d.base.join("other"))?;

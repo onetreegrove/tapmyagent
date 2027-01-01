@@ -194,6 +194,8 @@ async function smoke({ file, port, cli }: Gateway, other: Gateway) {
                     "runtime.full",
                     "thread.create",
                     "project.list",
+                    "activity.file",
+                    "file.download",
                   ],
                 },
               ],
@@ -229,6 +231,20 @@ async function smoke({ file, port, cli }: Gateway, other: Gateway) {
             queueWrites.push("delete-" + ix);
             if (ix >= 0) waiting.splice(ix, 1);
             reply({ deleted: ix >= 0 });
+            return;
+          }
+          case "activity/file": {
+            const { offset, revision } = params.download;
+            const chunk = 1024 * 1024;
+            if (params.threadId !== "files" || params.path !== "file.bin" ||
+                (offset !== 0 && (offset !== chunk || revision !== "a".repeat(64))))
+              throw Error("文件分块请求不匹配");
+            reply({
+              offset,
+              revision: "a".repeat(64),
+              sizeBytes: chunk + 2,
+              dataBase64: (offset ? Buffer.from([0, 255]) : Buffer.alloc(chunk, 123)).toString("base64"),
+            });
             return;
           }
           case "thread/list":

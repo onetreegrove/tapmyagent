@@ -1,6 +1,10 @@
 package com.tapmyagent.mobile;
 
 import android.app.Activity;
+import androidx.activity.result.ActivityResult;
+import app.tauri.annotation.ActivityCallback;
+import java.io.FileInputStream;
+import java.io.OutputStream;
 import android.content.Intent;
 import android.app.NotificationManager;
 import android.content.ClipData;
@@ -50,6 +54,10 @@ public final class AndroidBridge extends Plugin {
         host = activity;
         alerts = new TaskAlerts(activity);
         updates = new AppUpdates(activity);
+        File[] downloads = new File(host.getCacheDir(), "downloads").listFiles();
+        if (downloads != null) for (File f : downloads) {
+            if (f.lastModified() < System.currentTimeMillis() - 3600000L) f.delete();
+        }
         File[] shares = new File(host.getCacheDir(),"shared").listFiles();
         if (shares != null) for (File dir : shares) {
             File[] files = dir.listFiles();
@@ -79,6 +87,56 @@ public final class AndroidBridge extends Plugin {
     @Command public void fetchUpdate(Invoke invoke) { updates.fetch(invoke); }
     @Command public void updateSettings(Invoke invoke) { updates.settings(invoke); }
     @Command public void installUpdate(Invoke invoke) { updates.install(invoke); }
+
+    // ACTION_CREATE_DOCUMENT grants access to just the selected destination.
+    // The Rust command keeps the verified private copy alive until we resolve.
+    @Command public void saveFile(Invoke invoke) {
+        try {
+            String name = invoke.getArgs().getString("name");
+            if (name.isEmpty() || name.startsWith(".") || name.contains("/") || name.contains("\\"))
+                throw new IllegalArgumentException();
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/octet-stream")
+                .putExtra(Intent.EXTRA_TITLE, name);
+            startActivityForResult(invoke, intent, "onSaveFile");
+        } catch (Exception e) { invoke.reject("Cannot open file picker"); }
+    }
+
+    @ActivityCallback public void onSaveFile(Invoke invoke, ActivityResult result) {
+        if (result.getResultCode() == Activity.RESULT_CANCELED) {
+            invoke.resolveObject(false);
+            return;
+        }
+        Intent data = result.getData();
+        android.net.Uri uri = data == null ? null : data.getData();
+        if (result.getResultCode() != Activity.RESULT_OK || uri == null ||
+                !"content".equals(uri.getScheme())) {
+            invoke.reject("Invalid destination");
+            return;
+        }
+        new Thread(() -> {
+            try {
+                File file = new File(invoke.getArgs().getString("path")).getCanonicalFile();
+                long size = invoke.getArgs().getLong("size");
+                File folder = new File(host.getCacheDir(), "downloads").getCanonicalFile();
+                if (!folder.equals(file.getParentFile()) || !file.isFile() || file.length() != size)
+                    throw new IllegalArgumentException();
+                try (FileInputStream in = new FileInputStream(file);
+                     OutputStream out = host.getContentResolver().openOutputStream(uri, "wt")) {
+                    if (out == null) throw new java.io.IOException();
+                    byte[] buffer = new byte[65536];
+                    long copied = 0;
+                    for (int n; (n = in.read(buffer)) != -1;) {
+                        out.write(buffer, 0, n);
+                        copied += n;
+                    }
+                    if (copied != size) throw new java.io.IOException();
+                }
+                invoke.resolveObject(true);
+            } catch (Exception e) { invoke.reject("Cannot save file"); }
+        }, "project-file-save").start();
+    }
 
     @Command public void shareFile(Invoke invoke) {
         try {

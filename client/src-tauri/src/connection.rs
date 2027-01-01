@@ -64,6 +64,8 @@ pub(crate) mod agy;
 pub(crate) mod codex;
 pub(crate) mod diagnostics;
 pub(crate) mod directory;
+#[cfg(any(target_os = "android", test))]
+pub(crate) mod download;
 pub(crate) mod models;
 pub(crate) mod plugins;
 pub(crate) mod profiles;

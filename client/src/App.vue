@@ -143,6 +143,7 @@ const {
 } = useReader();
 const operator = ref(false);
 const fileDialog = ref<HTMLDialogElement>();
+const downloading = ref(false);
 const filePreview = shallowRef<PreviewTarget>();
 const toolDialog = ref<HTMLDialogElement>(),
   toolPending = ref(false),
@@ -2245,10 +2246,12 @@ onMounted(() =>
     <dialog
       ref="fileDialog"
       aria-labelledby="fileTitle"
+      @cancel="downloading && $event.preventDefault()"
       @close="filePreview = undefined"
     >
       <RemoteFile
         v-if="filePreview"
+        v-model:downloading="downloading"
         :target="filePreview"
         :android="android"
         @close="fileDialog?.close()"

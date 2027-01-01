@@ -5,6 +5,7 @@ import { webUrl, dataImage } from "./markdown";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 const props = defineProps<{ href: string; label: string; image: boolean }>();
 const open = inject(openRemote);
+const android = isTauri() && /Android/i.test(navigator.userAgent);
 const path = computed(() => remotePath(props.href));
 const url = computed(() => webUrl(props.href));
 const loaded = ref(""),
@@ -58,7 +59,7 @@ async function visit() {
       :title="path"
       @click="open?.()?.(path)"
     >
-      {{ label || path }} · 预览
+      {{ label || path }} · {{ android ? "预览或下载" : "预览" }}
     </button>
     <span v-else
       >{{ label || "链接"

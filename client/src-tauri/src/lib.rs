@@ -190,6 +190,26 @@ async fn project_read(
 }
 
 #[tauri::command]
+async fn download_file(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Session>,
+    request: Value,
+    progress: tauri::ipc::Channel<Value>,
+) -> std::result::Result<bool, Value> {
+    #[cfg(target_os = "android")]
+    {
+        let req = serde_json::from_value(request)
+            .map_err(|_| connection::read_failure("文件请求无效"))?;
+        connection::download::save(app, &state, req, progress).await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, state, request, progress);
+        Err(connection::read_failure("仅支持 Android 下载"))
+    }
+}
+
+#[tauri::command]
 async fn share_file(
     _app: tauri::AppHandle,
     state: tauri::State<'_, Session>,
@@ -358,6 +378,7 @@ pub fn run() {
             connection::account::account_action,
             connection::plugins::plugin_action,
             project_read,
+            download_file,
             share_file,
             connection::search::search_threads,
             connection::search::stop_search,

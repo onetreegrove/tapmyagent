@@ -1,3 +1,4 @@
+import { remotePath } from "./remote";
 import { marked, type Token, type MarkedToken, type Tokens } from "marked";
 import { h, type Component, type VNodeChild } from "vue";
 
@@ -26,6 +27,14 @@ export function renderMessage(
   code: Component,
   link: Component,
 ): VNodeChild[] {
+  // Standalone paths and inline code often replace Markdown links in CLI replies.
+  // Do not autolink arbitrary fragments of commands or fenced code.
+  function standalone(value: string) {
+    const path = value.trim();
+    if (!/^(?:\/|file:\/\/\/|\.\/)[^\r\n]+\.[a-z0-9]{1,12}$/i.test(path) || !remotePath(path))
+      return;
+    return h(link, { href: path, label: path, image: false });
+  }
   function nodes(tokens: Token[], depth = 0): VNodeChild[] {
     if (depth > 24) return [tokens.map((t) => t.raw).join("")];
     const children = (ts: Token[]) => nodes(ts, depth + 1);
@@ -62,7 +71,7 @@ export function renderMessage(
             checked: t.checked,
           });
         case "codespan":
-          return h("code", t.text);
+          return h("code", standalone(t.text) ?? t.text);
         case "code":
           return h(code, { text: t.text });
         case "table": {
@@ -92,7 +101,7 @@ export function renderMessage(
             image: t.type === "image",
           });
         case "text":
-          return t.tokens ? children(t.tokens) : t.text;
+          return t.tokens ? children(t.tokens) : (standalone(t.text) ?? t.text);
         case "escape":
           return t.text;
         default:

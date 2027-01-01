@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount, shallowRef } from "vue";
-import { invoke } from "@tauri-apps/api/core";
-import { ZoomIn, ZoomOut, Share2, X } from "lucide-vue-next";
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { Download, ZoomIn, ZoomOut, Share2, X } from "lucide-vue-next";
 import type { PreviewTarget } from "./remote";
 const props = defineProps<{ target: PreviewTarget; android: boolean }>();
 const emit = defineEmits<{ close: []; revoke: [message: string] }>();
@@ -10,10 +10,14 @@ const file = shallowRef<{
   size: number;
   mime: string;
   data: string;
+  digest: string;
 }>();
 const issue = ref(""),
   zoom = ref(1),
   sharing = ref(false);
+const downloading = defineModel<boolean>("downloading", { required: true });
+const message = ref("");
+const downloadError = ref("");
 let active = true;
 onBeforeUnmount(() => (active = false));
 function failure(e: unknown) {
@@ -33,6 +37,8 @@ onMounted(async () => {
     });
   } catch (e) {
     failure(e);
+    if (props.android && (e as { kind?: string })?.kind === "other")
+      issue.value = "无法预览，文件可能超过 8 MiB。可以尝试直接下载。";
   }
 });
 const text = computed(() => {
@@ -40,6 +46,33 @@ const text = computed(() => {
   const raw = atob(file.value.data.slice(0, 256 * 1024));
   return new TextDecoder().decode(Uint8Array.from(raw, (c) => c.charCodeAt(0)));
 });
+async function download() {
+  if (downloading.value || sharing.value) return;
+  downloading.value = true;
+  downloadError.value = "";
+  message.value = "正在连接网关…";
+  const progress = new Channel<{ ready?: boolean; received: number; total: number }>();
+  progress.onmessage = ({ ready, received, total }) => {
+    if (!active || !downloading.value) return;
+    message.value = ready
+      ? "请选择保存位置"
+      : "正在下载 " + (total ? Math.floor(received * 100 / total) : 100) + "%";
+  };
+  try {
+    const saved = await invoke<boolean>("download_file", {
+      request: { ...props.target, digest: file.value?.digest },
+      progress,
+    });
+    message.value = saved ? "文件已保存" : "已取消保存";
+  } catch (e) {
+    message.value = "";
+    const err = e as { kind?: string; message?: string };
+    if (err.kind === "revoked") emit("revoke", err.message ?? "授权已失效");
+    else downloadError.value = err.message || "下载失败，请重新打开文件";
+  } finally {
+    downloading.value = false;
+  }
+}
 async function share() {
   if (!file.value || sharing.value) return;
   sharing.value = true;
@@ -55,12 +88,20 @@ async function share() {
 <template>
   <div class="heading" id="fileTitle">
     远程文件
-    <button type="button" aria-label="关闭文件" @click="emit('close')">
+    <button type="button" aria-label="关闭文件" :disabled="downloading" @click="emit('close')">
       <X />
     </button>
   </div>
   <p class="path">{{ target.path }}</p>
-  <p v-if="issue" class="error" role="alert">{{ issue }}</p>
+  <div v-if="android" class="toolbar">
+    <button type="button" class="primary" :disabled="sharing || downloading" @click="download">
+      <Download />{{ downloading ? "下载中…" : "下载到手机" }}
+    </button>
+    <small>最大 32 MiB</small>
+  </div>
+  <p v-if="message" role="status">{{ message }}</p>
+  <p v-if="downloadError" class="error" role="alert">{{ downloadError }}</p>
+  <p v-if="issue && !message && !downloadError" class="error" role="alert">{{ issue }}</p>
   <template v-if="file">
     <div class="toolbar">
       <small>{{ (file.size / 1024).toFixed(1) }} KiB</small>
@@ -73,7 +114,7 @@ async function share() {
           <ZoomIn />
         </button>
       </template>
-      <button v-if="android" :disabled="sharing" @click="share">
+      <button v-if="android" :disabled="sharing || downloading" @click="share">
         <Share2 />分享
       </button>
     </div>
@@ -89,7 +130,7 @@ async function share() {
         @error="issue = '无法解码图片'"
       />
     </div>
-    <p v-else>无法预览这种文件。请在 Mac 上核对内容和来源后再分享。</p>
+    <p v-else>此格式不支持预览。打开文件前请确认来源可信。</p>
   </template>
   <p v-else-if="!issue">正在核对并读取文件…</p>
   <small>只读预览 · 最大 8 MiB</small>

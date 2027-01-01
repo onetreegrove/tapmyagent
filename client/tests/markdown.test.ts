@@ -61,3 +61,10 @@ test("project links preserve spaces but reject cross-root navigation", () => {
   ])
     expect(remotePath(raw)).toBeUndefined();
 });
+
+test("standalone project paths offer file actions without linking code blocks or commands", async () => {
+  expect(await render("/work/out/app.apk")).toContain("<span>/work/out/app.apk</span>");
+  expect(await render("`./build/a b.zip`")).toContain("<span>./build/a b.zip</span>");
+  for (const value of ["cat /work/a.txt", "/work/../secret.txt", "~~~\n/work/a.txt\n~~~"])
+    expect(await render(value)).not.toContain("<span>");
+});

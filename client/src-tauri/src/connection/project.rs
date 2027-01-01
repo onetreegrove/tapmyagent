@@ -47,12 +47,28 @@ fn file_result(path: &str, v: Value) -> Result<Value> {
     } else {
         "application/octet-stream"
     };
-    let name = path
-        .rsplit('/')
+    let name = file_name(path)?;
+    Ok(json!({"name":name,"mime":mime,"size":bytes.len(),"data":raw,"digest":file_digest(&bytes)}))
+}
+
+pub(super) fn file_digest(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+pub(super) fn file_name(path: &str) -> Result<&str> {
+    if path.len() > 4096
+        || !clean(path)
+        || path.contains('\\')
+        || path.starts_with("//")
+        || path.split('/').any(|p| p.starts_with('.'))
+    {
+        return Err("文件路径无效");
+    }
+    path.rsplit('/')
         .next()
-        .filter(|s| !s.is_empty() && !s.starts_with('.') && s.len() <= 240)
-        .ok_or(INVALID)?;
-    Ok(json!({"name":name,"mime":mime,"size":bytes.len(),"data":raw}))
+        .filter(|s| !s.is_empty() && s.len() <= 240 && s.trim() == *s)
+        .ok_or("文件名无效")
 }
 
 fn paths(response: &Value, root: Option<&str>) -> Result<Value> {
@@ -170,15 +186,42 @@ fn changes(engine: Engine, page: &Value) -> Result<Value> {
 }
 
 impl Client {
+    pub(super) async fn project_access(
+        &self,
+        engine: Engine,
+        thread: &str,
+        cap: &str,
+    ) -> Result<bool> {
+        if self.device["role"] != "operator" || thread.is_empty() || thread.len() > 128 {
+            return Err(UNAVAILABLE);
+        }
+        let catalog = self.call("/gateway", "engines/list", json!({})).await?;
+        let entry = catalog["engines"]
+            .as_array()
+            .and_then(|rows| {
+                rows.iter().find(|e| {
+                    e["id"] == json!(engine)
+                        && (e["status"] == "online"
+                            || (cap == "desktop.inspect" && e["status"] == "history"))
+                        && e["protocol"] == "agent-v1"
+                        && e["capabilities"]
+                            .as_array()
+                            .is_some_and(|caps| caps.iter().any(|c| c == cap))
+                })
+            })
+            .ok_or(UNAVAILABLE)?;
+        Ok(entry["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c == "file.download"))
+    }
     pub(crate) async fn project(
         &self,
         engine: Engine,
         thread: String,
         request: Query,
     ) -> Result<Value> {
-        if self.device["role"] != "operator" || thread.is_empty() || thread.len() > 128 {
-            return Err(UNAVAILABLE);
-        }
         let cap = match (&request, engine) {
             (Query::Terminals, Engine::Agy) => return Err(UNAVAILABLE),
             (Query::Terminals | Query::Runtime { .. } | Query::Agents, Engine::Codex) => {
@@ -194,20 +237,7 @@ impl Client {
             (Query::Changes { .. }, Engine::Codex) => "runtime.full",
             (Query::Changes { .. }, Engine::Agy) => "desktop.inspect",
         };
-        let catalog = self.call("/gateway", "engines/list", json!({})).await?;
-        if !catalog["engines"].as_array().is_some_and(|rows| {
-            rows.iter().any(|e| {
-                e["id"] == json!(engine)
-                    && (e["status"] == "online"
-                        || (cap == "desktop.inspect" && e["status"] == "history"))
-                    && e["protocol"] == "agent-v1"
-                    && e["capabilities"]
-                        .as_array()
-                        .is_some_and(|caps| caps.iter().any(|c| c == cap))
-            })
-        }) {
-            return Err(UNAVAILABLE);
-        }
+        self.project_access(engine, &thread, cap).await?;
         match request {
             Query::Runtime { cursor } => self.runtime(engine, &thread, cursor).await,
             Query::Agents => self.agents(engine, &thread).await,
@@ -236,14 +266,7 @@ impl Client {
                 ))
             }
             Query::File { path } => {
-                if path.is_empty()
-                    || path.len() > 4096
-                    || !clean(&path)
-                    || path.contains('\\')
-                    || path.split('/').any(|p| p == "..")
-                {
-                    return Err("文件路径无效");
-                }
+                file_name(&path)?;
                 let result = if engine == Engine::Codex {
                     self.call(
                         CODEX,

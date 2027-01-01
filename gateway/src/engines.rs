@@ -50,7 +50,7 @@ fn codex_description(shared: &std::path::Path) -> Value {
     let availability = if codex::socket(shared).is_ok() {
         json!({"status":"online","capabilities":[
  "thread.list","thread.create","runtime.full","model.select","account.read","account.manage","account.credits","plugins.read","plugins.manage",
- "activity.file","input.files","input.apps","input.plugins","input.skills","thread.shell","thread.goal","thread.review","thread.compact"]})
+ "activity.file","file.download","input.files","input.apps","input.plugins","input.skills","thread.shell","thread.goal","thread.review","thread.compact"]})
     } else {
         offline()
     };
@@ -135,6 +135,7 @@ pub async fn list(d: Desktop, shared: PathBuf, ids: Option<Vec<String>>) -> Resu
                     "message.receipt",
                     "desktop.inspect",
                     "desktop.files",
+                    "file.download",
                     "desktop.automations",
                 ]);
                 if d.quota_available() {

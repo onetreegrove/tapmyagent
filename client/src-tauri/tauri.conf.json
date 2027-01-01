@@ -1,6 +1,6 @@
 {
   "productName": "TapMyAgent Preview",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "identifier": "com.tapmyagent.client.preview",
   "build": {
     "beforeDevCommand": "bun run dev",
