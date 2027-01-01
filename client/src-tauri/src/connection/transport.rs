@@ -10,10 +10,14 @@ use tokio::{
 
 type Slot = Arc<OnceCell<Result<Arc<Live>>>>;
 #[derive(Default)]
-pub(super) struct Pool(Mutex<HashMap<String, Slot>>);
+pub(super) struct Pool {
+    slots: Mutex<HashMap<String, Slot>>,
+    pub(super) focus: codex::Focus,
+}
 
 struct Live {
     tx: mpsc::Sender<Command>,
+    catalog: watch::Receiver<Option<bool>>,
     stopped: watch::Receiver<Option<&'static str>>,
     probe: Arc<Notify>,
     cleanup: Arc<Notify>,
@@ -33,6 +37,7 @@ impl Live {
         let mut driver = Driver::new(wire);
         let live = Arc::new(Self {
             tx,
+            catalog: driver.catalog.subscribe(),
             stopped,
             probe: probe.clone(),
             cleanup: cleanup.clone(),
@@ -48,6 +53,7 @@ impl Live {
                 .err()
                 .unwrap_or(INTERRUPTED);
             let _ = done.send(Some(error));
+            driver.catalog.send_replace(None);
             driver.pending.clear();
             driver.listeners.clear();
             let _ = timeout(Duration::from_millis(250), driver.wire.close(None)).await;
@@ -56,9 +62,20 @@ impl Live {
     }
 }
 
+impl Pool {
+    pub(super) fn catalog(&self) -> Option<watch::Receiver<Option<bool>>> {
+        let slots = self.slots.lock().unwrap();
+        let live = slots.get("/gateway")?.get()?.as_ref().ok()?;
+        if live.stopped.borrow().is_some() {
+            return None;
+        }
+        Some(live.catalog.clone())
+    }
+}
+
 impl Client {
     pub(crate) fn probe(&self) {
-        for slot in self.pool.0.lock().unwrap().values() {
+        for slot in self.pool.slots.lock().unwrap().values() {
             if let Some(Ok(live)) = slot.get() {
                 live.probe.notify_one();
             }
@@ -66,7 +83,7 @@ impl Client {
     }
     pub(super) async fn open(&self, route: &str) -> Result<Socket> {
         let slot = {
-            let mut slots = self.pool.0.lock().unwrap();
+            let mut slots = self.pool.slots.lock().unwrap();
             // A revoked device affects the whole pairing. An engine-specific
             // 401 (DENIED) remains retryable on the next explicit request.
             if slots.values().any(|slot| match slot.get() {
@@ -142,6 +159,22 @@ impl Socket {
         }
     }
 
+    pub(super) fn quiet(&mut self) -> bool {
+        let Some(events) = &mut self.events else {
+            return false;
+        };
+        if self.live.stopped.borrow().is_some() {
+            return false;
+        }
+        loop {
+            match events.try_recv() {
+                Ok(msg) if codex::benign(&msg) => continue,
+                Err(mpsc::error::TryRecvError::Empty) => return true,
+                _ => return false,
+            }
+        }
+    }
+
     async fn enqueue(&self, cmd: Command) -> Result<()> {
         self.live.tx.send(cmd).await.map_err(|_| self.live.error())
     }
@@ -185,11 +218,13 @@ struct Listener {
     control: Option<String>,
 }
 struct Pending {
+    catalog: Option<bool>,
     reply: Reply,
     created: Option<Events>,
 }
 struct Driver {
     wire: Wire,
+    catalog: watch::Sender<Option<bool>>,
     id: u64,
     pending: HashMap<u64, Pending>,
     listeners: HashMap<String, Vec<Listener>>,
@@ -201,6 +236,7 @@ impl Driver {
     fn new(wire: Wire) -> Self {
         Self {
             wire,
+            catalog: watch::channel(None).0,
             id: 2,
             pending: HashMap::new(),
             listeners: HashMap::new(),
@@ -274,10 +310,12 @@ impl Driver {
                         self.listen(thread, tx);
                     }
                 }
+                let catalog = (method == "engines/list").then(|| params["subscribe"] == true);
                 let id = self.issue(&method, params).await?;
                 self.pending.insert(
                     id,
                     Pending {
+                        catalog,
                         reply,
                         created: events,
                     },
@@ -303,13 +341,36 @@ impl Driver {
         }
         Ok(())
     }
+    fn update_catalog(&self, result: &Value, subscribe: bool) {
+        let allowed = codex::engine_entry(result).is_some();
+        self.catalog.send_if_modified(|old| {
+            if (!subscribe && old.is_none()) || *old == Some(allowed) {
+                return false;
+            }
+            *old = Some(allowed);
+            true
+        });
+    }
+
     async fn dispatch(&mut self, mut msg: Value) -> Result<()> {
+        if msg["method"] == "engines/changed" {
+            self.update_catalog(&msg["params"], false);
+            return Ok(());
+        }
         // Server requests have their own id namespace; never consume a
         // pending client RPC just because the two numbers coincide.
         if msg.get("method").is_none() {
             if let Some(id) = msg["id"].as_u64() {
-                if let Some(Pending { reply, created }) = self.pending.remove(&id) {
+                if let Some(Pending {
+                    reply,
+                    created,
+                    catalog,
+                }) = self.pending.remove(&id)
+                {
                     let result = decode_reply(&mut msg);
+                    if let Some(subscribe) = catalog {
+                        self.update_catalog(result.as_ref().unwrap_or(&Value::Null), subscribe);
+                    }
                     if let (Some(events), Ok(v)) = (created, &result) {
                         if let Some(thread) = v["thread"]["id"].as_str() {
                             self.listen(thread, events);
@@ -393,7 +454,7 @@ impl Driver {
 #[cfg(test)]
 impl Pool {
     fn live(&self, route: &str) -> Arc<Live> {
-        self.0.lock().unwrap()[route]
+        self.slots.lock().unwrap()[route]
             .get()
             .unwrap()
             .clone()

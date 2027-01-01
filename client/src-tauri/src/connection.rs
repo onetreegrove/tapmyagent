@@ -468,7 +468,13 @@ impl Client {
         cursor: Option<String>,
     ) -> Result<Value> {
         let Some(id) = engine else {
-            return self.browse_rpc("/gateway", "engines/list", json!({})).await;
+            return self
+                .browse_rpc(
+                    "/gateway",
+                    "engines/list",
+                    json!({"subscribe":self.device["role"]=="operator"}),
+                )
+                .await;
         };
         if id.is_empty()
             || id.len() > 64

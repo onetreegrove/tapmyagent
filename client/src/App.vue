@@ -89,6 +89,7 @@ import { useReader } from "./useReader";
 import { localReading, type Reading } from "./readingSessions";
 import { foregroundReads } from "./foreground";
 import { useRecovery } from "./useRecovery";
+import { useCodexFocus } from "./useCodexFocus";
 import { key, type NewProject, type Pending } from "./useTurn";
 import { useTracks } from "./useTracks";
 import { useTasks, attention, type Task } from "./useTasks";
@@ -837,6 +838,19 @@ const writable = computed(
         !["active", "systemError"].includes(
           selected.value?.status?.type ?? "",
         )),
+);
+useCodexFocus(
+  profile,
+  () =>
+    engine.value === "codex" &&
+    writable.value &&
+    !revoked.value &&
+    !proxyChanged.value &&
+    !timeline.value.historyPartial
+      ? selected.value?.id
+      : undefined,
+  () => sync.schedule(100),
+  revoke,
 );
 const canChoose = computed(
   () =>

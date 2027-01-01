@@ -163,6 +163,8 @@ async function smoke({ file, port, cli }: Gateway, other: Gateway) {
   const muxPeers = new Set<unknown>();
   const offsets: number[] = [];
   const concurrent: Array<() => void> = [];
+  const focusCalls: string[] = [];
+  let focusTurn = { id: "initial", status: "completed", items: [] };
   const unsubscribed: string[] = [];
   const control = Bun.serve({
     hostname: "127.0.0.1",
@@ -179,6 +181,40 @@ async function smoke({ file, port, cli }: Gateway, other: Gateway) {
           socket.send(JSON.stringify({ id, result }));
         const turn = { id: "t", status: "interrupted", items: [] };
         const thread = params?.threadId;
+        if (thread?.startsWith("focus-")) {
+          const notify = (method: string, data: object) =>
+            socket.send(JSON.stringify({ method, params: { threadId: thread, ...data } }));
+          switch (method) {
+            case "thread/resume":
+              reply({
+                thread: { id: thread, status: { type: "idle" }, canAcceptDirectInput: true },
+                initialTurnsPage: { data: [focusTurn] },
+              });
+              return;
+            case "turn/start":
+              focusCalls.push(params.input[0].text);
+              focusTurn = { ...focusTurn, id: "tx-" + params.input[0].text };
+              // Even completion before the RPC response must reach follow().
+              notify("turn/completed", { turn: focusTurn });
+              reply({ turn: focusTurn });
+              return;
+            case "thread/turns/list":
+              reply({ data: [focusTurn] });
+              return;
+            case "thread/unsubscribe":
+              unsubscribed.push(thread);
+              reply({});
+              return;
+            case "test/change":
+              notify("thread/status/changed", { status: { type: "active" } });
+              reply({});
+              return;
+            case "test/offline":
+              notify("engines/changed", { engines: [] });
+              reply({});
+              return;
+          }
+        }
         if (thread?.startsWith("mux-")) {
           if (method === "thread/unsubscribe") {
             unsubscribed.push(thread);
@@ -649,6 +685,8 @@ async function smoke({ file, port, cli }: Gateway, other: Gateway) {
       },
     );
     if (await test.exited) throw Error("配对与读取测试失败");
+    if (focusCalls.join(",") !== "one,two" || !unsubscribed.includes("focus-a"))
+      throw Error("连续发送次数或空闲会话释放异常");
     if (muxPeers.size !== 1 || offsets.join(",") !== "0,1048576,1048576")
       throw Error("聊天与分块下载未共用连接，或断线后错误重放了分块");
     if (!unsubscribed.includes("mux-b")) throw Error("会话订阅未释放");

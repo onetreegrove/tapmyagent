@@ -396,6 +396,7 @@ pub fn run() {
             connection::agy::control::control_agy,
             turn::send_turn,
             turn::wake_tracks,
+            connection::codex::focus::focus_codex,
             turn::pause_turn,
             turn::dismiss_turn,
             updates::app_update,

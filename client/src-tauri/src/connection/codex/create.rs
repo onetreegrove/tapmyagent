@@ -157,6 +157,7 @@ impl Client {
                 refs: vec![],
                 files: vec![],
                 ws,
+                lease: None,
                 permission: None,
                 effective: permissions::effective(&reply),
                 page: Value::Null,

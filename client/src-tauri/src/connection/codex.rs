@@ -2,7 +2,10 @@
 // Reconciliation uses server identities, never message text or timestamps.
 pub(crate) mod commands;
 mod create;
+pub(crate) mod focus;
 mod fork;
+pub(crate) use focus::STALE;
+pub(super) use focus::{benign, Focus};
 mod manage;
 pub(crate) mod media;
 mod permissions;
@@ -50,13 +53,27 @@ pub(crate) struct Link {
     pub(crate) refs: Vec<resources::Resource>,
     files: Vec<media::Media>,
     ws: Socket,
+    lease: Option<focus::Lease>,
     permission: Option<permissions::Mode>,
     effective: Value,
     page: Value,
 }
 
 fn ready(thread: &Value) -> bool {
-    thread["canAcceptDirectInput"] == true && thread["status"]["type"] == "idle"
+    thread["canAcceptDirectInput"] == true
+        && thread["status"]["type"] == "idle"
+        && thread["archived"] != true
+}
+
+pub(super) fn engine_entry(catalog: &Value) -> Option<&Value> {
+    catalog["engines"].as_array()?.iter().find(|e| {
+        e["id"] == "codex"
+            && e["status"] == "online"
+            && e["protocol"] == "agent-v1"
+            && e["capabilities"]
+                .as_array()
+                .is_some_and(|caps| caps.iter().any(|c| c == "runtime.full"))
+    })
 }
 
 impl Client {
@@ -64,21 +81,10 @@ impl Client {
         if self.device["role"] != "operator" {
             return Err(NO_WRITE);
         }
-        let catalog = self.call("/gateway", "engines/list", json!({})).await?;
-        let engine = catalog["engines"]
-            .as_array()
-            .and_then(|entries| {
-                entries.iter().find(|e| {
-                    e["id"] == "codex"
-                        && e["status"] == "online"
-                        && e["protocol"] == "agent-v1"
-                        && e["capabilities"]
-                            .as_array()
-                            .is_some_and(|caps| caps.iter().any(|c| c == "runtime.full"))
-                })
-            })
-            .ok_or(NO_WRITE)?;
-        Ok(engine.clone())
+        let catalog = self
+            .call("/gateway", "engines/list", json!({"subscribe":true}))
+            .await?;
+        engine_entry(&catalog).cloned().ok_or(NO_WRITE)
     }
 
     pub(crate) async fn attach(&self, op: &Operation, writing: bool) -> Result<Link> {
@@ -101,35 +107,41 @@ impl Client {
                 s.validate(Engine::Codex, &catalog)?;
             }
         }
+        let (mut link, model) = self.resume_codex(&op.thread, writing, 20).await?;
+        if !files.is_empty() {
+            models::validate_media(&catalog, op.selection.as_ref(), &model, &files)?;
+            link.files = files;
+        }
+        Ok(link)
+    }
+    async fn resume_codex(&self, id: &str, writing: bool, limit: u32) -> Result<(Link, Value)> {
         timeout(DEADLINE, async {
             let mut ws = self.open(ROUTE).await?;
             let mut result = ws
                 .request(
                     "thread/resume",
                     json!({
-                        "threadId":op.thread,"excludeTurns":true,
-                        "initialTurnsPage":{"limit":20,"sortDirection":"desc","itemsView":"summary"}
+                        "threadId":id,"excludeTurns":true,
+                        "initialTurnsPage":{"limit":limit,"sortDirection":"desc","itemsView":"summary"}
                     }),
                 )
                 .await?;
             let thread = &result["thread"];
-            if thread["id"] != op.thread {
+            if thread["id"] != id {
                 return Err("恢复的会话与发送目标不符");
             }
-            if writing && !ready(thread) {
+            if writing && (!ready(thread) || result["initialTurnsPage"]["data"][0]["status"] == "inProgress") {
                 return Err("会话正在运行或不接受输入，请稍后刷新");
             }
-            if !files.is_empty() {
-                models::validate_media(&catalog, op.selection.as_ref(), &result["model"], &files)?;
-            }
-            Ok(Link {
+            Ok((Link {
                 refs: vec![],
-                files,
+                files:vec![],
                 ws,
+                lease: None,
                 permission: None,
                 effective: permissions::effective(&result),
                 page: result["initialTurnsPage"].take(),
-            })
+            },result["model"].take()))
         })
         .await
         .map_err(|_| TIMEOUT)?
@@ -169,6 +181,10 @@ fn event(op: &Operation, msg: &Value) -> Option<Value> {
 
 impl Link {
     pub async fn start(&mut self, op: &mut Operation) -> Result<()> {
+        // A push or disconnect can race the durable journal write.
+        if self.lease.is_some() && !self.still_ready() {
+            return Err(STALE);
+        }
         let mut input = Vec::new();
         if !op.text.is_empty() {
             input.push(json!({"type":"text","text":op.text}));

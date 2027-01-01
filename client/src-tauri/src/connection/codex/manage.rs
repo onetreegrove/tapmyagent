@@ -84,6 +84,7 @@ impl Client {
         self.codex_engine().await?;
         let row = self.lookup_thread(thread, change.archived()).await?;
         change.check(&row)?;
+        self.release_idle(thread);
         let mut ws = timeout(DEADLINE, self.open(ROUTE))
             .await
             .map_err(|_| TIMEOUT)??;

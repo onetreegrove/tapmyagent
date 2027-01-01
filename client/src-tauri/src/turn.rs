@@ -446,11 +446,7 @@ pub(crate) async fn send_turn(
             result=async {
                 match engine {
                     Engine::Codex => {
-                        client.validate_resources(&op.thread,&refs).await?;
-                        let mut link=client.attach_media(&op,true,files).await?;
-                        link.refs=refs;
-                        if let Some(choice)=permission { link.choose_permission(choice).await?; }
-                        Ok(Link::Codex(link))
+                        client.prepare_send(&op,files,refs,permission).await.map(Link::Codex)
                     },
                     Engine::Agy => client.agy_prepare(&mut op, revision.as_deref()).await.map(Link::Agy),
                 }
@@ -495,7 +491,15 @@ async fn drive(
         Some(Link::Codex(mut link)) => match link.start(op).await {
             Ok(()) => {
                 journal(app, state, Some(op.clone())).await?;
-                link.follow(op, events, false, inbox).await
+                let result = link.follow(op, events, false, inbox).await;
+                if let Ok(page) = &result {
+                    client.retain_codex(op, link, page);
+                }
+                result
+            }
+            Err(codex::STALE) => {
+                journal(app, state, None).await?;
+                return Err(codex::STALE);
             }
             Err(connection::REJECTED) => {
                 journal(app, state, None).await?;
